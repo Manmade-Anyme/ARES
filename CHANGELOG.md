@@ -10,6 +10,10 @@ All notable changes to the ARES trading system will be documented in this file.
   - Replaced the blanket `Wall disappeared or no longer qualifies` cancellation with detector-supplied reasons for chain unavailable, tracked wall missing, OI at/below the active profile floor, and missing OI change.
   - Added growth hysteresis in `OIWallDetector`: new walls still require OI above the floor and 1-cycle growth above `oi_wall_min_oi_change_pct`, but a tracked wall stays eligible while OI remains above the floor even if growth cools. Real invalidation (OI floor, breach, replacement, session change, R:R, delivery failure) still cancels.
   - Added replay regressions for the 2026-11-16 `09:33-09:36` PE and `10:33-10:36` CE watches plus detector/copy/cancellation unit coverage; full unit suite passes (`2653 passed`).
+- **ML Signal Test Coverage & Dhan Instrument-Type Fix (`TASK-211`):**
+  - Fixed `LiveRunner.fetch_candle` (`ml_signal/live.py:81`) passing `security_id` (`"13"`) where Dhan's `intraday_minute_data` expects `instrument_type` (`"INDEX"`), which caused every live candle request to fail; now passes `self.config.instrument_type`.
+  - Added `tests/unit/test_task211_ml_coverage.py` (36 tests) covering candle fetch success/failure/retry paths, Discord message formatting, market-movement pipelines, and labeling edge cases (empty frames, ties, no-lookahead).
+  - Coverage raised: `ml_signal/live.py` 46.5% → 99.5%, `ml_signal/discord.py` 25.6% → 100%, `ml_signal/pipeline_market_movement.py` 53.4% → 100%, `ml_signal/labeling.py` 42.5% → 100%. Full suite: 2692 passed.
 
 - **Guaranteed In-Session Weekly & Monthly Performance Report Delivery (`TASK-20261114`):**
   - Resolved 3-week recurring delivery failure where performance digests were skipped due to unhandled Dhan API transport freezes (which hung the trading loop indefinitely during normal hours), narrow report windows, and premature container SIGKILL on Fly machine shutdown.
