@@ -147,7 +147,12 @@ def build_trade_candles(
         else:
             break
     if entry_start is None and ordered:
-        entry_start = _aware_ist(ordered[0]["timestamp"])
+        first_at = _aware_ist(ordered[0]["timestamp"])
+        # Snap to the first available bar only when the entry minute is at or
+        # just before it (same session, e.g. a pre-open fill). A far-earlier
+        # entry with missing history gets no marker rather than a wrong one.
+        if first_at is not None and first_at - entry_floor <= timedelta(minutes=1):
+            entry_start = first_at
     if terminal:
         for bar in ordered:
             at = _aware_ist(bar["timestamp"])

@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time as monotonic_time
 from datetime import datetime, time, timedelta, timezone
 from datetime import datetime as _real_datetime
@@ -320,16 +321,30 @@ class PriceFetcher:
         self._range_cache = cache
 
     def _throttled_range_request(self, request):
-        """Respect Dhan's ~1 req/s limit for executor-thread range fetches."""
-        now = monotonic_time.monotonic()
-        last = getattr(self, "_range_last_request", float("-inf"))
-        wait = last + 1.05 - now
-        if wait > 0:
-            monotonic_time.sleep(wait)
-        try:
-            return request()
-        finally:
-            self._range_last_request = monotonic_time.monotonic()
+        """Respect Dhan's ~1 req/s limit, shared with the protective poller.
+
+        Candle range fetches run in executor threads while the main loop's
+        ``_protective_request`` fires from the event loop. Both bump Dhan's
+        rate counter, so serialize range fetches against each other AND against
+        the last protective request to avoid HTTP 429 on market-protection calls.
+        """
+        lock = getattr(self, "_range_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._range_lock = lock
+        with lock:
+            now = monotonic_time.monotonic()
+            last = max(
+                getattr(self, "_range_last_request", float("-inf")),
+                getattr(self, "_protective_last_request", float("-inf")),
+            )
+            wait = last + 1.05 - now
+            if wait > 0:
+                monotonic_time.sleep(wait)
+            try:
+                return request()
+            finally:
+                self._range_last_request = monotonic_time.monotonic()
 
     def fetch_spot_range(self, start, end, force=False):
         """1m index bars over [start, end] for the underlying (e.g. NIFTY 50).

@@ -230,3 +230,39 @@ def test_candle_payload_no_source_returns_none():
     pm = PositionManager.__new__(PositionManager)
     pm.candle_source = None
     assert pm._candle_payload(ENTRY, EXIT, "sig-1", True, None, 24100.0) == (None, None, None)
+
+
+def test_valid_spot_rejects_non_spot_values():
+    assert PositionManager._valid_spot(None) is None
+    assert PositionManager._valid_spot(True) is None
+    assert PositionManager._valid_spot("not-a-number") is None
+    assert PositionManager._valid_spot(0.0) is None
+    assert PositionManager._valid_spot(-5.0) is None
+    assert PositionManager._valid_spot(24100.5) == 24100.5
+    assert PositionManager._valid_spot("24100.5") == 24100.5
+
+
+def test_build_trade_candles_no_entry_marker_when_history_missing():
+    # Entry days before the only available bar: never mislabel a non-entry bar "E".
+    rows = _prices([(100, 105, 95, 101, 10)])
+    out = build_trade_candles(rows, "2026-11-10T09:30:30+05:30", None, "sig-1", False)
+    assert all(c["marker_text"] != "E" for c in out)
+
+
+def test_candle_payload_multi_day_carry_fetches_history():
+    entry_ts = "2026-11-10T09:30:30+05:30"
+    prior_rows = [{"timestamp": "2026-11-10T09:30:00+05:30", "open": 100, "high": 105,
+                   "low": 95, "close": 101, "volume": 10}]
+    source = SimpleNamespace(
+        watch_candles=[],  # current session only (empty here)
+        fetch_spot_range=lambda start, end, force=False: prior_rows,
+        fetch_option_range=lambda contract, start, end, force=False: [],
+    )
+    pm = PositionManager.__new__(PositionManager)
+    pm.candle_source = source
+    candles, option_candles, live = pm._candle_payload(entry_ts, None, "sig-1", False, None, 24100.0)
+    assert candles[0]["timestamp"] == "2026-11-10T09:30:00+05:30"
+    assert candles[0]["marker_text"] == "E"
+    assert option_candles is None
+    assert live == 24100.0
+
