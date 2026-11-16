@@ -8,7 +8,9 @@ The entry filter records a watch as delivered only after Discord accepts the web
 
 | Event | Watch outcome |
 | --- | --- |
-| Wall disappears or no longer qualifies | Cancel delivered watch |
+| Tracked wall OI falls to or below the profile floor | Cancel delivered watch; reason reports the observed OI and floor |
+| Option chain is empty or no longer contains the tracked strike | Cancel delivered watch; reason reports chain unavailable or tracked wall absent |
+| 1-cycle OI growth cools below the arming threshold | Keep watch active while tracked OI remains above the floor (hysteresis) |
 | Another qualifying strike replaces the wall | Cancel original watch |
 | Candle closes beyond the wall on its invalid side | Cancel delivered watch |
 | Engine rejects the qualified candidate at its R:R gate | Cancel delivered watch |
@@ -20,7 +22,7 @@ The entry filter records a watch as delivered only after Discord accepts the web
 | Cooldown or detector priority suppresses entry | Keep watch active; require a fresh retest under existing rules |
 | Watch webhook never succeeded | No cancellation for that undelivered watch |
 
-The embed title is **OI WALL WATCH CANCELLED**. Its fields show Wall, Watch armed, Cancelled at, Spot at cancellation, Reason, and Trader Guidance. Times display in IST. Guidance explicitly states that cancellation applies to the watch and does not close an existing trade. For final signal delivery failures it says: “Final signal alert was not delivered. Check recorded signals and any existing trade. This cancels the watch and does not close a trade.” A trade may already be tracked in that case; the alert does not claim that entry was aborted.
+The embed title is **WATCH CANCELLED — <direction> | BUY <trade side> | <wall strike> WALL**. Its fields show Wall, Watch armed, Cancelled at, Spot at cancellation, Reason, and Trader Guidance. The Wall field labels the strike as the support/resistance barrier and repeats the trade side, so the wall identity is not mistaken for the option to buy. Times display in IST. Guidance explicitly states that cancellation applies to the watch and does not close an existing trade. For final signal delivery failures it says: “Final signal alert was not delivered. Check recorded signals and any existing trade. This cancels the watch and does not close a trade.” A trade may already be tracked in that case; the alert does not claim that entry was aborted.
 
 ## Delivery and retry
 
@@ -32,7 +34,7 @@ This is process-memory delivery state, without database persistence. Restarting 
 
 ## October 1, 2026 audit example
 
-Recorded telemetry showed the **22,600 CE** wall become `RETEST_READY` at **09:19 IST** and `EXPIRED` at **09:20**, without entry. With this change, an acknowledged 09:19 watch would receive a cancellation explaining that the wall disappeared or no longer qualified.
+Recorded telemetry showed the **22,600 CE** wall become `RETEST_READY` at **09:19 IST** and `EXPIRED` at **09:20**, without entry. With this change, an acknowledged 09:19 watch would receive a cancellation with the detector's specific reason (for example, tracked wall absent or OI below the profile floor) rather than a blanket "wall disappeared" claim.
 
 The normal-profile retest distance is **20 spot points**. For a bearish 22,600 CE wall, a later retest candle needs `high >= 22,580`, `close <= 22,600`, and `close < open`, while the wall remains eligible. It need not reach exactly 22,600. The recorded 09:31 high of **22,577.25** was 2.75 points short of that band, and the candle was bullish. Independently, the original watch had already expired.
 

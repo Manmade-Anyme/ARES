@@ -243,6 +243,7 @@ class AresEngine:
                 bias=None,
                 candle=candle,
                 levels=levels,
+                no_bias_reason=self.oi_wall_detector.last_no_wall_reason,
             )
             self._latest_oi_wall_context = (
                 oi_wall_decision.telemetry.to_dict()

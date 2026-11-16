@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **OI Wall Watch Clarity & OI-Growth Hysteresis (`TASK-20261116`):**
+  - Reworded watch and cancellation alerts so the OI wall is never mistaken for the trade instrument: titles now state direction, `BUY PE`/`BUY CE`, and the wall side/strike (for example `BEARISH | BUY PE | CE 25250 WALL`), while the Wall field labels CE as resistance and PE as support with the trade side repeated.
+  - Made trader guidance direction-aware: bearish CE walls wait for an upward retest into resistance; bullish PE walls wait for a downward retest into support. Embed field names, order, footer and payload shape are unchanged for Jev/outbox consumers.
+  - Replaced the blanket `Wall disappeared or no longer qualifies` cancellation with detector-supplied reasons for chain unavailable, tracked wall missing, OI at/below the active profile floor, and missing OI change.
+  - Added growth hysteresis in `OIWallDetector`: new walls still require OI above the floor and 1-cycle growth above `oi_wall_min_oi_change_pct`, but a tracked wall stays eligible while OI remains above the floor even if growth cools. Real invalidation (OI floor, breach, replacement, session change, R:R, delivery failure) still cancels.
+  - Added replay regressions for the 2026-11-16 `09:33-09:36` PE and `10:33-10:36` CE watches plus detector/copy/cancellation unit coverage; full unit suite passes (`2653 passed`).
+
 - **Guaranteed In-Session Weekly & Monthly Performance Report Delivery (`TASK-20261114`):**
   - Resolved 3-week recurring delivery failure where performance digests were skipped due to unhandled Dhan API transport freezes (which hung the trading loop indefinitely during normal hours), narrow report windows, and premature container SIGKILL on Fly machine shutdown.
   - Added a dedicated concurrent in-session background scheduler `_run_in_session_report_scheduler` in `main.py` that runs during active market hours (09:07–15:30 IST) and triggers at exactly 15:28:00 IST without being blocked by candle fetching or poll sleeps.

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 from models import OHLCVCandle, Direction
-from datetime import datetime
+from datetime import datetime, timedelta
 from detectors.oi_wall import OIWallDetector
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
@@ -250,18 +250,89 @@ class TestOIWallDetector(unittest.TestCase):
 
         # Empty chain
         self.assertIsNone(self.detector.update(spot=24075.0, full_chain=[], candle=candle, levels=[]))
+        self.assertEqual(
+            self.detector.last_no_wall_reason,
+            "OI chain unavailable; wall status unverified",
+        )
 
         # Chain with OI below threshold
         chain_low_oi = [
             {"strike": 24100, "ce_oi": 2000000, "ce_oi_prev": 1900000, "ce_oi_change_pct": 10.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
         ]
         self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_low_oi, candle=candle, levels=[]))
+        self.assertEqual(self.detector.last_no_wall_reason, "No qualifying wall in latest OI snapshot")
 
-        # Chain with OI change pct below threshold
+        # Chain with OI change pct below threshold (untracked wall does not arm)
         chain_low_change = [
             {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 4900000, "ce_oi_change_pct": 2.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
         ]
         self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_low_change, candle=candle, levels=[]))
+        self.assertEqual(self.detector.last_no_wall_reason, "No qualifying wall in latest OI snapshot")
+
+    @patch('detectors.oi_wall.settings')
+    def test_tracked_wall_persists_when_growth_cools(self, mock_settings):
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+
+        t0 = datetime(2026, 11, 16, 9, 33)
+        hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
+                "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        cooled = [{"strike": 24100, "ce_oi": 5400000, "ce_oi_change_pct": 2.0,
+                   "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        c0 = OHLCVCandle(timestamp=t0, open=24070.0, high=24099.0, low=24060.0, close=24075.0, volume=1000)
+        c1 = OHLCVCandle(timestamp=t0 + timedelta(minutes=1), open=24072.0, high=24098.0, low=24068.0, close=24074.0, volume=1000)
+
+        self.assertIsNotNone(self.detector.update(spot=24075.0, full_chain=hot, candle=c0, levels=[]))
+        bias = self.detector.update(spot=24075.0, full_chain=cooled, candle=c1, levels=[])
+
+        self.assertIsNotNone(bias)
+        self.assertEqual(bias.wall_key, "CE:24100")
+        self.assertEqual(bias.persistence_snapshots, 2)
+        self.assertTrue(any("growth cooled" in r for r in bias.reasons))
+        self.assertIsNone(self.detector.last_no_wall_reason)
+
+    @patch('detectors.oi_wall.settings')
+    def test_tracked_wall_below_oi_floor_reports_reason(self, mock_settings):
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+
+        t0 = datetime(2026, 11, 16, 9, 33)
+        hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
+                "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        collapsed = [{"strike": 24100, "ce_oi": 3900000, "ce_oi_change_pct": 1.0,
+                      "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        c0 = OHLCVCandle(timestamp=t0, open=24070.0, high=24099.0, low=24060.0, close=24075.0, volume=1000)
+        c1 = OHLCVCandle(timestamp=t0 + timedelta(minutes=1), open=24072.0, high=24098.0, low=24068.0, close=24074.0, volume=1000)
+
+        self.assertIsNotNone(self.detector.update(spot=24075.0, full_chain=hot, candle=c0, levels=[]))
+        self.assertIsNone(self.detector.update(spot=24075.0, full_chain=collapsed, candle=c1, levels=[]))
+        self.assertEqual(
+            self.detector.last_no_wall_reason,
+            "OI at or below configured floor (39.0L <= 40.0L)",
+        )
+
+    @patch('detectors.oi_wall.settings')
+    def test_tracked_wall_missing_from_chain_reports_reason(self, mock_settings):
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+
+        t0 = datetime(2026, 11, 16, 9, 33)
+        chain = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
+                  "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        c0 = OHLCVCandle(timestamp=t0, open=24070.0, high=24099.0, low=24060.0, close=24075.0, volume=1000)
+        c1 = OHLCVCandle(timestamp=t0 + timedelta(minutes=1), open=24072.0, high=24098.0, low=24068.0, close=24074.0, volume=1000)
+
+        self.assertIsNotNone(self.detector.update(spot=24075.0, full_chain=chain, candle=c0, levels=[]))
+        missing = [{"strike": 24200, "ce_oi": 2000000, "ce_oi_change_pct": 9.0,
+                    "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        self.assertIsNone(self.detector.update(spot=24075.0, full_chain=missing, candle=c1, levels=[]))
+        self.assertEqual(
+            self.detector.last_no_wall_reason,
+            "Tracked wall CE:24100 absent from latest chain snapshot",
+        )
 
     @patch('detectors.oi_wall.settings')
     def test_oi_wall_update_relative_percentile(self, mock_settings):
