@@ -49,6 +49,8 @@ class OIWallDetector:
         self.persistence_snapshots: int = 0
         self.has_interacted: bool = False
         self.calibration_policy = calibration_policy
+        # Why the last update() returned no bias (consumed by the entry filter for cancellation copy).
+        self.last_no_wall_reason: Optional[str] = None
 
     def release_terminal_wall(self, wall_key: Optional[str]) -> None:
         """Release priority only when the filter terminates the tracked wall."""
@@ -88,6 +90,32 @@ class OIWallDetector:
         return bool(approaching and tested_wall and rejected and defended)
 
 
+    @staticmethod
+    def _no_wall_reason(tracked_key: Optional[str], full_chain: List[Dict[str, Any]], min_oi: float) -> str:
+        """Explain why no wall qualified without claiming the wall disappeared."""
+        if not tracked_key:
+            return "No qualifying wall in latest OI snapshot"
+        try:
+            side, strike_text = tracked_key.split(":", 1)
+            strike = int(float(strike_text))
+        except (AttributeError, ValueError):
+            return "No qualifying wall in latest OI snapshot"
+
+        row = next((r for r in full_chain if int(float(r["strike"])) == strike), None)
+        if row is None:
+            return f"Tracked wall {tracked_key} absent from latest chain snapshot"
+
+        oi = row.get("ce_oi" if side == "CE" else "pe_oi")
+        if oi is None:
+            return f"Tracked wall {tracked_key} has no OI in latest snapshot"
+        if oi <= min_oi:
+            return f"OI at or below configured floor ({int(oi) / 100000.0:.1f}L <= {min_oi / 100000.0:.1f}L)"
+
+        change = row.get("ce_oi_change_pct" if side == "CE" else "pe_oi_change_pct")
+        if change is None:
+            return f"Tracked wall {tracked_key} OI change unavailable"
+        return "No qualifying wall in latest OI snapshot"
+
     def update(
         self,
         spot: float,
@@ -97,22 +125,28 @@ class OIWallDetector:
     ) -> Optional[OIWallBias]:
         """
         Scan the option chain for qualifying walls and update persistence.
+
+        Hysteresis: a wall already being tracked stays eligible while its OI is above
+        the floor, even if its 1-cycle growth rate cools. Growth is an arming gate for
+        new walls, not a kill switch for a live watch.
         """
         nearest_ce_wall = None
         nearest_pe_wall = None
 
         min_oi = _setting_float("oi_wall_min_oi", 4000000.0)
         min_oi_change = _setting_float("oi_wall_min_oi_change_pct", 5.0)
+        tracked_key = self.current_wall_key
+        self.last_no_wall_reason = None
+
+        if not full_chain:
+            self.last_no_wall_reason = "OI chain unavailable; wall status unverified"
 
         # 1 & 2: Find the nearest qualifying CE and PE walls
         for row in full_chain:
             strike = float(row["strike"])
 
             # CE Walls (Resistance, above spot, or actively tracked CE wall)
-            is_tracked_ce = (
-                self.current_wall_key is not None
-                and self.current_wall_key == f"CE:{int(strike)}"
-            )
+            is_tracked_ce = tracked_key is not None and tracked_key == f"CE:{int(strike)}"
             if strike > spot or is_tracked_ce:
                 ce_oi = row.get("ce_oi")
                 ce_oi_change_pct = row.get("ce_oi_change_pct")
@@ -120,16 +154,13 @@ class OIWallDetector:
                     ce_oi is not None
                     and ce_oi_change_pct is not None
                     and ce_oi > min_oi
-                    and ce_oi_change_pct > min_oi_change
+                    and (is_tracked_ce or ce_oi_change_pct > min_oi_change)
                 ):
                     if nearest_ce_wall is None or abs(strike - spot) < abs(float(nearest_ce_wall["strike"]) - spot):
                         nearest_ce_wall = row
 
             # PE Walls (Support, below spot, or actively tracked PE wall)
-            is_tracked_pe = (
-                self.current_wall_key is not None
-                and self.current_wall_key == f"PE:{int(strike)}"
-            )
+            is_tracked_pe = tracked_key is not None and tracked_key == f"PE:{int(strike)}"
             if strike < spot or is_tracked_pe:
                 pe_oi = row.get("pe_oi")
                 pe_oi_change_pct = row.get("pe_oi_change_pct")
@@ -137,7 +168,7 @@ class OIWallDetector:
                     pe_oi is not None
                     and pe_oi_change_pct is not None
                     and pe_oi > min_oi
-                    and pe_oi_change_pct > min_oi_change
+                    and (is_tracked_pe or pe_oi_change_pct > min_oi_change)
                 ):
                     if nearest_pe_wall is None or abs(strike - spot) < abs(float(nearest_pe_wall["strike"]) - spot):
                         nearest_pe_wall = row
@@ -208,6 +239,8 @@ class OIWallDetector:
             wall_option_type = "PE"
 
         if selected_wall is None:
+            if self.last_no_wall_reason is None:
+                self.last_no_wall_reason = self._no_wall_reason(tracked_key, full_chain, min_oi)
             self.current_wall_key = None
             self.persistence_snapshots = 0
             self.first_seen = None
@@ -236,8 +269,9 @@ class OIWallDetector:
 
         # Persistence tracking
         breached = (spot > strike) if wall_option_type == "CE" else (spot < strike)
+        was_tracked = self.current_wall_key == wall_key
 
-        if self.current_wall_key == wall_key:
+        if was_tracked:
             self.persistence_snapshots += 1
             self.last_seen = candle.timestamp
         else:
@@ -254,11 +288,15 @@ class OIWallDetector:
         req_snapshots = _setting_int("oi_wall_persistence_snapshots", 3)
         state = "PERSISTENT" if self.persistence_snapshots >= req_snapshots else "TRACKING"
 
-        reasons = (
+        reasons = [
             f"Observed {wall_option_type} wall at {strike}",
             f"Wall size: {wall_oi / 100000.0:.1f}L contracts (+{wall_oi_change_pct:.1f}%)",
             f"Persistence: {self.persistence_snapshots} snapshot(s)",
-        )
+        ]
+        if was_tracked and wall_oi_change_pct <= min_oi_change:
+            reasons.append(
+                f"OI growth cooled (<= +{min_oi_change:g}%/evaluation); wall remains {wall_oi / 100000.0:.1f}L"
+            )
 
         bias = OIWallBias(
             wall_key=wall_key,
@@ -277,7 +315,7 @@ class OIWallDetector:
             initial_interaction_timestamp=None,
             initial_interaction_price=None,
             favourable_excursion_pts=0.0,
-            reasons=reasons,
+            reasons=tuple(reasons),
         )
 
         if breached:

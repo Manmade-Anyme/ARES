@@ -161,13 +161,37 @@ def test_same_strike_new_episode_gets_new_uuid_after_cancellation():
 def test_base_embed_preserves_original_format_and_observation_time():
     timestamp = datetime(2026, 10, 8, 3, 58, 33, tzinfo=timezone.utc)
     embed = build_watchlist_payload(bias(strike=22500), 22489.75, timestamp)["embeds"][0]
-    assert embed["title"] == "🛡️ 🟡 #CE:22500 SETUP WATCH: OI_WALL_RETEST_READY (BEARISH)"
+    assert embed["title"] == (
+        "🛡️ 🟡 SETUP WATCH: OI_WALL_RETEST_READY — BEARISH | BUY PE | CE 22500 WALL"
+    )
     assert [field["name"] for field in embed["fields"]] == [
         "🕒 Time", "📍 Current Spot", "🛡️ Wall Barrier", "⏱️ Persistence", "💡 Trader Guidance",
     ]
     assert embed["fields"][0]["value"] == "08-Oct-2026 09:28:33 IST"
     assert embed["fields"][1]["value"] == "**22489.75**"
+    wall_field = embed["fields"][2]["value"]
+    assert "CE 22500" in wall_field and "resistance" in wall_field and "trade side **PE**" in wall_field
+    assert "upward bounce/retest" in embed["fields"][4]["value"]
     assert embed["footer"]["text"] == "ARES Trading System • Watchlist Observation"
+
+
+def test_bullish_pe_wall_copy_shows_support_and_buy_ce():
+    from dataclasses import replace
+
+    timestamp = datetime(2026, 10, 8, 3, 58, 33, tzinfo=timezone.utc)
+    pe = replace(
+        bias(strike=22500),
+        wall_key="PE:22500",
+        wall_option_type="PE",
+        direction=Direction.BULLISH,
+        trade_option_type="CE",
+    )
+    embed = build_watchlist_payload(pe, 22513.0, timestamp)["embeds"][0]
+    assert "BULLISH | BUY CE | PE 22500 WALL" in embed["title"]
+    wall_field = embed["fields"][2]["value"]
+    assert "PE 22500" in wall_field and "support" in wall_field
+    assert "trade side **CE**" in wall_field
+    assert "downward dip/retest into PE 22500 support" in embed["fields"][4]["value"]
 
 
 @pytest.mark.asyncio

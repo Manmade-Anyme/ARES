@@ -1,6 +1,6 @@
 # Jev assessment in OI-wall ready watches
 
-TASK-211 adds one “🧠 JEV Prediction” field to the existing OI_WALL_RETEST_READY embed. Existing title, timestamp, spot, wall, persistence, guidance and footer are preserved. The field contains an estimated closing-outcome probability, current price-structure outlook, grounded evidence and assessment timestamp. It is delivered in the first message, never a separate watch follow-up. Confirmed-signal T1/SL/T2 Jev questions and alerts keep their existing behavior.
+TASK-211 adds one “🧠 JEV Prediction” field to the existing OI_WALL_RETEST_READY embed. The field order, timestamp, spot, wall, persistence, guidance and footer are preserved. The title and guidance distinguish the OI wall (support/resistance) from the trade side (`BUY CE` / `BUY PE`), so a `CE` wall is not read as a call trade. The field contains an estimated closing-outcome probability, current price-structure outlook, grounded evidence and assessment timestamp. It is delivered in the first message, never a separate watch follow-up. Confirmed-signal T1/SL/T2 Jev questions and alerts keep their existing behavior.
 
 ## Forecast definition
 

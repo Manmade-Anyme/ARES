@@ -341,10 +341,15 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
         payload = mock_client.post.call_args.kwargs["json"]
         embed = payload["embeds"][0]
         self.assertIn("SETUP WATCH: OI_WALL_RETEST_READY", embed["title"])
+        self.assertIn("BUY PE", embed["title"])
         field_names = [f["name"] for f in embed["fields"]]
         self.assertIn("🛡️ Wall Barrier", field_names)
         self.assertIn("⏱️ Persistence", field_names)
         self.assertIn("💡 Trader Guidance", field_names)
+        wall_field = next(f["value"] for f in embed["fields"] if f["name"] == "🛡️ Wall Barrier")
+        self.assertIn("CE 24100", wall_field)
+        self.assertIn("resistance", wall_field)
+        self.assertIn("trade side **PE**", wall_field)
         self.assertEqual(field_names.count("🧠 JEV Prediction"), 1)
         self.assertIn("24050.00: unavailable", embed["fields"][-1]["value"])
 

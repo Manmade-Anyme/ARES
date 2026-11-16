@@ -251,17 +251,44 @@ async def send_discord(signal: AresSignal, spot: float) -> bool:
         return False
 
 
+def _wall_role(bias: OIWallBias) -> str:
+    return "resistance" if bias.wall_option_type == "CE" else "support"
+
+
+def _watch_title(bias: OIWallBias) -> str:
+    return (
+        f"🛡️ 🟡 SETUP WATCH: OI_WALL_RETEST_READY — "
+        f"{bias.direction.value} | BUY {bias.trade_option_type} | "
+        f"{bias.wall_option_type} {bias.wall_strike:.0f} WALL"
+    )
+
+
+def _watch_guidance(bias: OIWallBias) -> str:
+    wall = f"{bias.wall_option_type} {bias.wall_strike:.0f}"
+    if bias.direction.value == "BEARISH":
+        return (
+            f"Wait for upward bounce/retest into {wall} resistance, then bearish rejection. "
+            "No entry until confirmed signal. Do not chase breakdown."
+        )
+    return (
+        f"Wait for downward dip/retest into {wall} support, then bullish hold. "
+        "No entry until confirmed signal. Do not chase bounce."
+    )
+
+
 def format_watchlist_alert(bias: OIWallBias, spot: float) -> str:
     """
     Formats the watchlist alert text for console or dry-run testing.
     """
     wall_oi_lakhs = bias.wall_oi / 100000.0
+    wall = f"{bias.wall_option_type} {bias.wall_strike:.0f}"
     return (
-        f"🛡️ 🟡 #{bias.wall_key} SETUP WATCH: OI_WALL_RETEST_READY ({bias.direction.value})\n"
-        f"Spot: {spot:.2f} | Wall: {bias.wall_strike:.0f} {bias.wall_option_type} "
-        f"({wall_oi_lakhs:.1f}L, +{bias.wall_oi_change_pct:.1f}%) | "
+        f"{_watch_title(bias)}\n"
+        f"Spot: {spot:.2f} | OI wall: {wall} {_wall_role(bias)} "
+        f"({wall_oi_lakhs:.1f}L, {bias.wall_oi_change_pct:+.1f}%) | "
+        f"Trade side: BUY {bias.trade_option_type}\n"
         f"Persistence: {bias.persistence_snapshots} snapshots\n"
-        f"Guidance: Awaiting pullback re-test near {bias.wall_strike:.0f}. Do NOT chase breakdown/bounce."
+        f"Guidance: {_watch_guidance(bias)}"
     )
 
 
@@ -273,15 +300,20 @@ def build_watchlist_payload(bias: OIWallBias, spot: float, observed_at=None) -> 
     now_ist = timestamp.strftime("%d-%b-%Y %H:%M:%S")
 
     wall_oi_lakhs = bias.wall_oi / 100000.0
-    direction_desc = bias.direction.value
-    header = f"🛡️ 🟡 #{bias.wall_key} SETUP WATCH: OI_WALL_RETEST_READY ({direction_desc})"
+    header = _watch_title(bias)
+    wall = f"{bias.wall_option_type} {bias.wall_strike:.0f}"
 
     fields = [
         {"name": "🕒 Time", "value": f"{now_ist} IST", "inline": True},
         {"name": "📍 Current Spot", "value": f"**{spot:.2f}**", "inline": True},
-        {"name": "🛡️ Wall Barrier", "value": f"**{bias.wall_strike:.0f} {bias.wall_option_type}** ({wall_oi_lakhs:.1f}L contracts, +{bias.wall_oi_change_pct:.1f}%)", "inline": False},
+        {"name": "🛡️ Wall Barrier", "value": (
+            f"**{wall}** — {_wall_role(bias)}. "
+            f"{bias.direction.value} setup -> trade side **{bias.trade_option_type}**. "
+            f"OI {wall_oi_lakhs:.1f}L, {bias.wall_oi_change_pct:+.1f}%/evaluation. "
+            "Strike chosen on confirmed signal."
+        ), "inline": False},
         {"name": "⏱️ Persistence", "value": f"{bias.persistence_snapshots} evaluations ({bias.persistence_duration_seconds:.0f}s duration)", "inline": True},
-        {"name": "💡 Trader Guidance", "value": f"Awaiting pullback re-test near **{bias.wall_strike:.0f}**. Do NOT chase breakdown/bounce.", "inline": False},
+        {"name": "💡 Trader Guidance", "value": _watch_guidance(bias), "inline": False},
     ]
 
     payload = {
@@ -338,11 +370,16 @@ def build_cancellation_payload(event: OIWallWatchCancellation) -> dict:
     if event.reason.startswith("Final signal"):
         guidance = "Final signal alert was not delivered. Check recorded signals and any existing trade. This cancels the watch and does not close a trade."
 
+    bias = event.bias
+    wall = f"{bias.wall_option_type} {bias.wall_strike:.0f}"
     payload = {"embeds": [{
-        "title": f"🛑 #{event.bias.wall_key} OI WALL WATCH CANCELLED ({event.bias.direction.value})",
+        "title": (
+            f"🛑 WATCH CANCELLED — {bias.direction.value} | "
+            f"BUY {bias.trade_option_type} | {wall} WALL"
+        ),
         "color": 15158332,
         "fields": [
-            {"name": "Wall", "value": f"{event.bias.wall_strike:.0f} {event.bias.wall_option_type}", "inline": True},
+            {"name": "Wall", "value": f"{wall} — {_wall_role(bias)} • {bias.direction.value} setup -> trade side {bias.trade_option_type}", "inline": True},
             {"name": "Watch armed", "value": event_time(event.watch_timestamp), "inline": True},
             {"name": "Cancelled at", "value": event_time(event.timestamp), "inline": True},
             {"name": "Spot at cancellation", "value": f"{event.spot:.2f}", "inline": True},

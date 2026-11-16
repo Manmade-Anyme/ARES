@@ -190,6 +190,7 @@ class OIWallEntryFilter:
         bias: Optional[OIWallBias],
         candle: OHLCVCandle,
         levels: List[ResistanceLevel],
+        no_bias_reason: Optional[str] = None,
     ) -> OIWallEntryDecision:
         self.latest_watchlist_event = None
         self.latest_expired_decision = None
@@ -199,7 +200,7 @@ class OIWallEntryFilter:
             if self.state not in ("NO_WALL", "CONSUMED", "EXPIRED") and self._latest_bias:
                 previous_bias = self._latest_bias
                 self.state = "EXPIRED"
-                self.rejection_reason = "Wall disappeared or no longer qualifies"
+                self.rejection_reason = no_bias_reason or "No qualifying wall in latest OI snapshot"
                 self._cancel_delivered_watch(self.rejection_reason, candle)
                 telemetry = self._build_telemetry(
                     previous_bias,

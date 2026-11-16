@@ -88,6 +88,13 @@ def test_delivered_watch_cancellation_for_each_expiry(reason):
     assert f.pending_watchlist_cancellations == ()
 
 
+def test_delivered_watch_cancellation_uses_detector_reason():
+    f = ready()
+    f.update(None, candle(), [], no_bias_reason="OI at or below configured floor (39.0L <= 40.0L)")
+    event = f.pending_watchlist_cancellations[0]
+    assert event.reason == "OI at or below configured floor (39.0L <= 40.0L)"
+
+
 def test_unsent_watch_and_emitted_trade_never_cancel():
     f = ready(delivered=False)
     f.update(None, candle(), [])
@@ -156,8 +163,10 @@ async def test_cancellation_webhook_payload_and_failures():
         assert await send_watchlist_cancellation(event)
         embed = client.post.call_args.kwargs["json"]["embeds"][0]
         assert "CANCELLED" in embed["title"]
-        assert "CE:24100" in embed["title"]
+        assert "CE 24100" in embed["title"]
+        assert "BUY PE" in embed["title"]
         values = " ".join(field["value"] for field in embed["fields"])
+        assert "resistance" in values and "trade side PE" in values
         assert "24055.00" in values and event.reason in values
         assert "No entry" in values
         client.post.side_effect = RuntimeError("offline")
