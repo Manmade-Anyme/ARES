@@ -31,6 +31,9 @@ def _settings(mock_settings):
     mock_settings.oi_wall_min_oi_change_pct = 5.0
     mock_settings.oi_wall_approach_distance = 80.0
     mock_settings.oi_wall_test_distance = 20.0
+    mock_settings.oi_wall_persistence_snapshots = 3
+    mock_settings.oi_wall_min_excursion_pts = 20.0
+    mock_settings.oi_wall_retest_distance_pts = 20.0
     mock_settings.oi_wall_conviction_multiplier = 1.5
     mock_settings.oi_wall_wick_min_range_pts = 2.0
     mock_settings.oi_wall_wick_rejection_ratio = 0.4

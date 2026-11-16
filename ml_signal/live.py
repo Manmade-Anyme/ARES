@@ -78,7 +78,9 @@ class LiveRunner:
         loop = asyncio.get_running_loop()
 
         def _fetch():
-            return self._dhan.intraday_minute_data(security_id, exchange, security_id, date, date)
+            return self._dhan.intraday_minute_data(
+                security_id, exchange, self.config.instrument_type, date, date
+            )
 
         response = await loop.run_in_executor(None, _fetch)
 

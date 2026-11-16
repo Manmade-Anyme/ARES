@@ -15,22 +15,6 @@ from models import (
 from config import settings
 
 
-def _setting_int(name: str, default: int) -> int:
-    val = getattr(settings, name, None)
-    if isinstance(val, int) and not isinstance(val, bool):
-        return val
-    if isinstance(val, float):
-        return int(val)
-    return default
-
-
-def _setting_float(name: str, default: float) -> float:
-    val = getattr(settings, name, None)
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
-    return default
-
-
 class OIWallDetector:
     """
     OIWallDetector identifies qualifying OI Wall barriers and maintains persistence state.
@@ -75,7 +59,7 @@ class OIWallDetector:
         wall_option_type: str,
         interaction_dist: float,
     ) -> bool:
-        approach_dist = _setting_float("oi_wall_approach_distance_pts", 80.0)
+        approach_dist = settings.oi_wall_approach_distance
         distance_to_wall = abs(strike - candle.close)
         approaching = distance_to_wall < approach_dist
 
@@ -133,8 +117,8 @@ class OIWallDetector:
         nearest_ce_wall = None
         nearest_pe_wall = None
 
-        min_oi = _setting_float("oi_wall_min_oi", 4000000.0)
-        min_oi_change = _setting_float("oi_wall_min_oi_change_pct", 5.0)
+        min_oi = settings.oi_wall_min_oi
+        min_oi_change = settings.oi_wall_min_oi_change_pct
         tracked_key = self.current_wall_key
         self.last_no_wall_reason = None
 
@@ -187,7 +171,7 @@ class OIWallDetector:
         # order-independence guarantee).
         selected_wall = None
         wall_option_type = None
-        interaction_dist = _setting_float("oi_wall_test_distance", 20.0)
+        interaction_dist = settings.oi_wall_test_distance
         proximity_window = 2.0 * interaction_dist  # tracked wall still "reachable" from spot
 
         tracked_ce = bool(
@@ -285,7 +269,7 @@ class OIWallDetector:
             self.has_interacted = True
 
         persistence_duration = (self.last_seen - self.first_seen).total_seconds() if self.first_seen else 0.0
-        req_snapshots = _setting_int("oi_wall_persistence_snapshots", 3)
+        req_snapshots = settings.oi_wall_persistence_snapshots
         state = "PERSISTENT" if self.persistence_snapshots >= req_snapshots else "TRACKING"
 
         reasons = [
@@ -336,9 +320,9 @@ class OIWallDetector:
         strike = bias.wall_strike
         extra_reasons = []
 
-        conviction_mult = _setting_float("oi_wall_conviction_multiplier", 1.5)
-        min_oi = _setting_float("oi_wall_min_oi", 4000000.0)
-        min_oi_change = _setting_float("oi_wall_min_oi_change_pct", 5.0)
+        conviction_mult = settings.oi_wall_conviction_multiplier
+        min_oi = settings.oi_wall_min_oi
+        min_oi_change = settings.oi_wall_min_oi_change_pct
 
         # 1. Wall Magnitude
         oi_val = bias.wall_oi
@@ -377,8 +361,8 @@ class OIWallDetector:
         # 4. Wick Rejection
         candle_range = candle.high - candle.low
         wick_score = 0
-        wick_min_range = _setting_float("oi_wall_wick_min_range_pts", 2.0)
-        wick_rejection_ratio = _setting_float("oi_wall_wick_rejection_ratio", 0.4)
+        wick_min_range = settings.oi_wall_wick_min_range_pts
+        wick_rejection_ratio = settings.oi_wall_wick_rejection_ratio
         if candle_range > wick_min_range:
             if bias.direction == Direction.BEARISH:
                 if (candle.high - max(candle.open, candle.close)) >= wick_rejection_ratio * candle_range:
@@ -422,8 +406,8 @@ class OIWallDetector:
         confidence, extra_reasons = self._evaluate_confidence(candle, bias, levels)
         reasons.extend(extra_reasons)
 
-        entry_zone_offset = _setting_float("entry_zone_offset_pts", 5.0)
-        strike_interval = _setting_int("strike_interval", 50)
+        entry_zone_offset = settings.entry_zone_offset_pts
+        strike_interval = settings.strike_interval
 
         trigger_price = decision.trigger_price if decision.trigger_price is not None else candle.close
         entry_zone = (trigger_price - entry_zone_offset, trigger_price + entry_zone_offset)
