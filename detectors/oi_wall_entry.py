@@ -5,22 +5,6 @@ from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTe
 from config import settings
 
 
-def _setting_int(name: str, default: int) -> int:
-    val = getattr(settings, name, None)
-    if isinstance(val, int) and not isinstance(val, bool):
-        return val
-    if isinstance(val, float):
-        return int(val)
-    return default
-
-
-def _setting_float(name: str, default: float) -> float:
-    val = getattr(settings, name, None)
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        return float(val)
-    return default
-
-
 class OIWallEntryFilter:
     """
     Deterministic state machine for secondary re-test entry qualification.
@@ -312,12 +296,12 @@ class OIWallEntryFilter:
             )
 
         # Track initial interaction (can happen on snapshot 1, 2, or later)
-        req_persistence = _setting_int("oi_wall_persistence_snapshots", 3)
-        min_excursion = _setting_float("oi_wall_min_excursion_pts", 12.0)
-        retest_dist = _setting_float("oi_wall_retest_distance_pts", 20.0)
+        req_persistence = settings.oi_wall_persistence_snapshots
+        min_excursion = settings.oi_wall_min_excursion_pts
+        retest_dist = settings.oi_wall_retest_distance_pts
 
-        approach_dist = _setting_float("oi_wall_approach_distance", 80.0)
-        test_dist = _setting_float("oi_wall_test_distance", 20.0)
+        approach_dist = settings.oi_wall_approach_distance
+        test_dist = settings.oi_wall_test_distance
 
         if self.initial_interaction_timestamp is None:
             # Original direction-candidate semantics
