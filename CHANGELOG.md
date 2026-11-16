@@ -10,6 +10,17 @@ All notable changes to the ARES trading system will be documented in this file.
   - Replaced the blanket `Wall disappeared or no longer qualifies` cancellation with detector-supplied reasons for chain unavailable, tracked wall missing, OI at/below the active profile floor, and missing OI change.
   - Added growth hysteresis in `OIWallDetector`: new walls still require OI above the floor and 1-cycle growth above `oi_wall_min_oi_change_pct`, but a tracked wall stays eligible while OI remains above the floor even if growth cools. Real invalidation (OI floor, breach, replacement, session change, R:R, delivery failure) still cancels.
   - Added replay regressions for the 2026-11-16 `09:33-09:36` PE and `10:33-10:36` CE watches plus detector/copy/cancellation unit coverage; full unit suite passes (`2653 passed`).
+- **OI-Wall Detectors Read Tuning Config (`TASK-212a`):**
+  - Removed the `_setting_int`/`_setting_float` fallback helpers from `detectors/oi_wall.py` and `detectors/oi_wall_entry.py`; all 17 call sites now read the active `TuningConfig` profile directly, so a misnamed key raises instead of silently trading a hardcoded default.
+  - Fixed the `oi_wall_approach_distance_pts` key typo (the field is `oi_wall_approach_distance`) which made `getattr` fall back to `80.0`, so `EXPIRY_CONFIG`'s 60-point threshold was never applied on expiry days.
+  - Added a regression test proving a 70-point wall distance is approachable on non-expiry days (80) and rejected on expiry days (60).
+  - Expiry selection remains binary — expiry day vs non-expiry day; monthly expiries use the same `EXPIRY_CONFIG` as weekly.
+
+- **Dhan Expiry-Date Matching Hardened (`TASK-212b`):**
+  - `is_expiry_day_from_api` now parses every `expiry_list` entry into a calendar date (ISO timestamps, `T` separators, non-zero-padded dates, surrounding whitespace; timezone-aware values converted to IST) and matches today's IST date against that set, replacing the raw string compare plus first-element-only fallback that returned non-expiry on a real expiry day whenever Dhan appended a time component.
+  - An empty or unparseable expiry list now falls back to the Tuesday rule instead of silently returning non-expiry. **Review point:** on a Tuesday with a broken payload this selects the expiry profile where the previous code selected non-expiry.
+  - `days_to_expiry` reuses the same normalizer.
+
 - **ML Signal Test Coverage & Dhan Instrument-Type Fix (`TASK-211`):**
   - Fixed `LiveRunner.fetch_candle` (`ml_signal/live.py:81`) passing `security_id` (`"13"`) where Dhan's `intraday_minute_data` expects `instrument_type` (`"INDEX"`), which caused every live candle request to fail; now passes `self.config.instrument_type`.
   - Added `tests/unit/test_task211_ml_coverage.py` (36 tests) covering candle fetch success/failure/retry paths, Discord message formatting, market-movement pipelines, and labeling edge cases (empty frames, ties, no-lookahead).

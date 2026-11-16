@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import sys
 from datetime import date
-from detectors.expiry_detector import _today_ist, is_expiry_day_simple, is_expiry_day_from_api
+from detectors.expiry_detector import _today_ist, days_to_expiry, is_expiry_day_simple, is_expiry_day_from_api
 
 class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
 
@@ -21,6 +21,32 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
         # Wednesday (weekday = 2)
         mock_today.return_value = date(2026, 7, 1)
         self.assertFalse(is_expiry_day_simple())
+
+    @patch('detectors.expiry_detector._today_ist')
+    def test_days_to_expiry_trailing_time_and_junk(self, mock_today):
+        mock_today.return_value = date(2026, 6, 30)
+        self.assertEqual(days_to_expiry("2026-06-30 15:30:00"), 0)
+        self.assertEqual(days_to_expiry("2026-06-30T15:30:00"), 0)
+        self.assertEqual(days_to_expiry("2026-6-30"), 0)
+        self.assertIsNone(days_to_expiry("junk"))
+
+    @patch('detectors.expiry_detector._today_ist')
+    @patch('dhanhq.dhanhq')
+    @patch('config.settings')
+    async def test_api_success_non_padded_date_is_today(self, mock_settings, mock_dhanhq, mock_today):
+        # Wednesday: non-Tuesday, and non-zero-padded, so only real parsing passes.
+        mock_today.return_value = date(2026, 7, 1)
+        mock_settings.dhan_client_id = "id"
+        mock_settings.dhan_access_token = "token"
+
+        mock_dhan = MagicMock()
+        mock_dhan.expiry_list.return_value = {
+            "status": "success",
+            "data": {"data": ["2026-06-24", "2026-7-1"]}
+        }
+        mock_dhanhq.return_value = mock_dhan
+
+        self.assertTrue(await is_expiry_day_from_api())
 
     @patch('detectors.expiry_detector._today_ist')
     @patch('dhanhq.dhanhq')
@@ -47,10 +73,9 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
     @patch('detectors.expiry_detector._today_ist')
     @patch('dhanhq.dhanhq')
     @patch('config.settings')
-    async def test_api_success_nearest_is_today(self, mock_settings, mock_dhanhq, mock_today):
-        # Use a non-standard date format like "2026-6-30" to bypass exact string check (line 62)
-        # but match in strptime (line 71)
-        mock_today.return_value = date(2026, 6, 30)
+    async def test_api_success_trailing_time_is_today(self, mock_settings, mock_dhanhq, mock_today):
+        # Wednesday: non-Tuesday, so only real parsing (not the fallback) can pass.
+        mock_today.return_value = date(2026, 7, 1)
         mock_settings.dhan_client_id = "id"
         mock_settings.dhan_access_token = "token"
 
@@ -58,7 +83,7 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
         mock_dhan.expiry_list.return_value = {
             "status": "success",
             "data": {
-                "data": ["2026-6-30"]
+                "data": ["2026-07-01 15:30:00"]
             }
         }
         mock_dhanhq.return_value = mock_dhan
@@ -69,7 +94,7 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
     @patch('detectors.expiry_detector._today_ist')
     @patch('dhanhq.dhanhq')
     @patch('config.settings')
-    async def test_api_success_nearest_is_not_today(self, mock_settings, mock_dhanhq, mock_today):
+    async def test_api_success_valid_list_without_today_does_not_use_tuesday_fallback(self, mock_settings, mock_dhanhq, mock_today):
         mock_today.return_value = date(2026, 6, 30)
         mock_settings.dhan_client_id = "id"
         mock_settings.dhan_access_token = "token"
@@ -89,6 +114,24 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
     @patch('detectors.expiry_detector._today_ist')
     @patch('dhanhq.dhanhq')
     @patch('config.settings')
+    async def test_api_success_monthly_expiry_date_is_today(self, mock_settings, mock_dhanhq, mock_today):
+        # Thursday: not a Tuesday, so this can only pass by matching the API list.
+        mock_today.return_value = date(2026, 10, 29)
+        mock_settings.dhan_client_id = "id"
+        mock_settings.dhan_access_token = "token"
+
+        mock_dhan = MagicMock()
+        mock_dhan.expiry_list.return_value = {
+            "status": "success",
+            "data": {"data": ["2026-10-01", "2026-10-29 15:30:00"]}
+        }
+        mock_dhanhq.return_value = mock_dhan
+
+        self.assertTrue(await is_expiry_day_from_api())
+
+    @patch('detectors.expiry_detector._today_ist')
+    @patch('dhanhq.dhanhq')
+    @patch('config.settings')
     async def test_api_success_invalid_date_format(self, mock_settings, mock_dhanhq, mock_today):
         mock_today.return_value = date(2026, 6, 30)
         mock_settings.dhan_client_id = "id"
@@ -104,7 +147,22 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
         mock_dhanhq.return_value = mock_dhan
 
         result = await is_expiry_day_from_api()
-        self.assertFalse(result)
+        self.assertTrue(result)
+
+    @patch('detectors.expiry_detector._today_ist')
+    @patch('dhanhq.dhanhq')
+    @patch('config.settings')
+    async def test_api_success_empty_list_falls_back_to_tuesday_rule(self, mock_settings, mock_dhanhq, mock_today):
+        mock_settings.dhan_client_id = "id"
+        mock_settings.dhan_access_token = "token"
+        mock_dhan = MagicMock()
+        mock_dhan.expiry_list.return_value = {"status": "success", "data": {"data": []}}
+        mock_dhanhq.return_value = mock_dhan
+
+        mock_today.return_value = date(2026, 6, 30)
+        self.assertTrue(await is_expiry_day_from_api())
+        mock_today.return_value = date(2026, 7, 1)
+        self.assertFalse(await is_expiry_day_from_api())
 
     @patch('detectors.expiry_detector._today_ist')
     @patch('dhanhq.dhanhq')
@@ -136,8 +194,10 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
 
     @patch('detectors.expiry_detector._today_ist')
     @patch('config.settings')
-    async def test_dhanhq_import_error_fallback(self, mock_settings, mock_today):
-        mock_today.return_value = date(2026, 6, 30)
+    async def test_legacy_dhanhq_constructor_without_dhan_context(self, mock_settings, mock_today):
+        # No DhanContext on the module -> legacy dhanhq(id, token) path.
+        # Wednesday (non-Tuesday) so a True can only come from the list match.
+        mock_today.return_value = date(2026, 7, 1)
         mock_settings.dhan_client_id = "id"
         mock_settings.dhan_access_token = "token"
         
@@ -150,7 +210,7 @@ class TestExpiryDetector(unittest.IsolatedAsyncioTestCase):
         mock_dhan.expiry_list.return_value = {
             "status": "success",
             "data": {
-                "data": ["2026-06-30"]
+                "data": ["2026-07-01"]
             }
         }
         # dhanhq() constructor call should return mock_dhan
