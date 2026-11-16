@@ -47,7 +47,7 @@ GEOMETRY = [
     (-25, -23, -50, -45),  # excursion
     (-45, -40, -55, -50),  # persistence -> ready
     (-35, -5, -38, -22),  # near wall and defended, but contrary candle
-    (-22, -9, -45, -40),  # directional retest inside both profile bands
+    (-5, -2, -30, -12),  # deep wick, but close inside both profile retest bands
 ]
 
 

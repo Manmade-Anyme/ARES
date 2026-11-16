@@ -102,7 +102,7 @@ def test_first_ready_snapshot_and_uuid_survive_retries_and_suppression():
     assert entry.latest_watch_observation is original
     assert original.spot == 24055
     assert original.bias.persistence_snapshots == 3
-    decision = entry.update(bias(minutes=3), candle(3, close=24075, high=24088), [])
+    decision = entry.update(bias(minutes=3), candle(3, close=24085, high=24088), [])
     assert decision.status == "QUALIFIED"
     entry.acknowledge(decision, "SUPPRESSED_BY_COOLDOWN")
     entry.update(bias(minutes=4), candle(4, close=24045, high=24072), [])

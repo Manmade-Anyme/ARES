@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **OI Wall Arming Gate & 20-Point Entry Cap (`TASK-20261116b`):**
+  - Replaced the 5%-per-evaluation new-wall arming gate with "OI above the active profile floor and not unwinding" (`OI change >= 0`). The existing tracked-wall hysteresis is unchanged, so a live watch still survives cooling OI while it remains above the floor. `oi_wall_min_oi_change_pct` now only drives the confidence score and the `OI growth cooled` reason. TASK-188's live probe had 29 walls pass the size gate and 0 pass the 5% gate.
+  - Added a retest entry cap in `OIWallEntryFilter`: when a defended, directionally rejected retest closes more than `oi_wall_retest_distance_pts` from the wall (20 on the non-expiry profile, 15 on expiry), the setup stays `RETEST_READY` with `Retest close too far from wall` instead of qualifying. The wall is not cancelled, so a later closer retest can still qualify.
+  - Re-ran the 2026-11-16 replay: V1 now produces one clean `PE:25250` entry (`+32.5 pts`, `1W/0L`, `0` drawdown) instead of five entries whose result was driven by two stale-wall 11-13 wins; the 31.15- and 36.8-point losses are rejected. The 14-point V3 counterfactual still rejects the 15.8-point winner, confirming 20 is the correct boundary.
+  - Added arming-gate, distance-cap, and at-the-cap boundary regressions; full suite passes (`2714 passed`, 48 subtests).
+
 - **OI Wall Watch Clarity & OI-Growth Hysteresis (`TASK-20261116`):**
   - Reworded watch and cancellation alerts so the OI wall is never mistaken for the trade instrument: titles now state direction, `BUY PE`/`BUY CE`, and the wall side/strike (for example `BEARISH | BUY PE | CE 25250 WALL`), while the Wall field labels CE as resistance and PE as support with the trade side repeated.
   - Made trader guidance direction-aware: bearish CE walls wait for an upward retest into resistance; bullish PE walls wait for a downward retest into support. Embed field names, order, footer and payload shape are unchanged for Jev/outbox consumers.
