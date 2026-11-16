@@ -18,7 +18,7 @@ All notable changes to the ARES trading system will be documented in this file.
 
 - **Dhan Expiry-Date Matching Hardened (`TASK-212b`):**
   - `is_expiry_day_from_api` now parses every `expiry_list` entry into a calendar date (ISO timestamps, `T` separators, non-zero-padded dates, surrounding whitespace; timezone-aware values converted to IST) and matches today's IST date against that set, replacing the raw string compare plus first-element-only fallback that returned non-expiry on a real expiry day whenever Dhan appended a time component.
-  - An empty or unparseable expiry list now falls back to the Tuesday rule instead of silently returning non-expiry. **Review point:** on a Tuesday with a broken payload this selects the expiry profile where the previous code selected non-expiry.
+  - An empty or unparseable expiry list is treated as non-expiry; the Tuesday rule applies only when the API call itself fails or returns non-success.
   - `days_to_expiry` reuses the same normalizer.
 
 - **ML Signal Test Coverage & Dhan Instrument-Type Fix (`TASK-211`):**

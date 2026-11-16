@@ -109,8 +109,8 @@ async def is_expiry_day_from_api() -> bool:
                         expiry_dates.add(expiry_date)
 
             if not expiry_dates:
-                print("\033[93m[ARES] ⚠️ Expiry API returned no valid expiry dates, falling back to Tuesday rule.\033[0m")
-                return is_expiry_day_simple()
+                print("\033[93m[ARES] ⚠️ Expiry API returned no valid expiry dates; treating today as non-expiry.\033[0m")
+                return False
             return _today_ist() in expiry_dates
 
         # API responded but not with success (e.g., auth failure) — fall back
