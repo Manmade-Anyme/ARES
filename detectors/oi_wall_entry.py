@@ -323,6 +323,7 @@ class OIWallEntryFilter:
                 else:
                     self.state = "TRACKING"
 
+        too_far_reason = None
         if self.initial_interaction_timestamp is not None:
             # Excursion must be measured on a later candle
             if candle.timestamp > self.initial_interaction_timestamp:
@@ -353,21 +354,25 @@ class OIWallEntryFilter:
                 rejected = (candle.close < candle.open) if is_bearish else (candle.close > candle.open)
                 
                 if retested and defended and rejected:
-                    decision_id = f"{bias.wall_key}:{int(candle.timestamp.timestamp())}"
-                    self.retest_timestamp = candle.timestamp
-                    self.state = "QUALIFIED"
-                    telemetry = self._build_telemetry(bias, entry_status="QUALIFIED", filter_state="QUALIFIED", candle=candle)
-                    return OIWallEntryDecision(
-                        status="QUALIFIED",
-                        wall_key=bias.wall_key,
-                        decision_id=decision_id,
-                        bias=bias,
-                        telemetry=telemetry,
-                        trigger_price=candle.close,
-                        retest_timestamp=candle.timestamp,
-                        rejection_reason=None,
-                        reference_price=strike,
-                    )
+                    if abs(candle.close - strike) > retest_dist:
+                        # Do not chase: keep the watch armed for a closer retest.
+                        too_far_reason = "Retest close too far from wall"
+                    else:
+                        decision_id = f"{bias.wall_key}:{int(candle.timestamp.timestamp())}"
+                        self.retest_timestamp = candle.timestamp
+                        self.state = "QUALIFIED"
+                        telemetry = self._build_telemetry(bias, entry_status="QUALIFIED", filter_state="QUALIFIED", candle=candle)
+                        return OIWallEntryDecision(
+                            status="QUALIFIED",
+                            wall_key=bias.wall_key,
+                            decision_id=decision_id,
+                            bias=bias,
+                            telemetry=telemetry,
+                            trigger_price=candle.close,
+                            retest_timestamp=candle.timestamp,
+                            rejection_reason=None,
+                            reference_price=strike,
+                        )
 
         # Retry a failed heads-up on later evaluations while this wall is still ready.
         if self.state == "RETEST_READY":
@@ -385,7 +390,13 @@ class OIWallEntryFilter:
                 self.latest_watchlist_event = bias
 
         # Still waiting / tracking
-        telemetry = self._build_telemetry(bias, entry_status="WAITING", filter_state=self.state, candle=candle)
+        telemetry = self._build_telemetry(
+            bias,
+            entry_status="WAITING",
+            filter_state=self.state,
+            candle=candle,
+            rejection_reason=too_far_reason,
+        )
         return OIWallEntryDecision(
             status="WAITING",
             wall_key=bias.wall_key,
@@ -394,7 +405,7 @@ class OIWallEntryFilter:
             telemetry=telemetry,
             trigger_price=None,
             retest_timestamp=None,
-            rejection_reason=None,
+            rejection_reason=too_far_reason,
             reference_price=strike,
         )
 

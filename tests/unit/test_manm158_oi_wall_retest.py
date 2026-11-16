@@ -90,7 +90,7 @@ def test_ce_retest_needs_bearish_candle_and_retains_ready_state():
     )
 
     valid = update(entry_filter, "CE", strike, t0 + timedelta(minutes=3), 5,
-                   (24082.0, 24088.0, 24070.0, 24073.0))
+                   (24092.0, 24095.0, 24078.0, 24085.0))
     assert (valid.status, valid.trigger_price, valid.retest_timestamp) == (
-        "QUALIFIED", 24073.0, t0 + timedelta(minutes=3),
+        "QUALIFIED", 24085.0, t0 + timedelta(minutes=3),
     )

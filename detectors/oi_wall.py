@@ -15,6 +15,12 @@ from models import (
 from config import settings
 
 
+# New walls must not be unwinding. The old 5%/evaluation arming gate made walls
+# rare rather than selective (TASK-188); `oi_wall_min_oi_change_pct` remains the
+# confidence/reason threshold, not the arming gate.
+_ARM_MIN_OI_CHANGE_PCT = 0.0
+
+
 class OIWallDetector:
     """
     OIWallDetector identifies qualifying OI Wall barriers and maintains persistence state.
@@ -110,9 +116,9 @@ class OIWallDetector:
         """
         Scan the option chain for qualifying walls and update persistence.
 
-        Hysteresis: a wall already being tracked stays eligible while its OI is above
-        the floor, even if its 1-cycle growth rate cools. Growth is an arming gate for
-        new walls, not a kill switch for a live watch.
+        Hysteresis: a new wall arms when its OI is above the floor and not
+        unwinding. A tracked wall stays eligible while its OI is above the
+        floor, even if its 1-cycle growth cools. Real invalidation still wins.
         """
         nearest_ce_wall = None
         nearest_pe_wall = None
@@ -138,7 +144,7 @@ class OIWallDetector:
                     ce_oi is not None
                     and ce_oi_change_pct is not None
                     and ce_oi > min_oi
-                    and (is_tracked_ce or ce_oi_change_pct > min_oi_change)
+                    and (is_tracked_ce or ce_oi_change_pct >= _ARM_MIN_OI_CHANGE_PCT)
                 ):
                     if nearest_ce_wall is None or abs(strike - spot) < abs(float(nearest_ce_wall["strike"]) - spot):
                         nearest_ce_wall = row
@@ -152,7 +158,7 @@ class OIWallDetector:
                     pe_oi is not None
                     and pe_oi_change_pct is not None
                     and pe_oi > min_oi
-                    and (is_tracked_pe or pe_oi_change_pct > min_oi_change)
+                    and (is_tracked_pe or pe_oi_change_pct >= _ARM_MIN_OI_CHANGE_PCT)
                 ):
                     if nearest_pe_wall is None or abs(strike - spot) < abs(float(nearest_pe_wall["strike"]) - spot):
                         nearest_pe_wall = row
