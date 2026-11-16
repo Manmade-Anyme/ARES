@@ -284,6 +284,9 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
@@ -307,6 +310,9 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
@@ -328,6 +334,9 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         chain = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
