@@ -1098,7 +1098,7 @@ async def run(shutdown_started=None):
     oi_fetcher = OIFetcher()
     level_fetcher = LevelFetcher()
     storage = Storage()
-    position_manager = PositionManager()
+    position_manager = PositionManager(candle_source=price_fetcher)
     try:
         from quote_service import get_quote_service
         qs = get_quote_service()

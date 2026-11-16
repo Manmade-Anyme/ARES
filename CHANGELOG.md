@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **SpanQuant Real Candlestick Charts — Index + Option Candle Persistence (`TASK-20261117`):**
+  - Added `trade_candles.py` with pure, never-raising helpers (`parse_ohlc_rows`, `build_trade_candles`) that build the `market_context` candle arrays SpanQuant renders, tagging the entry bar `E` and (on close) the exit bar `X` (`E/X` when entry and exit share a minute), with IST `+05:30` timestamps and `id = c-<signal_uuid>-<1-based index>`.
+  - Added `PriceFetcher.fetch_spot_range` and `PriceFetcher.fetch_option_range`: throttled (~1.05 s), 60-second-cached, best-effort 1-minute index (`NIFTY 50`, `IDX_I`/`INDEX`) and pinned option (`NSE_FNO`/`OPTIDX`) range fetches that degrade to `[]` on failure. (`shortcut:` Dhan intraday only serves ~5 trading days.)
+  - Wired candle capture into `PositionManager`: `add_trade` writes `market_context["candles"]`, `["option_candles"]`, and `["live_spot"]` at entry (index from the in-memory session cache; option via one best-effort Dhan call); `_record_trade_update`/`_persist_trade_context` refresh `candles` (cache for active, API+merge for terminal), `option_candles`, and `live_spot` during trailing and exit writes, computed inside the queued executor closure so Dhan calls never block the market-evaluation loop, and never break `options_sizing`/`atr_trailing`/`option_trailing` persistence on failure.
+  - Passed `candle_source=price_fetcher` into `PositionManager` in `main.py`; added unit coverage in `tests/unit/test_trade_candles.py` (markers, IST offsets, malformed-row rejection, contract resolution, key retention, failure isolation). Full unit suite passes (`2670 passed`).
+
 - **OI Wall Watch Clarity & OI-Growth Hysteresis (`TASK-20261116`):**
   - Reworded watch and cancellation alerts so the OI wall is never mistaken for the trade instrument: titles now state direction, `BUY PE`/`BUY CE`, and the wall side/strike (for example `BEARISH | BUY PE | CE 25250 WALL`), while the Wall field labels CE as resistance and PE as support with the trade side repeated.
   - Made trader guidance direction-aware: bearish CE walls wait for an upward retest into resistance; bullish PE walls wait for a downward retest into support. Embed field names, order, footer and payload shape are unchanged for Jev/outbox consumers.

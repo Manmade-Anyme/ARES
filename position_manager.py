@@ -81,7 +81,8 @@ class PositionManager:
     Implements lazy initialization: if the database is unreachable on startup,
     it will retry connecting during the update loop until successful.
     """
-    def __init__(self):
+    def __init__(self, candle_source=None):
+        self.candle_source = candle_source
         self.supabase: Client = _storage._configure_http1_client(create_client(
             settings.supabase_url,
             settings.supabase_key
@@ -536,6 +537,31 @@ class PositionManager:
         if getattr(signal, "oi_wall_context", None) is not None:
             market_context["oi_wall"] = signal.oi_wall_context
 
+        # Capture real index + option candles and the entry spot for SpanQuant
+        # charts from the moment the trade opens. Index candles come from the
+        # in-memory session cache (no network); option candles are one
+        # best-effort Dhan call, and never block entry persistence on failure.
+        candle_source = getattr(self, "candle_source", None)
+        if candle_source is not None:
+            try:
+                from trade_candles import build_trade_candles
+                sig_id = str(signal.id)
+                cache_rows = list(getattr(candle_source, "watch_candles", []) or [])
+                idx_candles = build_trade_candles(cache_rows, entry_timestamp, None, sig_id, False) or None
+                if idx_candles:
+                    market_context["candles"] = idx_candles
+                market_context["live_spot"] = float(spot)
+                contract = self._candle_option_contract({"market_context": market_context})
+                if contract is not None:
+                    opt_rows = await asyncio.to_thread(
+                        candle_source.fetch_option_range, contract, entry_timestamp, entry_timestamp,
+                    )
+                    opt_candles = build_trade_candles(opt_rows or [], entry_timestamp, None, sig_id, False) or None
+                    if opt_candles:
+                        market_context["option_candles"] = opt_candles
+            except Exception as exc:
+                logger.info("Candle capture skipped for trade %s: %s", trade_id, exc)
+
         trade_data["market_context"] = market_context
 
         oi_data = {}
@@ -851,6 +877,7 @@ class PositionManager:
 
         high = candle_high if candle_high is not None else spot_price
         low = candle_low if candle_low is not None else spot_price
+        self._last_spot = float(spot_price)
         observation_time = event_time or candle_timestamp or datetime.now(timezone.utc)
         base_event_ts = __import__("storage").to_utc_iso(observation_time)
         if market_event_time is not None:
@@ -1548,13 +1575,99 @@ class PositionManager:
             time_basis="candle_start" if from_candle else "spot_observation",
         )
 
+    @staticmethod
+    def _candle_option_contract(trade):
+        """Resolve the traded NSE_FNO option pin for candle capture, or None.
+
+        Prefers the enrolled lifecycle contract, then the report-reference pin,
+        then the sizing bracket. Spot-only trades return None.
+        """
+        context = trade.get("market_context") or {}
+        candidates = (
+            (context.get("option_trailing") or {}).get("contract"),
+            (context.get("option_reference") or {}).get("contract"),
+            context.get("options_sizing"),
+        )
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            security_id = str(cand.get("security_id") or "").strip()
+            exchange = cand.get("exchange_segment") or "NSE_FNO"
+            expiry = cand.get("expiry_date") or cand.get("expiry")
+            strike = cand.get("strike")
+            option_type = str(cand.get("option_type") or "").upper()
+            try:
+                datetime.strptime(str(expiry or ""), "%Y-%m-%d")
+                strike_value = float(strike)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if (not security_id.isdigit() or exchange != "NSE_FNO"
+                    or option_type not in {"CE", "PE"}
+                    or not isfinite(strike_value) or strike_value <= 0):
+                continue
+            return {
+                "security_id": security_id,
+                "exchange_segment": exchange,
+                "expiry_date": str(expiry),
+                "strike": int(strike_value),
+                "option_type": option_type,
+            }
+        return None
+
+    def _candle_payload(self, entry_ts, exit_ts, signal_id, terminal, contract, live_spot):
+        """Build (candles, option_candles, live_spot) for a context write.
+
+        Runs inside the queued executor closure so Dhan range fetches never
+        block the market-evaluation loop. Every failure degrades to ``None``
+        so candle capture cannot break ATR/option lifecycle persistence.
+        """
+        source = getattr(self, "candle_source", None)
+        if source is None:
+            return (None, None, None)
+        from trade_candles import build_trade_candles
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        candles = None
+        option_candles = None
+        try:
+            if not entry_ts:
+                return (None, None, live_spot)
+            if terminal and exit_ts:
+                try:
+                    api_rows = source.fetch_spot_range(entry_ts, exit_ts, force=True) or []
+                except Exception:
+                    api_rows = []
+                cache_rows = list(getattr(source, "watch_candles", []) or [])
+                merged = {r.get("timestamp"): r for r in api_rows if isinstance(r, dict)}
+                merged.update({r.get("timestamp"): r for r in cache_rows if isinstance(r, dict)})
+                rows = list(merged.values())
+                candles = build_trade_candles(rows, entry_ts, exit_ts, signal_id, True) or None
+            else:
+                rows = list(getattr(source, "watch_candles", []) or [])
+                candles = build_trade_candles(rows, entry_ts, None, signal_id, False) or None
+            if contract:
+                option_end = exit_ts if (terminal and exit_ts) else now_iso
+                try:
+                    opt_rows = source.fetch_option_range(contract, entry_ts, option_end, force=terminal) or []
+                except Exception:
+                    opt_rows = []
+                option_candles = build_trade_candles(
+                    opt_rows, entry_ts, exit_ts if terminal else None, signal_id, terminal
+                ) or None
+        except Exception:
+            candles = None
+            option_candles = None
+        return (candles, option_candles, live_spot)
+
     def _persist_trade_context(
         self, trade_id, atr_snapshot=None, t2_snapshot=None, target_snapshot=None,
-        reference_milestone_snapshot=None,
+        reference_milestone_snapshot=None, candles=None, option_candles=None,
+        live_spot=None,
     ):
         """Merge owned context keys under the shared execution/ATR context lock."""
         if (atr_snapshot is None and t2_snapshot is None and target_snapshot is None
-                and reference_milestone_snapshot is None):
+                and reference_milestone_snapshot is None and candles is None
+                and option_candles is None and live_spot is None):
             return
         if getattr(self, "supabase", None) is None:
             return
@@ -1580,6 +1693,12 @@ class PositionManager:
                     **(context.get("option_reference_milestones") or {}),
                     **reference_milestone_snapshot,
                 }
+            if candles is not None:
+                context["candles"] = candles
+            if option_candles is not None:
+                context["option_candles"] = option_candles
+            if live_spot is not None:
+                context["live_spot"] = live_spot
             updated = self._supabase_call(
                 lambda: self.supabase.table("trade_analytics").update({"market_context": context}).eq("id", trade_id).execute()
             )
@@ -1613,6 +1732,12 @@ class PositionManager:
         terminal = trade.get("state") in ["CLOSED", "STOPPED_OUT"]
         if terminal:
             self._cleanup_option_selection_if_terminal()
+        # Capture immutable candle-capture inputs before the write is queued;
+        # the trade dict may be mutated or cleaned by the time the executor runs.
+        candle_entry_ts = trade.get("entry_timestamp")
+        candle_signal_id = str(trade.get("signal_uuid") or trade.get("signal_id") or trade["id"])
+        candle_contract = self._candle_option_contract(trade)
+        candle_live_spot = getattr(self, "_last_spot", None) or event_price
         opt = (trade.get("market_context") or {}).get("option_trailing")
         if _has_option_policy(opt):
             await self._record_option_transition(trade, event_price, update_type, event_ts)
@@ -1623,13 +1748,21 @@ class PositionManager:
             ) or None
             if atr_snapshot:
                 self._pending_atr_trailing_context[str(trade["id"])] = deepcopy(atr_snapshot)
-            if atr_snapshot or target_snapshot or reference_snapshot:
-                self._queue_trade_write(
-                    trade["id"],
-                    lambda t_id=trade["id"], atr=atr_snapshot, snapshot=target_snapshot, refs=reference_snapshot:
-                        self._persist_trade_context(t_id, atr_snapshot=atr, target_snapshot=snapshot,
-                                                    reference_milestone_snapshot=refs),
-                )
+            if atr_snapshot or target_snapshot or reference_snapshot or getattr(self, "candle_source", None) is not None:
+                def _write_option_context(
+                    t_id=trade["id"], atr=atr_snapshot, snapshot=target_snapshot,
+                    refs=reference_snapshot, entry=candle_entry_ts, sig=candle_signal_id,
+                    term=terminal, cont=deepcopy(candle_contract), live=candle_live_spot,
+                ):
+                    candles, option_candles, live = self._candle_payload(
+                        entry, event_ts if term else None, sig, term, cont, live,
+                    )
+                    self._persist_trade_context(
+                        t_id, atr_snapshot=atr, target_snapshot=snapshot,
+                        reference_milestone_snapshot=refs, candles=candles,
+                        option_candles=option_candles, live_spot=live,
+                    )
+                self._queue_trade_write(trade["id"], _write_option_context)
             return
         event_loop = asyncio.get_event_loop()
         # Prepare update payload
@@ -1661,14 +1794,22 @@ class PositionManager:
         opt_snapshot = deepcopy(opt_trailing) if opt_trailing else None
 
         def _update(t_id=trade["id"], data=update_data, snapshot=atr_snapshot,
-                    milestone=t2_snapshot, target=target_snapshot, refs=reference_snapshot):
+                    milestone=t2_snapshot, target=target_snapshot, refs=reference_snapshot,
+                    entry=candle_entry_ts, sig=candle_signal_id, term=terminal,
+                    cont=deepcopy(candle_contract), live=candle_live_spot):
             terminal = data["state"] in ["CLOSED", "STOPPED_OUT"]
             if terminal:
                 self._supabase_call(
                     lambda: self.supabase.table("active_trades").update(data).eq("id", t_id).execute()
                 )
                 self._cleanup_option_selection_if_terminal()
-            self._persist_trade_context(t_id, snapshot, milestone, target, refs)
+            candles, option_candles, live = self._candle_payload(
+                entry, event_ts if term else None, sig, term, cont, live,
+            )
+            self._persist_trade_context(
+                t_id, snapshot, milestone, target, refs, candles=candles,
+                option_candles=option_candles, live_spot=live,
+            )
             if not terminal:
                 self._supabase_call(
                     lambda: self.supabase.table("active_trades").update(data).eq("id", t_id).execute()
