@@ -117,13 +117,13 @@ class TestOIWallEntryFilter(unittest.TestCase):
 
         # 4. Secondary re-test enters the band, closes below the wall, and rejects downward.
         t4 = self.t0 + timedelta(minutes=4)
-        candle5 = OHLCVCandle(timestamp=t4, open=24085.0, high=24088.0, low=24062.0, close=24078.0, volume=1000)
+        candle5 = OHLCVCandle(timestamp=t4, open=24090.0, high=24092.0, low=24062.0, close=24085.0, volume=1000)
         bias5 = self._make_ce_bias(persistence=5)
         decision5 = self.filter.update(bias=bias5, candle=candle5, levels=[])
         self.assertEqual(decision5.status, "QUALIFIED")
         self.assertEqual(self.filter.state, "QUALIFIED")
         self.assertIsNotNone(decision5.decision_id)
-        self.assertEqual(decision5.trigger_price, 24078.0)
+        self.assertEqual(decision5.trigger_price, 24085.0)
 
         # Acknowledge EMITTED -> transitions to CONSUMED
         ack_decision = self.filter.acknowledge(decision5, "EMITTED")
@@ -182,7 +182,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
 
         # 4. Secondary re-test enters the band, closes above the wall, and rejects upward.
         t3 = self.t0 + timedelta(minutes=3)
-        candle4 = OHLCVCandle(timestamp=t3, open=24020.0, high=24048.0, low=24018.0, close=24028.0, volume=1000)
+        candle4 = OHLCVCandle(timestamp=t3, open=24008.0, high=24022.0, low=24005.0, close=24015.0, volume=1000)
         bias4 = self._make_pe_bias(persistence=4)
         decision4 = self.filter.update(bias=bias4, candle=candle4, levels=[])
         self.assertEqual(decision4.status, "QUALIFIED")
@@ -207,7 +207,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.filter.update(bias=self._make_ce_bias(persistence=3), candle=arm_candle, levels=[])
 
         retest_time = self.t0 + timedelta(minutes=2)
-        retest_candle = OHLCVCandle(timestamp=retest_time, open=24080.0, high=24088.0, low=24075.0, close=24078.0, volume=1000)
+        retest_candle = OHLCVCandle(timestamp=retest_time, open=24090.0, high=24092.0, low=24075.0, close=24085.0, volume=1000)
         decision = self.filter.update(bias=self._make_ce_bias(persistence=4), candle=retest_candle, levels=[])
         self.assertEqual(decision.status, "QUALIFIED")
 
@@ -254,7 +254,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         candle3 = OHLCVCandle(timestamp=t2, open=24055.0, high=24060.0, low=24045.0, close=24050.0, volume=1000)
         self.filter.update(bias=self._make_ce_bias(persistence=3), candle=candle3, levels=[])
         t3 = self.t0 + timedelta(minutes=3)
-        candle4 = OHLCVCandle(timestamp=t3, open=24085.0, high=24088.0, low=24062.0, close=24078.0, volume=1000)
+        candle4 = OHLCVCandle(timestamp=t3, open=24090.0, high=24092.0, low=24062.0, close=24085.0, volume=1000)
         qualified_decision = self.filter.update(bias=self._make_ce_bias(persistence=4), candle=candle4, levels=[])
         self.assertEqual(qualified_decision.status, "QUALIFIED")
 
@@ -275,7 +275,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         candle3 = OHLCVCandle(timestamp=t2, open=24055.0, high=24060.0, low=24045.0, close=24050.0, volume=1000)
         self.filter.update(bias=self._make_ce_bias(persistence=3), candle=candle3, levels=[])
         t3 = self.t0 + timedelta(minutes=3)
-        candle4 = OHLCVCandle(timestamp=t3, open=24085.0, high=24088.0, low=24062.0, close=24078.0, volume=1000)
+        candle4 = OHLCVCandle(timestamp=t3, open=24090.0, high=24092.0, low=24062.0, close=24085.0, volume=1000)
         qualified_decision = self.filter.update(bias=self._make_ce_bias(persistence=4), candle=candle4, levels=[])
         self.assertEqual(qualified_decision.status, "QUALIFIED")
         # Engine rejects due to R:R

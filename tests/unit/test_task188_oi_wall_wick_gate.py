@@ -31,6 +31,9 @@ def _settings(mock_settings):
     mock_settings.oi_wall_min_oi_change_pct = 5.0
     mock_settings.oi_wall_approach_distance = 80.0
     mock_settings.oi_wall_test_distance = 20.0
+    mock_settings.oi_wall_persistence_snapshots = 3
+    mock_settings.oi_wall_min_excursion_pts = 20.0
+    mock_settings.oi_wall_retest_distance_pts = 20.0
     mock_settings.oi_wall_conviction_multiplier = 1.5
     mock_settings.oi_wall_wick_min_range_pts = 2.0
     mock_settings.oi_wall_wick_rejection_ratio = 0.4
@@ -145,12 +148,12 @@ class TestImmediateRetest(unittest.TestCase):
         # Re-test enters the band and rejects downward on the same candle.
         candle3 = OHLCVCandle(
             timestamp=t0 + timedelta(minutes=2),
-            open=24080.0, high=24085.0, low=24058.0, close=24075.0, volume=1000,
+            open=24090.0, high=24092.0, low=24058.0, close=24085.0, volume=1000,
         )
-        bias3 = self.detector.update(spot=24075.0, full_chain=CE_WALL_CHAIN, candle=candle3, levels=[])
+        bias3 = self.detector.update(spot=24085.0, full_chain=CE_WALL_CHAIN, candle=candle3, levels=[])
         decision3 = self.filter.update(bias=bias3, candle=candle3, levels=[])
         self.assertEqual(decision3.status, "QUALIFIED")
-        signal = self.detector.build_signal(decision3, candle3, spot=24075.0, levels=[])
+        signal = self.detector.build_signal(decision3, candle3, spot=24085.0, levels=[])
         self.assertIsNotNone(signal, "confirmed shallow-wick candidate must fire")
         self.assertEqual(signal.option_type, "PE")
 

@@ -95,11 +95,13 @@ def test_ce_watch_survives_growth_cooling(mock_wall_settings, mock_entry_setting
             spot=25216.55, full_chain=_ce_chain(oi, change), candle=candle, levels=[],
         )
         assert bias is not None and bias.wall_key == "CE:25250"
-        entry.update(bias, candle, [])
+        decision = entry.update(bias, candle, [])
         if index == 2:
             assert entry.latest_watchlist_event is not None
             entry.acknowledge_watchlist("CE:25250")
 
     assert any("growth cooled" in reason for reason in bias.reasons)
+    assert decision.status == "WAITING"
+    assert entry.state == "RETEST_READY"
     assert entry.latest_watchlist_event is None
     assert entry.pending_watchlist_cancellations == ()

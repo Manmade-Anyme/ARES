@@ -104,6 +104,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         candle = OHLCVCandle(
             timestamp=datetime.now(),
@@ -149,6 +151,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         candle = OHLCVCandle(
             timestamp=datetime.now(),
@@ -185,6 +189,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         full_chain = [
             {
@@ -218,6 +224,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         chain1 = [
             {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 4500000, "ce_oi_change_pct": 11.1, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
@@ -245,6 +253,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
 
@@ -262,18 +272,96 @@ class TestOIWallDetector(unittest.TestCase):
         self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_low_oi, candle=candle, levels=[]))
         self.assertEqual(self.detector.last_no_wall_reason, "No qualifying wall in latest OI snapshot")
 
-        # Chain with OI change pct below threshold (untracked wall does not arm)
+        # Chain whose wall is unwinding (untracked wall does not arm)
         chain_low_change = [
-            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 4900000, "ce_oi_change_pct": 2.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 5100000, "ce_oi_change_pct": -1.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
         ]
         self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_low_change, candle=candle, levels=[]))
         self.assertEqual(self.detector.last_no_wall_reason, "No qualifying wall in latest OI snapshot")
+
+    @patch('detectors.oi_wall.settings')
+    def test_new_wall_arms_with_flat_oi(self, mock_settings):
+        """A large wall that is not unwinding is a wall; 5% growth is no longer required."""
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
+        chain = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 5000000, "ce_oi_change_pct": 0.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+        ]
+
+        bias = self.detector.update(spot=24075.0, full_chain=chain, candle=candle, levels=[])
+        self.assertIsNotNone(bias)
+        self.assertEqual(bias.wall_key, "CE:24100")
+
+    @patch('detectors.oi_wall.settings')
+    def test_new_wall_arms_with_mild_growth(self, mock_settings):
+        """The old 5% gate rejected walls like TASK-188's 29-wall probe; mild growth must arm."""
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
+        chain = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 4900000, "ce_oi_change_pct": 2.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+        ]
+
+        bias = self.detector.update(spot=24075.0, full_chain=chain, candle=candle, levels=[])
+        self.assertIsNotNone(bias)
+        self.assertEqual(bias.wall_key, "CE:24100")
+
+    @patch('detectors.oi_wall.settings')
+    def test_new_wall_below_floor_does_not_arm_even_with_high_growth(self, mock_settings):
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
+        chain = [
+            {"strike": 24100, "ce_oi": 3900000, "ce_oi_prev": 3500000, "ce_oi_change_pct": 11.4, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+        ]
+
+        self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain, candle=candle, levels=[]))
+
+    @patch('detectors.oi_wall.settings')
+    def test_tracked_wall_survives_unwinding_above_floor(self, mock_settings):
+        """Hysteresis keeps a live watch even when OI mildly unwinds; the floor still kills it."""
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        t0 = datetime(2026, 11, 16, 9, 33)
+        hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
+                "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        cooling = [{"strike": 24100, "ce_oi": 5400000, "ce_oi_change_pct": -2.0,
+                    "pe_oi": 100000, "pe_oi_change_pct": 0.0}]
+        c0 = OHLCVCandle(timestamp=t0, open=24070.0, high=24099.0, low=24060.0, close=24075.0, volume=1000)
+        c1 = OHLCVCandle(timestamp=t0 + timedelta(minutes=1), open=24072.0, high=24098.0, low=24068.0, close=24074.0, volume=1000)
+
+        self.assertIsNotNone(self.detector.update(spot=24075.0, full_chain=hot, candle=c0, levels=[]))
+        bias = self.detector.update(spot=24075.0, full_chain=cooling, candle=c1, levels=[])
+
+        self.assertIsNotNone(bias)
+        self.assertEqual(bias.wall_key, "CE:24100")
+        self.assertEqual(bias.persistence_snapshots, 2)
 
     @patch('detectors.oi_wall.settings')
     def test_tracked_wall_persists_when_growth_cools(self, mock_settings):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
@@ -297,6 +385,9 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         hot = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
@@ -318,6 +409,9 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+        mock_settings.oi_wall_conviction_multiplier = 1.5
 
         t0 = datetime(2026, 11, 16, 9, 33)
         chain = [{"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 8.0,
@@ -339,6 +433,8 @@ class TestOIWallDetector(unittest.TestCase):
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
         mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
 
         candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
         full_chain = [

@@ -10,12 +10,33 @@ All notable changes to the ARES trading system will be documented in this file.
   - Wired candle capture into `PositionManager`: `add_trade` writes `market_context["candles"]`, `["option_candles"]`, and `["live_spot"]` at entry (index from the in-memory session cache; option via one best-effort Dhan call); `_record_trade_update`/`_persist_trade_context` refresh `candles` (cache for active, API+merge for terminal), `option_candles`, and `live_spot` during trailing and exit writes, computed inside the queued executor closure so Dhan calls never block the market-evaluation loop, and never break `options_sizing`/`atr_trailing`/`option_trailing` persistence on failure.
   - Passed `candle_source=price_fetcher` into `PositionManager` in `main.py`; added unit coverage in `tests/unit/test_trade_candles.py` (markers, IST offsets, malformed-row rejection, contract resolution, key retention, failure isolation). Full unit suite passes (`2670 passed`).
 
+- **OI Wall Arming Gate & 20-Point Entry Cap (`TASK-20261116b`):**
+  - Replaced the 5%-per-evaluation new-wall arming gate with "OI above the active profile floor and not unwinding" (`OI change >= 0`). The existing tracked-wall hysteresis is unchanged, so a live watch still survives cooling OI while it remains above the floor. `oi_wall_min_oi_change_pct` now only drives the confidence score and the `OI growth cooled` reason. TASK-188's live probe had 29 walls pass the size gate and 0 pass the 5% gate.
+  - Added a retest entry cap in `OIWallEntryFilter`: when a defended, directionally rejected retest closes more than `oi_wall_retest_distance_pts` from the wall (20 on the non-expiry profile, 15 on expiry), the setup stays `RETEST_READY` with `Retest close too far from wall` instead of qualifying. The wall is not cancelled, so a later closer retest can still qualify.
+  - Re-ran the 2026-11-16 replay: V1 now produces one clean `PE:25250` entry (`+32.5 pts`, `1W/0L`, `0` drawdown) instead of five entries whose result was driven by two stale-wall 11-13 wins; the 31.15- and 36.8-point losses are rejected. The 14-point V3 counterfactual still rejects the 15.8-point winner, confirming 20 is the correct boundary.
+  - Added arming-gate, distance-cap, and at-the-cap boundary regressions; full suite passes (`2714 passed`, 48 subtests).
+
 - **OI Wall Watch Clarity & OI-Growth Hysteresis (`TASK-20261116`):**
   - Reworded watch and cancellation alerts so the OI wall is never mistaken for the trade instrument: titles now state direction, `BUY PE`/`BUY CE`, and the wall side/strike (for example `BEARISH | BUY PE | CE 25250 WALL`), while the Wall field labels CE as resistance and PE as support with the trade side repeated.
   - Made trader guidance direction-aware: bearish CE walls wait for an upward retest into resistance; bullish PE walls wait for a downward retest into support. Embed field names, order, footer and payload shape are unchanged for Jev/outbox consumers.
   - Replaced the blanket `Wall disappeared or no longer qualifies` cancellation with detector-supplied reasons for chain unavailable, tracked wall missing, OI at/below the active profile floor, and missing OI change.
   - Added growth hysteresis in `OIWallDetector`: new walls still require OI above the floor and 1-cycle growth above `oi_wall_min_oi_change_pct`, but a tracked wall stays eligible while OI remains above the floor even if growth cools. Real invalidation (OI floor, breach, replacement, session change, R:R, delivery failure) still cancels.
   - Added replay regressions for the 2026-11-16 `09:33-09:36` PE and `10:33-10:36` CE watches plus detector/copy/cancellation unit coverage; full unit suite passes (`2653 passed`).
+- **OI-Wall Detectors Read Tuning Config (`TASK-212a`):**
+  - Removed the `_setting_int`/`_setting_float` fallback helpers from `detectors/oi_wall.py` and `detectors/oi_wall_entry.py`; all 17 call sites now read the active `TuningConfig` profile directly, so a misnamed key raises instead of silently trading a hardcoded default.
+  - Fixed the `oi_wall_approach_distance_pts` key typo (the field is `oi_wall_approach_distance`) which made `getattr` fall back to `80.0`, so `EXPIRY_CONFIG`'s 60-point threshold was never applied on expiry days.
+  - Added a regression test proving a 70-point wall distance is approachable on non-expiry days (80) and rejected on expiry days (60).
+  - Expiry selection remains binary — expiry day vs non-expiry day; monthly expiries use the same `EXPIRY_CONFIG` as weekly.
+
+- **Dhan Expiry-Date Matching Hardened (`TASK-212b`):**
+  - `is_expiry_day_from_api` now parses every `expiry_list` entry into a calendar date (ISO timestamps, `T` separators, non-zero-padded dates, surrounding whitespace; timezone-aware values converted to IST) and matches today's IST date against that set, replacing the raw string compare plus first-element-only fallback that returned non-expiry on a real expiry day whenever Dhan appended a time component.
+  - An empty or unparseable expiry list is treated as non-expiry; the Tuesday rule applies only when the API call itself fails or returns non-success.
+  - `days_to_expiry` reuses the same normalizer.
+
+- **ML Signal Test Coverage & Dhan Instrument-Type Fix (`TASK-211`):**
+  - Fixed `LiveRunner.fetch_candle` (`ml_signal/live.py:81`) passing `security_id` (`"13"`) where Dhan's `intraday_minute_data` expects `instrument_type` (`"INDEX"`), which caused every live candle request to fail; now passes `self.config.instrument_type`.
+  - Added `tests/unit/test_task211_ml_coverage.py` (36 tests) covering candle fetch success/failure/retry paths, Discord message formatting, market-movement pipelines, and labeling edge cases (empty frames, ties, no-lookahead).
+  - Coverage raised: `ml_signal/live.py` 46.5% → 99.5%, `ml_signal/discord.py` 25.6% → 100%, `ml_signal/pipeline_market_movement.py` 53.4% → 100%, `ml_signal/labeling.py` 42.5% → 100%. Full suite: 2692 passed.
 
 - **Guaranteed In-Session Weekly & Monthly Performance Report Delivery (`TASK-20261114`):**
   - Resolved 3-week recurring delivery failure where performance digests were skipped due to unhandled Dhan API transport freezes (which hung the trading loop indefinitely during normal hours), narrow report windows, and premature container SIGKILL on Fly machine shutdown.

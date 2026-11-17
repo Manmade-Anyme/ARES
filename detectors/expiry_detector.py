@@ -1,7 +1,7 @@
 """
 ARES Expiry Day Detection
 
-Determines whether today is a Nifty weekly expiry day by fetching the 
+Determines whether today is an expiry day by fetching the
 expiry list from the Dhan API and comparing against today's date (IST).
 
 Fallback: If the API call fails (e.g., before market hours or on weekends),
@@ -29,6 +29,27 @@ def is_expiry_day_simple() -> bool:
     return _today_ist().weekday() == 1  # Monday=0, Tuesday=1
 
 
+def _normalize_expiry_date(expiry: str) -> Optional[date]:
+    """Parse Dhan expiry date or datetime into its exchange-local calendar date.
+
+    Accepts "YYYY-MM-DD", a trailing time component, ISO "T" separators,
+    surrounding whitespace and the non-zero-padded "YYYY-M-D" shape some
+    responses use. Aware timestamps are converted to IST before taking the date,
+    so a UTC-stamped expiry cannot land on the previous day.
+    """
+    s = str(expiry).strip()
+    try:
+        parsed = datetime.fromisoformat(s)
+    except (ValueError, TypeError):
+        parsed = None
+    if parsed is not None:
+        return parsed.astimezone(IST).date() if parsed.tzinfo is not None else parsed.date()
+    try:
+        return datetime.strptime(s.replace("T", " ").split(" ")[0], "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return None
+
+
 def days_to_expiry(expiry: str) -> Optional[int]:
     """
     Calendar days from today (IST) to the given expiry date.
@@ -44,9 +65,8 @@ def days_to_expiry(expiry: str) -> Optional[int]:
     """
     if not expiry:
         return None
-    try:
-        expiry_date = datetime.strptime(str(expiry).split(" ")[0], "%Y-%m-%d").date()
-    except (ValueError, TypeError):
+    expiry_date = _normalize_expiry_date(expiry)
+    if expiry_date is None:
         return None
     return (expiry_date - _today_ist()).days
 
@@ -79,23 +99,19 @@ async def is_expiry_day_from_api() -> bool:
         )
 
         if response and response.get("status") == "success":
-            expirations = response.get("data", {}).get("data", [])
-            today_str = _today_ist().strftime("%Y-%m-%d")
+            data = response.get("data")
+            expirations = data.get("data") if isinstance(data, dict) else None
+            expiry_dates = set()
+            if isinstance(expirations, list):
+                for expiry in expirations:
+                    expiry_date = _normalize_expiry_date(expiry)
+                    if expiry_date is not None:
+                        expiry_dates.add(expiry_date)
 
-            if today_str in expirations:
-                return True
-
-            # Also check if nearest expiry is today (handles format differences)
-            if expirations:
-                nearest = expirations[0]
-                try:
-                    nearest_date = datetime.strptime(nearest, "%Y-%m-%d").date()
-                    if nearest_date == _today_ist():
-                        return True
-                except ValueError:
-                    pass
-
-            return False
+            if not expiry_dates:
+                print("\033[93m[ARES] ⚠️ Expiry API returned no valid expiry dates; treating today as non-expiry.\033[0m")
+                return False
+            return _today_ist() in expiry_dates
 
         # API responded but not with success (e.g., auth failure) — fall back
         print("\033[93m[ARES] ⚠️ Expiry API returned non-success, falling back to Tuesday rule.\033[0m")
