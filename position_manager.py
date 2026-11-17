@@ -619,6 +619,9 @@ class PositionManager:
         # Defer the option-candle Dhan fetch off the entry path once the trade
         # is registered, so entry persistence is never delayed by the network.
         if entry_candle_contract is not None and candle_source is not None:
+            # Mark the candle write so the first routine watermark tick doesn't
+            # immediately queue a duplicate candle fetch right behind this one.
+            self._last_candle_write[str(trade_id)] = time.monotonic()
             self._queue_trade_write(
                 trade_id,
                 lambda t_id=trade_id, entry=entry_timestamp, sig=str(signal.id),
@@ -1674,9 +1677,9 @@ class PositionManager:
                     api_rows = source.fetch_spot_range(entry_ts, end_ts, force=terminal) or []
                 except Exception:
                     api_rows = []
-                merged = {r.get("timestamp"): r for r in api_rows if isinstance(r, dict)}
-                merged.update({r.get("timestamp"): r for r in cache_rows if isinstance(r, dict)})
-                rows = list(merged.values())
+                # API rows first, cache rows second: build_trade_candles dedups
+                # by minute-start and lets the later (cache) row win for today.
+                rows = [r for r in api_rows if isinstance(r, dict)] + [r for r in cache_rows if isinstance(r, dict)]
             else:
                 rows = cache_rows
             candles = build_trade_candles(

@@ -344,7 +344,12 @@ class PriceFetcher:
             try:
                 return request()
             finally:
-                self._range_last_request = monotonic_time.monotonic()
+                now = monotonic_time.monotonic()
+                self._range_last_request = now
+                # Count range fetches as provider activity too, so a lower-priority
+                # reference request (or the next range fetch) respects the 1.05s
+                # spacing instead of firing immediately after this completes.
+                self._protective_last_request = now
 
     def fetch_spot_range(self, start, end, force=False):
         """1m index bars over [start, end] for the underlying (e.g. NIFTY 50).
