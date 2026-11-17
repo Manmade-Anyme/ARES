@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time as monotonic_time
 from datetime import datetime, time, timedelta, timezone
 from datetime import datetime as _real_datetime
@@ -9,7 +10,7 @@ from dhanhq import dhanhq
 
 from models import OHLCVCandle
 from config import settings
-from oi_watch_context import IST, build_watch_candles
+from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
 
 
 def _positive_quote_price(value):
@@ -306,6 +307,129 @@ class PriceFetcher:
             cache[cache_key] = bars
             self._option_candle_cache = cache
         return bars
+
+    def _range_cache_get(self, key):
+        cache = getattr(self, "_range_cache", {})
+        entry = cache.get(key)
+        if entry is not None and monotonic_time.monotonic() - entry[0] < 60:
+            return entry[1]
+        return None
+
+    def _range_cache_set(self, key, rows):
+        cache = getattr(self, "_range_cache", {})
+        cache[key] = (monotonic_time.monotonic(), rows)
+        self._range_cache = cache
+
+    def _throttled_range_request(self, request):
+        """Respect Dhan's ~1 req/s limit, shared with the protective poller.
+
+        Candle range fetches run in executor threads while the main loop's
+        ``_protective_request`` fires from the event loop. Both bump Dhan's
+        rate counter, so serialize range fetches against each other AND against
+        the last protective request to avoid HTTP 429 on market-protection calls.
+        """
+        lock = getattr(self, "_range_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._range_lock = lock
+        with lock:
+            now = monotonic_time.monotonic()
+            last = max(
+                getattr(self, "_range_last_request", float("-inf")),
+                getattr(self, "_protective_last_request", float("-inf")),
+            )
+            wait = last + 1.05 - now
+            if wait > 0:
+                monotonic_time.sleep(wait)
+            try:
+                return request()
+            finally:
+                now = monotonic_time.monotonic()
+                self._range_last_request = now
+                # Count range fetches as provider activity too, so a lower-priority
+                # reference request (or the next range fetch) respects the 1.05s
+                # spacing instead of firing immediately after this completes.
+                self._protective_last_request = now
+
+    def fetch_spot_range(self, start, end, force=False):
+        """1m index bars over [start, end] for the underlying (e.g. NIFTY 50).
+
+        Sync and executor-thread only. Best-effort: any failure returns ``[]``
+        so candle persistence can never block lifecycle writes.
+        shortcut: Dhan intraday only serves ~5 trading days of history.
+        """
+        from trade_candles import parse_ohlc_rows
+
+        try:
+            start_at = parse_candle_timestamp(start).astimezone(IST)
+            end_at = parse_candle_timestamp(end).astimezone(IST)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return []
+        from_date = start_at.date().isoformat()
+        to_date = end_at.date().isoformat()
+        key = ("spot", from_date, to_date)
+        if not force:
+            cached = self._range_cache_get(key)
+            if cached is not None:
+                return cached
+        try:
+            response = self._throttled_range_request(
+                lambda: self.dhan.intraday_minute_data(
+                    settings.security_id, settings.exchange_segment,
+                    settings.instrument_type, from_date, to_date, interval=1,
+                )
+            )
+        except Exception:
+            return []
+        if not isinstance(response, dict) or response.get("status") != "success":
+            return []
+        rows = parse_ohlc_rows(response.get("data"))
+        self._range_cache_set(key, rows)
+        return rows
+
+    def fetch_option_range(self, contract, start, end, force=False):
+        """1m bars for a pinned NSE_FNO option over [start, end].
+
+        Sync and executor-thread only. Best-effort: any failure returns ``[]``.
+        shortcut: Dhan intraday only serves ~5 trading days of history.
+        """
+        from trade_candles import parse_ohlc_rows
+
+        if not isinstance(contract, dict):
+            return []
+        security_id = str(contract.get("security_id") or "").strip()
+        exchange = contract.get("exchange_segment") or contract.get("exchange")
+        expiry = contract.get("expiry_date") or contract.get("expiry")
+        strike = contract.get("strike")
+        option_type = contract.get("option_type")
+        if (not security_id.isdigit() or exchange != "NSE_FNO" or not expiry
+                or option_type not in ("CE", "PE") or strike is None):
+            return []
+        try:
+            start_at = parse_candle_timestamp(start).astimezone(IST)
+            end_at = parse_candle_timestamp(end).astimezone(IST)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return []
+        from_date = start_at.date().isoformat()
+        to_date = end_at.date().isoformat()
+        key = ("option", security_id, from_date, to_date)
+        if not force:
+            cached = self._range_cache_get(key)
+            if cached is not None:
+                return cached
+        try:
+            response = self._throttled_range_request(
+                lambda: self.dhan.intraday_minute_data(
+                    security_id, exchange, "OPTIDX", from_date, to_date, interval=1,
+                )
+            )
+        except Exception:
+            return []
+        if not isinstance(response, dict) or response.get("status") != "success":
+            return []
+        rows = parse_ohlc_rows(response.get("data"))
+        self._range_cache_set(key, rows)
+        return rows
 
     @staticmethod
     def _reference_contract(contract, event_at):

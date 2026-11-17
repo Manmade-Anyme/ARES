@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 import uuid
 import threading
 from copy import deepcopy
@@ -81,7 +82,8 @@ class PositionManager:
     Implements lazy initialization: if the database is unreachable on startup,
     it will retry connecting during the update loop until successful.
     """
-    def __init__(self):
+    def __init__(self, candle_source=None):
+        self.candle_source = candle_source
         self.supabase: Client = _storage._configure_http1_client(create_client(
             settings.supabase_url,
             settings.supabase_key
@@ -104,6 +106,7 @@ class PositionManager:
         self._pending_target_milestones = {}
         self._pending_atr_trailing_context = {}
         self._pending_reference_registrations = {}
+        self._last_candle_write = {}
         self.is_initialized = False
         self._initialize_db()
 
@@ -536,6 +539,25 @@ class PositionManager:
         if getattr(signal, "oi_wall_context", None) is not None:
             market_context["oi_wall"] = signal.oi_wall_context
 
+        # Capture the entry spot and index candles synchronously from the
+        # in-memory session cache (no network) so the chart is real from the
+        # moment the trade opens. Option candles need a Dhan call, so they are
+        # deferred to a queued write after entry registration succeeds.
+        entry_candle_contract = None
+        candle_source = getattr(self, "candle_source", None)
+        if candle_source is not None:
+            try:
+                from trade_candles import build_trade_candles
+                sig_id = str(signal.id)
+                cache_rows = list(getattr(candle_source, "watch_candles", []) or [])
+                idx_candles = build_trade_candles(cache_rows, entry_timestamp, None, sig_id, False) or None
+                if idx_candles:
+                    market_context["candles"] = idx_candles
+                market_context["live_spot"] = float(spot)
+                entry_candle_contract = self._candle_option_contract({"market_context": market_context})
+            except Exception as exc:
+                logger.info("Index candle capture skipped for trade %s: %s", trade_id, exc)
+
         trade_data["market_context"] = market_context
 
         oi_data = {}
@@ -588,12 +610,25 @@ class PositionManager:
             return True
 
         try:
-            return await self._persist_trade_entry(signal, trade_data, _insert)
+            result = await self._persist_trade_entry(signal, trade_data, _insert)
         except Exception:
             if reference:
                 self._pending_reference_registrations[str(signal.id)] = (signal, trade_data, _insert)
                 signal.trade_binding_status = "REGISTRATION_PENDING"
             raise
+        # Defer the option-candle Dhan fetch off the entry path once the trade
+        # is registered, so entry persistence is never delayed by the network.
+        if entry_candle_contract is not None and candle_source is not None:
+            # Mark the candle write so the first routine watermark tick doesn't
+            # immediately queue a duplicate candle fetch right behind this one.
+            self._last_candle_write[str(trade_id)] = time.monotonic()
+            self._queue_trade_write(
+                trade_id,
+                lambda t_id=trade_id, entry=entry_timestamp, sig=str(signal.id),
+                cont=entry_candle_contract, entry_spot=float(spot):
+                    self._backfill_entry_candles(t_id, entry, sig, cont, entry_spot),
+            )
+        return result
 
     async def _persist_trade_entry(self, signal, trade_data, insert, attempts=3):
         """Retry an unchanged entry payload and register each trade once in memory."""
@@ -650,7 +685,7 @@ class PositionManager:
 
         def persist():
             if snapshot is not None and self._execution_snapshots.get(trade_id) != snapshot:
-                with self._context_locks.setdefault(trade_id, threading.Lock()):
+                with self._context_locks.setdefault(str(trade_id), threading.Lock()):
                     response = self._supabase_call(
                         lambda: self.supabase.table("trade_analytics").select(
                             "market_context"
@@ -851,6 +886,7 @@ class PositionManager:
 
         high = candle_high if candle_high is not None else spot_price
         low = candle_low if candle_low is not None else spot_price
+        self._last_spot = float(spot_price)
         observation_time = event_time or candle_timestamp or datetime.now(timezone.utc)
         base_event_ts = __import__("storage").to_utc_iso(observation_time)
         if market_event_time is not None:
@@ -1548,17 +1584,143 @@ class PositionManager:
             time_basis="candle_start" if from_candle else "spot_observation",
         )
 
+    @staticmethod
+    def _candle_option_contract(trade):
+        """Resolve the traded NSE_FNO option pin for candle capture, or None.
+
+        Prefers the enrolled lifecycle contract, then the report-reference pin,
+        then the sizing bracket. Spot-only trades return None.
+        """
+        context = trade.get("market_context") or {}
+        candidates = (
+            (context.get("option_trailing") or {}).get("contract"),
+            (context.get("option_reference") or {}).get("contract"),
+            context.get("options_sizing"),
+        )
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            security_id = str(cand.get("security_id") or "").strip()
+            exchange = cand.get("exchange_segment") or "NSE_FNO"
+            expiry = cand.get("expiry_date") or cand.get("expiry")
+            strike = cand.get("strike")
+            option_type = str(cand.get("option_type") or "").upper()
+            try:
+                datetime.strptime(str(expiry or ""), "%Y-%m-%d")
+                strike_value = float(strike)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if (not security_id.isdigit() or exchange != "NSE_FNO"
+                    or option_type not in {"CE", "PE"}
+                    or not isfinite(strike_value) or strike_value <= 0):
+                continue
+            return {
+                "security_id": security_id,
+                "exchange_segment": exchange,
+                "expiry_date": str(expiry),
+                "strike": int(strike_value),
+                "option_type": option_type,
+            }
+        return None
+
+    @staticmethod
+    def _valid_spot(value):
+        """Return a finite positive spot float, or None for any non-spot input."""
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            spot = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return spot if isfinite(spot) and spot > 0 else None
+
+    def _candle_refresh_due(self, trade_id, force=False, interval_seconds=60.0):
+        """Throttle non-terminal candle/live_spot refreshes to ~1/min per trade."""
+        if force:
+            return True
+        last = self._last_candle_write.get(str(trade_id))
+        return last is None or time.monotonic() - last >= interval_seconds
+
+    def _candle_payload(self, entry_ts, exit_ts, signal_id, terminal, contract, live_spot):
+        """Build (candles, option_candles, live_spot) for a context write.
+
+        Runs inside the queued executor closure so Dhan range fetches never
+        block the market-evaluation loop. Every failure degrades to ``None``
+        so candle capture cannot break ATR/option lifecycle persistence.
+        """
+        source = getattr(self, "candle_source", None)
+        if source is None:
+            return (None, None, None)
+        from trade_candles import build_trade_candles
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        candles = None
+        option_candles = None
+        try:
+            if not entry_ts:
+                return (None, None, live_spot)
+            cache_rows = list(getattr(source, "watch_candles", []) or [])
+            # A carried trade whose entry predates the current session needs
+            # prior-session history; the in-memory cache holds today only.
+            needs_history = terminal
+            if not needs_history:
+                try:
+                    needs_history = (
+                        parse_candle_timestamp(entry_ts).astimezone(IST).date()
+                        < datetime.now(IST).date()
+                    )
+                except (TypeError, ValueError, OverflowError, OSError):
+                    needs_history = False
+            if needs_history:
+                end_ts = exit_ts if terminal else now_iso
+                try:
+                    api_rows = source.fetch_spot_range(entry_ts, end_ts, force=terminal) or []
+                except Exception:
+                    api_rows = []
+                # API rows first, cache rows second: build_trade_candles dedups
+                # by minute-start and lets the later (cache) row win for today.
+                rows = [r for r in api_rows if isinstance(r, dict)] + [r for r in cache_rows if isinstance(r, dict)]
+            else:
+                rows = cache_rows
+            candles = build_trade_candles(
+                rows, entry_ts, exit_ts if terminal else None, signal_id, terminal
+            ) or None
+            if contract:
+                option_end = exit_ts if (terminal and exit_ts) else now_iso
+                try:
+                    opt_rows = source.fetch_option_range(contract, entry_ts, option_end, force=terminal) or []
+                except Exception:
+                    opt_rows = []
+                option_candles = build_trade_candles(
+                    opt_rows, entry_ts, exit_ts if terminal else None, signal_id, terminal
+                ) or None
+        except Exception:
+            candles = None
+            option_candles = None
+        return (candles, option_candles, live_spot)
+
+    def _backfill_entry_candles(self, trade_id, entry_ts, signal_id, contract, spot):
+        """Deferred entry candle capture: runs off the entry path in an executor."""
+        candles, option_candles, live = self._candle_payload(
+            entry_ts, None, signal_id, False, contract, spot,
+        )
+        self._persist_trade_context(
+            trade_id, candles=candles, option_candles=option_candles, live_spot=live,
+        )
+
     def _persist_trade_context(
         self, trade_id, atr_snapshot=None, t2_snapshot=None, target_snapshot=None,
-        reference_milestone_snapshot=None,
+        reference_milestone_snapshot=None, candles=None, option_candles=None,
+        live_spot=None,
     ):
         """Merge owned context keys under the shared execution/ATR context lock."""
         if (atr_snapshot is None and t2_snapshot is None and target_snapshot is None
-                and reference_milestone_snapshot is None):
+                and reference_milestone_snapshot is None and candles is None
+                and option_candles is None and live_spot is None):
             return
         if getattr(self, "supabase", None) is None:
             return
-        with self._context_locks.setdefault(trade_id, threading.Lock()):
+        with self._context_locks.setdefault(str(trade_id), threading.Lock()):
             response = self._supabase_call(
                 lambda: self.supabase.table("trade_analytics").select("market_context").eq("id", trade_id).execute()
             )
@@ -1580,6 +1742,12 @@ class PositionManager:
                     **(context.get("option_reference_milestones") or {}),
                     **reference_milestone_snapshot,
                 }
+            if candles is not None:
+                context["candles"] = candles
+            if option_candles is not None:
+                context["option_candles"] = option_candles
+            if live_spot is not None:
+                context["live_spot"] = live_spot
             updated = self._supabase_call(
                 lambda: self.supabase.table("trade_analytics").update({"market_context": context}).eq("id", trade_id).execute()
             )
@@ -1613,6 +1781,12 @@ class PositionManager:
         terminal = trade.get("state") in ["CLOSED", "STOPPED_OUT"]
         if terminal:
             self._cleanup_option_selection_if_terminal()
+        # Capture immutable candle-capture inputs before the write is queued;
+        # the trade dict may be mutated or cleaned by the time the executor runs.
+        candle_entry_ts = trade.get("entry_timestamp")
+        candle_signal_id = str(trade.get("signal_uuid") or trade.get("signal_id") or trade["id"])
+        candle_contract = self._candle_option_contract(trade)
+        candle_live_spot = self._valid_spot(getattr(self, "_last_spot", None)) or self._valid_spot(event_price)
         opt = (trade.get("market_context") or {}).get("option_trailing")
         if _has_option_policy(opt):
             await self._record_option_transition(trade, event_price, update_type, event_ts)
@@ -1623,13 +1797,29 @@ class PositionManager:
             ) or None
             if atr_snapshot:
                 self._pending_atr_trailing_context[str(trade["id"])] = deepcopy(atr_snapshot)
-            if atr_snapshot or target_snapshot or reference_snapshot:
-                self._queue_trade_write(
-                    trade["id"],
-                    lambda t_id=trade["id"], atr=atr_snapshot, snapshot=target_snapshot, refs=reference_snapshot:
-                        self._persist_trade_context(t_id, atr_snapshot=atr, target_snapshot=snapshot,
-                                                    reference_milestone_snapshot=refs),
-                )
+            has_candle_source = getattr(self, "candle_source", None) is not None
+            need_context = bool(atr_snapshot or target_snapshot or reference_snapshot)
+            candle_due = has_candle_source and (terminal or self._candle_refresh_due(trade["id"]))
+            if need_context or candle_due:
+                if candle_due:
+                    self._last_candle_write[str(trade["id"])] = time.monotonic()
+                def _write_option_context(
+                    t_id=trade["id"], atr=atr_snapshot, snapshot=target_snapshot,
+                    refs=reference_snapshot, entry=candle_entry_ts, sig=candle_signal_id,
+                    term=terminal, cont=deepcopy(candle_contract), live=candle_live_spot,
+                    do_candles=candle_due,
+                ):
+                    candles = option_candles = live_out = None
+                    if do_candles:
+                        candles, option_candles, live_out = self._candle_payload(
+                            entry, event_ts if term else None, sig, term, cont, live,
+                        )
+                    self._persist_trade_context(
+                        t_id, atr_snapshot=atr, target_snapshot=snapshot,
+                        reference_milestone_snapshot=refs, candles=candles,
+                        option_candles=option_candles, live_spot=live_out,
+                    )
+                self._queue_trade_write(trade["id"], _write_option_context)
             return
         event_loop = asyncio.get_event_loop()
         # Prepare update payload
@@ -1661,14 +1851,22 @@ class PositionManager:
         opt_snapshot = deepcopy(opt_trailing) if opt_trailing else None
 
         def _update(t_id=trade["id"], data=update_data, snapshot=atr_snapshot,
-                    milestone=t2_snapshot, target=target_snapshot, refs=reference_snapshot):
+                    milestone=t2_snapshot, target=target_snapshot, refs=reference_snapshot,
+                    entry=candle_entry_ts, sig=candle_signal_id, term=terminal,
+                    cont=deepcopy(candle_contract), live=candle_live_spot):
             terminal = data["state"] in ["CLOSED", "STOPPED_OUT"]
             if terminal:
                 self._supabase_call(
                     lambda: self.supabase.table("active_trades").update(data).eq("id", t_id).execute()
                 )
                 self._cleanup_option_selection_if_terminal()
-            self._persist_trade_context(t_id, snapshot, milestone, target, refs)
+            candles, option_candles, live = self._candle_payload(
+                entry, event_ts if term else None, sig, term, cont, live,
+            )
+            self._persist_trade_context(
+                t_id, snapshot, milestone, target, refs, candles=candles,
+                option_candles=option_candles, live_spot=live,
+            )
             if not terminal:
                 self._supabase_call(
                     lambda: self.supabase.table("active_trades").update(data).eq("id", t_id).execute()
@@ -2604,7 +2802,7 @@ class PositionManager:
                 revision = self._option_revisions.get(trade_id, opt.get("revision", 1))
                 try:
                     def commit():
-                        with self._context_locks.setdefault(trade_id, threading.Lock()):
+                        with self._context_locks.setdefault(str(trade_id), threading.Lock()):
                             return self.analytics.apply_option_lifecycle_transition(
                                 trade_id, revision, event_id, deepcopy(payload))
                     result = await loop.run_in_executor(None, commit)
@@ -2945,7 +3143,7 @@ class PositionManager:
     def _ack_option_alert(self, trade_id, event_id, status):
         # Execution telemetry still replaces context under this same process lock.
         # Claims and final acknowledgements must not race that read/merge/write.
-        with self._context_locks.setdefault(trade_id, threading.Lock()):
+        with self._context_locks.setdefault(str(trade_id), threading.Lock()):
             return self.analytics.acknowledge_option_lifecycle_alert(trade_id, event_id, status)
 
     async def _deliver_option_outbox(self, trade):
