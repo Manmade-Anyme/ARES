@@ -476,8 +476,6 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
         else:
             # Keep legacy stop monitoring, but a stale price cannot mark T2.
             tick_kwargs = {"allow_t2_milestone": False}
-            if option_policy:
-                tick_kwargs["include_option_policy"] = False
         if price is not None and dispatcher is not None:
             try:
                 await dispatcher.on_spot(price)
@@ -1261,7 +1259,6 @@ async def run(shutdown_started=None):
                         events = await position_manager.update_trades(
                             candle.close, candle_high=candle.high, candle_low=candle.low,
                             candle_timestamp=candle.timestamp,
-                            **({"include_option_policy": False} if _has_option_policy_trades(position_manager) else {}),
                         )
                         if any(event == "SL_HIT" for _, event in events):
                             engine.clear_cooldown()
@@ -1541,7 +1538,6 @@ async def run(shutdown_started=None):
                     try:
                         trade_events = await position_manager.update_trades(
                             spot, candle_high=candle.high, candle_low=candle.low, candle_timestamp=candle.timestamp,
-                            **({"include_option_policy": False} if _has_option_policy_trades(position_manager) else {}),
                         )
                         # A stop-out frees the engine cooldown so the next setup can be
                         # taken immediately instead of waiting out the timer.
