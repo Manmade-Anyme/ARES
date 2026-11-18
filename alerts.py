@@ -788,6 +788,14 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
         atr = (trade.get("market_context") or {}).get("atr_trailing") or {}
         description += f"\n🛑 **Previous SL**: {_number(atr.get('previous_sl', trade.get('stop_loss')))}\n📐 **Method**: 5-minute ATR trailing"
 
+    if update_type in ("T1_HIT", "T2_HIT", "T2_REACHED"):
+        trigger_domain = (opt_trailing or {}).get("target_trigger_domain")
+        if trigger_domain == "OPTION_PREMIUM":
+            quote_price = ((opt_trailing or {}).get("last_option_quote") or {}).get("price")
+            description += f"\n🎯 **Trigger Source**: Option Premium Quote (₹ {_number(quote_price)})"
+        else:
+            description += f"\n🎯 **Trigger Source**: Spot Index Touch"
+
     if update_type == "T2_TOUCHED":
         marker = ((trade.get("market_context") or {}).get("target_milestones") or {}).get("t2") or {}
         touched_at = marker.get("touched_at")

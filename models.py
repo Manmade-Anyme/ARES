@@ -376,6 +376,7 @@ class OptionTrailingContext:
     t1_at: Optional[str] = None
     t1_activation_source: Optional[str] = None  # tick_exchange | tick_receipt | completed_candle
     t2_at: Optional[str] = None
+    target_trigger_domain: Optional[str] = None
     booked_fraction: float = 0.0
     remaining_fraction: float = 1.0
     original_option_sl: Optional[float] = None
@@ -439,6 +440,7 @@ class OptionTrailingContext:
             "t1_at": self.t1_at,
             "t1_activation_source": self.t1_activation_source,
             "t2_at": self.t2_at,
+            "target_trigger_domain": self.target_trigger_domain,
             "booked_fraction": self.booked_fraction,
             "remaining_fraction": self.remaining_fraction,
             "original_option_sl": self.original_option_sl,
@@ -530,6 +532,7 @@ class OptionTrailingContext:
             t1_at=data.get("t1_at"),
             t1_activation_source=data.get("t1_activation_source"),
             t2_at=data.get("t2_at"),
+            target_trigger_domain=data.get("target_trigger_domain"),
             booked_fraction=float(data.get("booked_fraction", 0.0)),
             remaining_fraction=float(data.get("remaining_fraction", 1.0)),
             original_option_sl=data.get("original_option_sl"),

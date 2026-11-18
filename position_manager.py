@@ -1258,6 +1258,7 @@ class PositionManager:
                     opt_ctx["remaining_fraction"] = 0.2
                     opt_ctx["index_guard_enabled"] = False
                     opt_ctx["observed_index_guard_exit"] = None
+                    opt_ctx["target_trigger_domain"] = "SPOT_INDEX"
                     if opt_ctx.get("locked_option_sl") is None:
                         opt_ctx["locked_option_sl"] = opt_ctx.get("original_option_sl")
                         opt_ctx["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
@@ -1348,6 +1349,7 @@ class PositionManager:
                     opt_ctx["remaining_fraction"] = 0.5
                     opt_ctx["index_guard_enabled"] = True
                     opt_ctx["index_guard_stop"] = trade["entry_price"]
+                    opt_ctx["target_trigger_domain"] = "SPOT_INDEX"
                     if opt_ctx.get("policy_version") == "option_premium_protection_v2":
                         entry_premium = float(opt_ctx["original_option_entry"])
                         old_stop = float(opt_ctx.get("locked_option_sl") or opt_ctx["original_option_sl"])
@@ -1434,6 +1436,7 @@ class PositionManager:
                     opt_ctx["remaining_fraction"] = 0.2
                     opt_ctx["index_guard_enabled"] = False
                     opt_ctx["observed_index_guard_exit"] = None
+                    opt_ctx["target_trigger_domain"] = "SPOT_INDEX"
                     if opt_ctx.get("locked_option_sl") is None:
                         opt_ctx["locked_option_sl"] = opt_ctx.get("original_option_sl")
                         opt_ctx["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
@@ -2478,7 +2481,7 @@ class PositionManager:
         trade["state"] = "T2_REACHED"
         opt.update(phase="POST_T2", highest_milestone=2, t2_at=stamp,
                    booked_fraction=.8, remaining_fraction=.2, index_guard_enabled=False,
-                   observed_index_guard_exit=None)
+                   observed_index_guard_exit=None, target_trigger_domain="SPOT_INDEX")
         if opt.get("locked_option_sl") is None:
             opt.update(locked_option_sl=opt["original_option_sl"], protection_mode="ORIGINAL_OPTION_SL_FLOOR")
         source = (later_spot.get("candle_timestamp") if t1_entry_only and 'later_spot' in locals() and later_spot else None)
@@ -4164,6 +4167,74 @@ class PositionManager:
                     opt["monitoring_detail"] = None
                     current_monitoring = "ACTIVE"
                 restored = previous_monitoring == "UNAVAILABLE" and current_monitoring == "ACTIVE"
+
+                # Check for Option Premium Target 2 in POST_T1
+                if phase == "POST_T1" and not opt.get("t2_at"):
+                    sizing = (trade.get("market_context") or {}).get("options_sizing") or {}
+                    opt_t2 = float(sizing.get("target_2") or 0)
+                    cost = float(opt.get("original_option_entry") or 0)
+                    if opt_t2 > cost and price >= opt_t2:
+                        trade["state"] = "T2_REACHED"
+                        opt["phase"] = "POST_T2"
+                        opt["highest_milestone"] = 2
+                        opt["t2_at"] = observed_at.isoformat()
+                        opt["booked_fraction"] = 0.8
+                        opt["remaining_fraction"] = 0.2
+                        opt["index_guard_enabled"] = False
+                        opt["observed_index_guard_exit"] = None
+                        opt["target_trigger_domain"] = "OPTION_PREMIUM"
+                        if opt.get("locked_option_sl") is None:
+                            opt["locked_option_sl"] = opt.get("original_option_sl")
+                            opt["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
+                        update_type = "T2_HIT"
+                        current_spot = (opt.get("last_index_mark") or {}).get("price") or trade.get("entry_price")
+                        self._capture_reference_leg(trade, "T2", current_spot, observed_at.isoformat(), option_close=price)
+                        events.append((trade["id"], update_type))
+                        await self._record_trade_update(trade, current_spot, update_type, observed_at.isoformat())
+                        continue
+
+                # Check for Option Premium Target 1 in PRE_T1
+                if phase == "PRE_T1" and not opt.get("t1_at"):
+                    sizing = (trade.get("market_context") or {}).get("options_sizing") or {}
+                    opt_t1 = float(sizing.get("target_1") or 0)
+                    opt_t2 = float(sizing.get("target_2") or 0)
+                    cost = float(opt.get("original_option_entry") or 0)
+                    if opt_t1 > cost and price >= opt_t1:
+                        trade["state"] = "T1_HIT"
+                        trade["stop_loss"] = trade["entry_price"]
+                        opt["phase"] = "POST_T1"
+                        opt["highest_milestone"] = 1
+                        opt["t1_at"] = observed_at.isoformat()
+                        opt["booked_fraction"] = 0.5
+                        opt["remaining_fraction"] = 0.5
+                        opt["locked_option_sl"] = opt.get("original_option_entry")
+                        opt["protection_mode"] = "BREAK_EVEN_COST"
+                        opt["premium_stop_source"] = "BREAK_EVEN_COST"
+                        opt["target_trigger_domain"] = "OPTION_PREMIUM"
+                        opt["index_guard_enabled"] = True
+                        opt["index_guard_stop"] = trade["entry_price"]
+                        update_type = "T1_HIT"
+                        current_spot = (opt.get("last_index_mark") or {}).get("price") or trade.get("entry_price")
+                        self._capture_reference_leg(trade, "T1", current_spot, observed_at.isoformat(), option_close=price)
+                        events.append((trade["id"], update_type))
+                        await self._record_trade_update(trade, current_spot, update_type, observed_at.isoformat())
+
+                        if opt_t2 > cost and price >= opt_t2:
+                            trade["state"] = "T2_REACHED"
+                            opt["phase"] = "POST_T2"
+                            opt["highest_milestone"] = 2
+                            opt["t2_at"] = observed_at.isoformat()
+                            opt["booked_fraction"] = 0.8
+                            opt["remaining_fraction"] = 0.2
+                            opt["index_guard_enabled"] = False
+                            opt["observed_index_guard_exit"] = None
+                            opt["target_trigger_domain"] = "OPTION_PREMIUM"
+                            update_type_t2 = "T2_HIT"
+                            self._capture_reference_leg(trade, "T2", current_spot, observed_at.isoformat(), option_close=price)
+                            events.append((trade["id"], update_type_t2))
+                            await self._record_trade_update(trade, current_spot, update_type_t2, observed_at.isoformat())
+                        continue
+
                 if phase == "PRE_T1" and price <= float(opt["original_option_sl"]):
                     reason = await self._close_option_premium_trade(
                         trade, price, observed_at, source=quote.get("source") or "OPTION_QUOTE",
