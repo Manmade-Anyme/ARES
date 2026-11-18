@@ -1,6 +1,6 @@
 # ADR-20261118b: Dual-Domain Option Premium Target Triggers, Profit-Booking Mechanics, and Alert Transparency
 
-- **Status:** PROPOSED FOR HUMAN REVIEW (Design-First Mode; No functional code changed)
+- **Status:** ACCEPTED / IMPLEMENTED
 - **Date:** 2026-11-18
 - **Task ID:** TASK-20261118b
 - **Author:** Software Architect Agent

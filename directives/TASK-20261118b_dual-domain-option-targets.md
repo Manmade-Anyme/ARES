@@ -1,7 +1,7 @@
 # TASK-20261118b: Dual-Domain Option Premium Target Triggers (T1 & T2)
 
 - **Date:** 2026-11-18
-- **Status:** Proposed (Design-First Mode; Awaiting Human Approval before Code)
+- **Status:** Approved & Implemented
 - **Author:** Project Manager (PM) Agent & System Architect
 - **Target Branch:** `feature/TASK-20261118b-dual-domain-option-targets`
 - **Related Issues/ADRs:**
