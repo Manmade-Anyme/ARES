@@ -125,7 +125,8 @@ Add target evaluation logic for live quotes in `POST_T1` and `PRE_T1`:
 if phase == "POST_T1" and not opt.get("t2_at"):
     sizing = (trade.get("market_context") or {}).get("options_sizing") or {}
     opt_t2 = float(sizing.get("target_2") or 0)
-    if opt_t2 > 0 and price >= opt_t2:
+    cost = float(opt.get("original_option_entry") or 0)
+    if opt_t2 > cost and price >= opt_t2:
         trade["state"] = "T2_REACHED"
         opt["phase"] = "POST_T2"
         opt["highest_milestone"] = 2
@@ -139,17 +140,18 @@ if phase == "POST_T1" and not opt.get("t2_at"):
             opt["locked_option_sl"] = opt.get("original_option_sl")
             opt["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
         update_type = "T2_HIT"
-        event_price = trade.get("target_2") or (trade.get("entry_price", 0))
-        self._capture_reference_leg(trade, "T2", price, observed_at.isoformat(), None)
+        current_spot = (opt.get("last_index_mark") or {}).get("price") or trade.get("entry_price")
+        self._capture_reference_leg(trade, "T2", current_spot, observed_at.isoformat(), option_close=price)
         events.append((trade["id"], update_type))
-        await self._record_trade_update(trade, event_price, update_type, observed_at.isoformat())
+        await self._record_trade_update(trade, current_spot, update_type, observed_at.isoformat())
         continue
 
 # [NEW] Check for Option Premium Target 1 in PRE_T1
 if phase == "PRE_T1" and not opt.get("t1_at"):
     sizing = (trade.get("market_context") or {}).get("options_sizing") or {}
     opt_t1 = float(sizing.get("target_1") or 0)
-    if opt_t1 > 0 and price >= opt_t1:
+    cost = float(opt.get("original_option_entry") or 0)
+    if opt_t1 > cost and price >= opt_t1:
         trade["state"] = "T1_HIT"
         trade["stop_loss"] = trade["entry_price"]
         opt["phase"] = "POST_T1"
@@ -162,10 +164,10 @@ if phase == "PRE_T1" and not opt.get("t1_at"):
         opt["premium_stop_source"] = "BREAK_EVEN_COST"
         opt["target_trigger_domain"] = "OPTION_PREMIUM"
         update_type = "T1_HIT"
-        event_price = trade.get("target_1") or (trade.get("entry_price", 0))
-        self._capture_reference_leg(trade, "T1", price, observed_at.isoformat(), None)
+        current_spot = (opt.get("last_index_mark") or {}).get("price") or trade.get("entry_price")
+        self._capture_reference_leg(trade, "T1", current_spot, observed_at.isoformat(), option_close=price)
         events.append((trade["id"], update_type))
-        await self._record_trade_update(trade, event_price, update_type, observed_at.isoformat())
+        await self._record_trade_update(trade, current_spot, update_type, observed_at.isoformat())
         continue
 ```
 
