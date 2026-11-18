@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Dual-Domain Option Premium Target Triggers (T1 & T2) (`TASK-20261118b`):**
+  - Authored comprehensive PM directive (`directives/TASK-20261118b_dual-domain-option-targets.md`) and Architecture Decision Record (`directives/adr/TASK-20261118b_dual-domain-option-targets.md`) detailing dual-domain target triggers.
+  - Designed milestone triggers allowing live option quotes touching `options_sizing.target_1` and `options_sizing.target_2` to independently execute T1 (50% booking + SL to cost) and T2 (30% booking / 80% cumulative + 20% ATR runner), preventing profit give-back during IV spikes when underlying spot lags.
+  - Specified idempotency, outlier quote filtering, backward-compatible accounting, and Discord alert trigger domain tags (`OPTION_PREMIUM` vs `SPOT_INDEX`).
+  - No functional production code modified; submitted for human review prior to implementation.
+
 - **Zero-Lag Execution Path for All Milestones and Exits (`TASK-20261118`):**
   - Eliminated execution latency and deferral bottlenecks for trade milestone and exit evaluations across all setup types and tracking modes. Target 1 (T1), Initial Stop Loss (SL), Break-Even (BE), Target 2 (T2), and Option SL now execute immediately in real time upon price touch via 1-minute candle wicks or live WebSocket ticks.
   - Removed `include_option_policy=False` suppression from `main.py` (1-minute candle close evaluations and tick evaluation loop), restoring real-time 1-minute candle and tick monitoring for active option-policy trades.

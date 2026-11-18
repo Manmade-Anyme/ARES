@@ -29,4 +29,5 @@
 | TASK-258 | 2026-10-15 | TypeSafe SDK 0.7.5 Upgrade & Jev Model Compatibility Assessment | Proposed |
 | TASK-20261030 | 2026-10-30 | Independent One-Lot Option-Premium Reference Accounting | Approved for implementation |
 | TASK-20261118 | 2026-11-18 | Zero-Lag Execution Path for All Milestones and Exits | Approved |
+| TASK-20261118b | 2026-11-18 | Dual-Domain Option Premium Target Triggers, Profit-Booking Mechanics, and Alert Transparency | Proposed |
 
