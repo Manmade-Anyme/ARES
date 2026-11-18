@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Zero-Lag Execution Path for All Milestones and Exits (`TASK-20261118`):**
+  - Eliminated execution latency and deferral bottlenecks for trade milestone and exit evaluations across all setup types and tracking modes. Target 1 (T1), Initial Stop Loss (SL), Break-Even (BE), Target 2 (T2), and Option SL now execute immediately in real time upon price touch via 1-minute candle wicks or live WebSocket ticks.
+  - Removed `include_option_policy=False` suppression from `main.py` (1-minute candle close evaluations and tick evaluation loop), restoring real-time 1-minute candle and tick monitoring for active option-policy trades.
+  - Decoupled live trade monitoring in `position_manager.py` from Dhan 5-minute historical option candle API latency. Gated `pending_index_observations` and `AWAITING_OPTION_BACKFILL` queueing exclusively to offline timeline replay (`_option_replaying`), allowing live spot index touches to execute deterministic state transitions and alerts immediately.
+  - Prevented offline ambiguity markers (`ORDER_UNKNOWN`, `t1_premium_ambiguity`, `ambiguous_index_touch`) from freezing live trade exits. In live trading, price touch at protective levels is definitive evidence of an event.
+  - Fully preserved intrabar candlestick wick touch detection (TASK-172) with optimistic target resolution (targets win over stops if both are touched intrabar).
+  - Added unit test suite in `tests/unit/test_zero_lag_t1_sl.py` (8 tests) covering pre-T1 candle wick hits, initial SL hits, post-T1 Break-Even exits without option history, T2 hits, live tick execution, optimistic wick resolution, and loop configuration invariants.
+
 - **SpanQuant Real Candlestick Charts — Index + Option Candle Persistence (`TASK-20261117`):**
   - Added `trade_candles.py` with pure, never-raising helpers (`parse_ohlc_rows`, `build_trade_candles`) that build the `market_context` candle arrays SpanQuant renders, tagging the entry bar `E` and (on close) the exit bar `X` (`E/X` when entry and exit share a minute), with IST `+05:30` timestamps and `id = c-<signal_uuid>-<1-based index>`.
   - Added `PriceFetcher.fetch_spot_range` and `PriceFetcher.fetch_option_range`: throttled (~1.05 s), 60-second-cached, best-effort 1-minute index (`NIFTY 50`, `IDX_I`/`INDEX`) and pinned option (`NSE_FNO`/`OPTIDX`) range fetches that degrade to `[]` on failure. (`shortcut:` Dhan intraday only serves ~5 trading days.)

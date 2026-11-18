@@ -724,7 +724,7 @@ class PositionManager:
         return trade_id in self._execution_ml_bound
 
     @staticmethod
-    def _mark_option_execution_route_pending(trade, reason):
+    def _mark_option_execution_route_pending(trade, reason, event_at=None, received_at=None, event_price=None):
         opt = (trade.get("market_context") or {}).get("option_trailing") or {}
         if (opt.get("policy_version") != "option_premium_protection_v2"
                 or opt.get("execution_status") in {"REFERENCE_ONLY", "REFERENCE_TRIGGERED_NO_BROKER_FILL"}):
@@ -733,6 +733,13 @@ class PositionManager:
             return
         opt["execution_route_pending"] = True
         opt["execution_route_reason"] = reason
+        if event_at:
+            opt["execution_route_trigger"] = {
+                "reason": reason, "stop_domain": "SPOT_INDEX",
+                "event_at": event_at, "received_at": received_at or event_at,
+                "index_price": event_price if event_price is not None else trade.get("entry_price"),
+                "source": "index_guard_observation",
+            }
 
     @staticmethod
     def _retain_index_guard_execution_route(trade, event_at, received_at, *,
@@ -903,6 +910,7 @@ class PositionManager:
             if trade["state"] in ["CLOSED", "STOPPED_OUT"] or (only_trade_id is not None and trade["id"] != only_trade_id):
                 continue
 
+            is_live = not getattr(self, "_option_replaying", False)
             opt = (trade.get("market_context") or {}).get("option_trailing") or {}
             versioned = _has_option_policy(opt)
             event_ts_base = base_event_ts
@@ -1043,7 +1051,10 @@ class PositionManager:
                 available = getattr(self, "_option_available_until", {}).get(trade["id"])
                 requires_option_history = (
                     opt.get("policy_version") != "option_premium_protection_v2"
-                    or opt.get("atr_enabled") is True
+                    or (getattr(self, "_option_replaying", False) and opt.get("atr_enabled") is True)
+                    or (opt.get("execution_status") == "REFERENCE_ONLY"
+                        and bool((trade.get("market_context") or {}).get("execution"))
+                        and opt.get("atr_enabled") is True)
                 )
                 if (opt.get("phase") == "POST_T1" and requires_option_history and expected is not None
                         and (available is None or available < expected)):
@@ -1294,7 +1305,9 @@ class PositionManager:
                     event_price = trade["entry_price"]
                     if reference_accounting:
                         self._capture_reference_leg(trade, "EXIT", event_price, price_event_ts, candle_timestamp)
-                    self._mark_option_execution_route_pending(trade, update_type)
+                    self._mark_option_execution_route_pending(
+                        trade, update_type, event_at=price_event_ts, received_at=event_ts_base, event_price=event_price,
+                    )
                     events.append((trade["id"], update_type))
                     await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
@@ -1452,7 +1465,9 @@ class PositionManager:
                 event_price = trade["stop_loss"]
                 if reference_accounting:
                     self._capture_reference_leg(trade, "EXIT", event_price, price_event_ts, candle_timestamp)
-                self._mark_option_execution_route_pending(trade, update_type)
+                self._mark_option_execution_route_pending(
+                    trade, update_type, event_at=price_event_ts, received_at=event_ts_base, event_price=event_price,
+                )
                 events.append((trade["id"], update_type))
                 await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
