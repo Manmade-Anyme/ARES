@@ -44,7 +44,7 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.oi_wall_min_oi == 6_000_000
         assert EXPIRY_CONFIG.oi_wall_min_oi_change_pct == 5.0
         assert EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
-        assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == 50.0
+        assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
         assert EXPIRY_CONFIG.oi_wall_approach_distance == 60.0
         assert EXPIRY_CONFIG.oi_wall_test_distance == 15.0
         assert EXPIRY_CONFIG.oi_wall_min_excursion_pts == 15.0

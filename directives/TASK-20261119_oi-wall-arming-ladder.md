@@ -19,7 +19,7 @@ Reduce noise and false watch churn from passive stale OI walls while retaining a
 
 1. `config_profiles.py`:
    - Added `oi_wall_arm_min_oi_change_pct: float = 1.0` to `TuningConfig`, `NON_EXPIRY_CONFIG`, and `EXPIRY_CONFIG`.
-   - Added `oi_wall_proximity_window_pts: float = 65.0` to `TuningConfig` and `NON_EXPIRY_CONFIG` (50.0 on `EXPIRY_CONFIG`).
+   - Added `oi_wall_proximity_window_pts: float = 65.0` to `TuningConfig`, `NON_EXPIRY_CONFIG`, and `EXPIRY_CONFIG` (keeping 65.0 pts for both to accommodate wilder intraday gamma swings on expiry).
 2. `detectors/oi_wall.py`:
    - Updated default `_ARM_MIN_OI_CHANGE_PCT = 1.0` and wired arming to `settings.oi_wall_arm_min_oi_change_pct`.
    - Updated `proximity_window` to read `settings.oi_wall_proximity_window_pts` with fallback to `3.25 * interaction_dist`.
