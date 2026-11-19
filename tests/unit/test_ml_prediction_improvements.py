@@ -9,6 +9,11 @@ from ml_signal.config import DEFAULT_CONFIG
 from ml_signal.dataset import feature_columns
 
 
+@pytest.fixture(autouse=True)
+def _isolate_dotenv(monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+
+
 def test_direction_aligned_features_creation():
     """Verify TradeOutcomePipeline creates direction-aligned features."""
     pipe = TradeOutcomePipeline()

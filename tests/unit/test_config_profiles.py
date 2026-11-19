@@ -34,6 +34,8 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.candle_buffer_size == NON_EXPIRY_CONFIG.candle_buffer_size
         assert EXPIRY_CONFIG.strike_interval == NON_EXPIRY_CONFIG.strike_interval
         assert EXPIRY_CONFIG.entry_zone_offset_pts == NON_EXPIRY_CONFIG.entry_zone_offset_pts
+        assert EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == NON_EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
+        assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == NON_EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
 
     def test_expiry_profile_values(self):
         """Expiry sensitivity values stay explicit and scoped to this profile."""
@@ -43,6 +45,8 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.breakout_weak_volume_ratio == 0.75
         assert EXPIRY_CONFIG.oi_wall_min_oi == 6_000_000
         assert EXPIRY_CONFIG.oi_wall_min_oi_change_pct == 5.0
+        assert EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
+        assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
         assert EXPIRY_CONFIG.oi_wall_approach_distance == 60.0
         assert EXPIRY_CONFIG.oi_wall_test_distance == 15.0
         assert EXPIRY_CONFIG.oi_wall_min_excursion_pts == 15.0
@@ -66,6 +70,8 @@ class TestTuningConfig:
         assert NON_EXPIRY_CONFIG.breakout_confirmation_candles == 3
         assert NON_EXPIRY_CONFIG.oi_wall_min_oi == 4_000_000
         assert NON_EXPIRY_CONFIG.oi_wall_min_oi_change_pct == 5.0
+        assert NON_EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
+        assert NON_EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
         assert NON_EXPIRY_CONFIG.breakout_writers_active_min_pct == 10.0
         assert NON_EXPIRY_CONFIG.exhaustion_volume_multiplier == 2.5
         assert NON_EXPIRY_CONFIG.continuation_min_score == 2
@@ -79,6 +85,39 @@ class TestTuningConfig:
         assert TuningConfig().oi_wall_enable_watchlist_alert is True
         assert NON_EXPIRY_CONFIG.oi_wall_enable_watchlist_alert is True
         assert EXPIRY_CONFIG.oi_wall_enable_watchlist_alert is True
+
+    def test_non_expiry_inherits_all_defaults(self):
+        """NON_EXPIRY_CONFIG should be a clean default instance with zero overrides."""
+        base = TuningConfig()
+        diffs = [
+            f.name for f in dc_fields(TuningConfig)
+            if getattr(base, f.name) != getattr(NON_EXPIRY_CONFIG, f.name)
+        ]
+        assert diffs == [], f"NON_EXPIRY_CONFIG unexpectedly diverged from TuningConfig defaults: {diffs}"
+
+    def test_expiry_only_diverges_on_tuned_parameters(self):
+        """EXPIRY_CONFIG should only override the 13 specific tuned parameters."""
+        expected_expiry_divergences = {
+            "breakout_confirmation_candles",
+            "breakout_writers_active_min_pct",
+            "oi_wall_min_oi",
+            "oi_wall_approach_distance",
+            "oi_wall_test_distance",
+            "oi_wall_min_excursion_pts",
+            "oi_wall_retest_distance_pts",
+            "exhaustion_body_ratio",
+            "exhaustion_iv_spike_threshold",
+            "level_scan_range",
+            "continuation_regime_min_candles",
+            "continuation_pullback_vwap_pts",
+            "continuation_pullback_max_candles",
+        }
+        base = TuningConfig()
+        actual_divergences = {
+            f.name for f in dc_fields(TuningConfig)
+            if getattr(base, f.name) != getattr(EXPIRY_CONFIG, f.name)
+        }
+        assert actual_divergences == expected_expiry_divergences
 
 
 # ─── Settings Facade Tests ──────────────────────────────────────────────────

@@ -142,6 +142,7 @@ def test_live_initializers_and_credential_loader(monkeypatch):
     assert runner._dhan is legacy_client
 
     monkeypatch.setattr(live_module, "create_client", lambda *args: object())
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     runner._init_supabase("url", "anon", "")
     assert runner._supabase is None
     logger = Mock()
