@@ -264,65 +264,30 @@ class TuningConfig:
 
 # ─── The two profiles ────────────────────────────────────────────────────────
 
-NON_EXPIRY_CONFIG = TuningConfig(
-    signal_cooldown_minutes=10,
-    breakout_confirmation_candles=3,
-    breakout_weak_volume_ratio=0.75,
-    breakout_writers_active_min_pct=10.0,
-    oi_wall_min_oi=4000000,
-    oi_wall_min_oi_change_pct=5.0,
-    oi_wall_approach_distance=80.0,
-    oi_wall_test_distance=20.0,
-    oi_wall_wick_rejection_ratio=0.4,
-    oi_wall_persistence_snapshots=3,
-    oi_wall_min_excursion_pts=20.0,
-    oi_wall_retest_distance_pts=20.0,
-    oi_wall_enable_watchlist_alert=True,
-    exhaustion_volume_multiplier=2.5,
-    exhaustion_body_ratio=0.35,
-    exhaustion_iv_spike_threshold=3.0,
-    per_type_levels=dict(_PER_TYPE_LEVELS_DEFAULT),
-    level_scan_range=500.0,
-)
+# Standard non-expiry profile — inherits all baseline defaults from TuningConfig.
+NON_EXPIRY_CONFIG = TuningConfig()
 
 EXPIRY_CONFIG = TuningConfig(
-    signal_cooldown_minutes=10,
-
-    # Trade quality gates
-    min_rr_ratio=1.0,
-
     # Breakout — faster confirmation and expiry-specific score sensitivity
     breakout_confirmation_candles=2,
-    breakout_weak_volume_ratio=0.75,
     breakout_writers_active_min_pct=5.0,
 
-    # OI Wall — lower OI gates with wider expiry interaction/retest geometry
+    # OI Wall — tighter strike interaction and smaller retest geometry
     oi_wall_min_oi=6000000,
-    oi_wall_min_oi_change_pct=5.0,
     oi_wall_approach_distance=60.0,
     oi_wall_test_distance=15.0,
-    oi_wall_wick_rejection_ratio=0.4,
-    oi_wall_persistence_snapshots=3,
     oi_wall_min_excursion_pts=15.0,
     oi_wall_retest_distance_pts=15.0,
-    oi_wall_enable_watchlist_alert=True,
 
-    # Exhaustion — expiry candle-shape gate with lower volume/IV thresholds
-    exhaustion_volume_multiplier=2.5,
+    # Exhaustion — tighter body ratio and higher IV threshold
     exhaustion_body_ratio=0.30,
     exhaustion_iv_spike_threshold=3.5,
 
-    # Per-type SL/T1/T2 — identical to NON_EXPIRY for now (TASK-185). Replace
-    # this line with an explicit dict to give expiry its own tuned levels.
-    per_type_levels=dict(_PER_TYPE_LEVELS_DEFAULT),
+    # Level scanning
     level_scan_range=400.0,
 
-    # Trend Continuation — runs on expiry too, using the class-default
-    # continuation_enabled; only the expiry-specific speed knobs below (tuned
-    # for expiry's faster candles since TASK-177) need overriding.
+    # Trend Continuation — faster candles on expiry
     continuation_regime_min_candles=10,
     continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
-    continuation_resume_volume_ratio=1.2,
-    continuation_min_score=2,
 )
