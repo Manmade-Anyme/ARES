@@ -34,6 +34,8 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.candle_buffer_size == NON_EXPIRY_CONFIG.candle_buffer_size
         assert EXPIRY_CONFIG.strike_interval == NON_EXPIRY_CONFIG.strike_interval
         assert EXPIRY_CONFIG.entry_zone_offset_pts == NON_EXPIRY_CONFIG.entry_zone_offset_pts
+        assert EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == NON_EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
+        assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == NON_EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
 
     def test_expiry_profile_values(self):
         """Expiry sensitivity values stay explicit and scoped to this profile."""
