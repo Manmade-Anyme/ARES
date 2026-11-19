@@ -280,10 +280,32 @@ class TestOIWallDetector(unittest.TestCase):
         self.assertEqual(self.detector.last_no_wall_reason, "No qualifying wall in latest OI snapshot")
 
     @patch('detectors.oi_wall.settings')
-    def test_new_wall_arms_with_flat_oi(self, mock_settings):
-        """A large wall that is not unwinding is a wall; 5% growth is no longer required."""
+    def test_new_wall_sub_ladder_growth_does_not_arm(self, mock_settings):
+        """TASK-20261119: Flat or sub-ladder OI (< 1.0%) does not arm to prevent stale wall noise."""
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_arm_min_oi_change_pct = 1.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        candle = OHLCVCandle(timestamp=datetime.now(), open=24075.0, high=24080.0, low=24070.0, close=24075.0, volume=1000)
+        chain_flat = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 5000000, "ce_oi_change_pct": 0.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+        ]
+        self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_flat, candle=candle, levels=[]))
+
+        chain_sub = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 4980000, "ce_oi_change_pct": 0.4, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
+        ]
+        self.assertIsNone(self.detector.update(spot=24075.0, full_chain=chain_sub, candle=candle, levels=[]))
+
+    @patch('detectors.oi_wall.settings')
+    def test_new_wall_arms_when_arm_threshold_set_to_zero(self, mock_settings):
+        """When explicitly configured to 0.0%, flat OI arms as a fallback."""
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_arm_min_oi_change_pct = 0.0
         mock_settings.oi_wall_persistence_snapshots = 3
         mock_settings.oi_wall_approach_distance = 80.0
         mock_settings.oi_wall_test_distance = 20.0
@@ -292,16 +314,16 @@ class TestOIWallDetector(unittest.TestCase):
         chain = [
             {"strike": 24100, "ce_oi": 5000000, "ce_oi_prev": 5000000, "ce_oi_change_pct": 0.0, "pe_oi": 100000, "pe_oi_prev": 100000, "pe_oi_change_pct": 0.0}
         ]
-
         bias = self.detector.update(spot=24075.0, full_chain=chain, candle=candle, levels=[])
         self.assertIsNotNone(bias)
         self.assertEqual(bias.wall_key, "CE:24100")
 
     @patch('detectors.oi_wall.settings')
     def test_new_wall_arms_with_mild_growth(self, mock_settings):
-        """The old 5% gate rejected walls like TASK-188's 29-wall probe; mild growth must arm."""
+        """Active growth >= 1.0% arms without requiring 5.0%."""
         mock_settings.oi_wall_min_oi = 4000000
         mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_arm_min_oi_change_pct = 1.0
         mock_settings.oi_wall_persistence_snapshots = 3
         mock_settings.oi_wall_approach_distance = 80.0
         mock_settings.oi_wall_test_distance = 20.0
@@ -314,6 +336,40 @@ class TestOIWallDetector(unittest.TestCase):
         bias = self.detector.update(spot=24075.0, full_chain=chain, candle=candle, levels=[])
         self.assertIsNotNone(bias)
         self.assertEqual(bias.wall_key, "CE:24100")
+
+    @patch('detectors.oi_wall.settings')
+    def test_widened_proximity_window_retains_active_wall(self, mock_settings):
+        """TASK-20261119: Proximity window (65.0 pts) retains active tracked wall during favorable 50 pt excursion."""
+        mock_settings.oi_wall_min_oi = 4000000
+        mock_settings.oi_wall_min_oi_change_pct = 5.0
+        mock_settings.oi_wall_arm_min_oi_change_pct = 1.0
+        mock_settings.oi_wall_proximity_window_pts = 65.0
+        mock_settings.oi_wall_persistence_snapshots = 3
+        mock_settings.oi_wall_approach_distance = 80.0
+        mock_settings.oi_wall_test_distance = 20.0
+
+        # Step 1: Arm CE:24100 at spot 24085 (distance 16, interaction happens with red rejection candle)
+        c0 = OHLCVCandle(timestamp=datetime.now(), open=24086.0, high=24088.0, low=24075.0, close=24084.0, volume=1000)
+        chain_arm = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 2.5, "pe_oi": 100000, "pe_oi_change_pct": 0.0}
+        ]
+        bias0 = self.detector.update(spot=24084.0, full_chain=chain_arm, candle=c0, levels=[])
+        self.assertIsNotNone(bias0)
+        self.assertEqual(bias0.wall_key, "CE:24100")
+        self.assertTrue(self.detector.has_interacted)
+
+        # Step 2: Spot excursions downwards to 24045 (distance 55 pts from 24100).
+        # A PE wall at 24020 also qualifies (distance 25 pts from spot).
+        # Under old 40 pt window, CE:24100 would be evicted (55 > 40).
+        # Under new 65 pt window, CE:24100 is retained (55 <= 65).
+        c1 = OHLCVCandle(timestamp=datetime.now() + timedelta(minutes=1), open=24050.0, high=24055.0, low=24040.0, close=24045.0, volume=1000)
+        chain_both = [
+            {"strike": 24100, "ce_oi": 5000000, "ce_oi_change_pct": 0.5, "pe_oi": 100000, "pe_oi_change_pct": 0.0},
+            {"strike": 24020, "ce_oi": 100000, "ce_oi_change_pct": 0.0, "pe_oi": 4500000, "pe_oi_change_pct": 2.0},
+        ]
+        bias1 = self.detector.update(spot=24045.0, full_chain=chain_both, candle=c1, levels=[])
+        self.assertIsNotNone(bias1)
+        self.assertEqual(bias1.wall_key, "CE:24100", "Active wall must be retained when within widened 65 pt window")
 
     @patch('detectors.oi_wall.settings')
     def test_new_wall_below_floor_does_not_arm_even_with_high_growth(self, mock_settings):

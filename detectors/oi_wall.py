@@ -15,10 +15,10 @@ from models import (
 from config import settings
 
 
-# New walls must not be unwinding. The old 5%/evaluation arming gate made walls
-# rare rather than selective (TASK-188); `oi_wall_min_oi_change_pct` remains the
-# confidence/reason threshold, not the arming gate.
-_ARM_MIN_OI_CHANGE_PCT = 0.0
+# New walls must show active institutional writing rather than passive stale OI.
+# TASK-20261119: Incremental arming ladder (0.0 -> 1.0 -> 2.0) per Obsidian decision tree.
+# Configurable via settings.oi_wall_arm_min_oi_change_pct (default: 1.0).
+_ARM_MIN_OI_CHANGE_PCT = 1.0
 
 
 class OIWallDetector:
@@ -125,6 +125,8 @@ class OIWallDetector:
 
         min_oi = settings.oi_wall_min_oi
         min_oi_change = settings.oi_wall_min_oi_change_pct
+        arm_val = getattr(settings, "oi_wall_arm_min_oi_change_pct", None)
+        arm_min_oi_change = float(arm_val) if isinstance(arm_val, (int, float)) else _ARM_MIN_OI_CHANGE_PCT
         tracked_key = self.current_wall_key
         self.last_no_wall_reason = None
 
@@ -144,7 +146,7 @@ class OIWallDetector:
                     ce_oi is not None
                     and ce_oi_change_pct is not None
                     and ce_oi > min_oi
-                    and (is_tracked_ce or ce_oi_change_pct >= _ARM_MIN_OI_CHANGE_PCT)
+                    and (is_tracked_ce or ce_oi_change_pct >= arm_min_oi_change)
                 ):
                     if nearest_ce_wall is None or abs(strike - spot) < abs(float(nearest_ce_wall["strike"]) - spot):
                         nearest_ce_wall = row
@@ -158,7 +160,7 @@ class OIWallDetector:
                     pe_oi is not None
                     and pe_oi_change_pct is not None
                     and pe_oi > min_oi
-                    and (is_tracked_pe or pe_oi_change_pct >= _ARM_MIN_OI_CHANGE_PCT)
+                    and (is_tracked_pe or pe_oi_change_pct >= arm_min_oi_change)
                 ):
                     if nearest_pe_wall is None or abs(strike - spot) < abs(float(nearest_pe_wall["strike"]) - spot):
                         nearest_pe_wall = row
@@ -170,15 +172,17 @@ class OIWallDetector:
         # state machine mid-interaction/retest cycle.
         #
         # However, if spot has moved so far from the tracked wall that it falls outside
-        # 2× the configured interaction distance, the tracked wall is no longer relevant
-        # and the closer opposite-side wall correctly takes over.
+        # the proximity window, the tracked wall is no longer relevant and the closer
+        # opposite-side wall correctly takes over.
         #
         # Same-side nearest-wall selection is always pure distance (preserves f410bdd
         # order-independence guarantee).
         selected_wall = None
         wall_option_type = None
         interaction_dist = settings.oi_wall_test_distance
-        proximity_window = 2.0 * interaction_dist  # tracked wall still "reachable" from spot
+        default_prox_window = 3.25 * interaction_dist  # 65.0 pts non-expiry / 48.75 pts expiry
+        prox_val = getattr(settings, "oi_wall_proximity_window_pts", None)
+        proximity_window = float(prox_val) if isinstance(prox_val, (int, float)) else default_prox_window
 
         tracked_ce = bool(
             nearest_ce_wall

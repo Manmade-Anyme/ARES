@@ -124,6 +124,8 @@ class TuningConfig:
     # OI Wall Detector
     oi_wall_min_oi: int = 4000000
     oi_wall_min_oi_change_pct: float = 5.0
+    oi_wall_arm_min_oi_change_pct: float = 1.0
+    oi_wall_proximity_window_pts: float = 65.0
     oi_wall_approach_distance: float = 80.0
     oi_wall_test_distance: float = 20.0
     oi_wall_wick_rejection_ratio: float = 0.4
@@ -269,6 +271,8 @@ NON_EXPIRY_CONFIG = TuningConfig(
     breakout_writers_active_min_pct=10.0,
     oi_wall_min_oi=4000000,
     oi_wall_min_oi_change_pct=5.0,
+    oi_wall_arm_min_oi_change_pct=1.0,
+    oi_wall_proximity_window_pts=65.0,
     oi_wall_approach_distance=80.0,
     oi_wall_test_distance=20.0,
     oi_wall_wick_rejection_ratio=0.4,
@@ -297,6 +301,8 @@ EXPIRY_CONFIG = TuningConfig(
     # OI Wall — lower OI gates with wider expiry interaction/retest geometry
     oi_wall_min_oi=6000000,
     oi_wall_min_oi_change_pct=5.0,
+    oi_wall_arm_min_oi_change_pct=1.0,
+    oi_wall_proximity_window_pts=50.0,
     oi_wall_approach_distance=60.0,
     oi_wall_test_distance=15.0,
     oi_wall_wick_rejection_ratio=0.4,
