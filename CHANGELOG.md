@@ -4,6 +4,20 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Market Session Extension to 15:40 IST (`TASK-20261120c`):**
+  - Extended standard Indian market trading session close time from 15:30 IST to 15:40 IST across the platform to align with extended market hours.
+  - Updated regular session boundaries in `main.py` (`time(15, 40)` session break, `[15:40, 15:41)` finalization window for the `15:39` candle, `[15:38, 15:40)` performance reports window, and `minute=40` bounded delay).
+  - Updated `config.py` `SESSION_DISPLAY` to `"09:15 to 15:40 IST"`.
+  - Updated `detectors/trend_expansion.py` (`SESSION_END = time(15, 40)`).
+  - Updated `options_candles.py` (candle parsing `< time(15, 40)`, `end_dt.time() > time(15, 40)`, `time(15, 40, 59)` completion bar end, overnight boundary `in (time(15, 30), time(15, 40))`).
+  - Updated `atr_trailing.py` (`completed_spot_minutes < time(15, 40)`).
+  - Updated `fetchers/price_fetcher.py` (`acknowledge_candle < time(15, 40)`).
+  - Updated `oi_watch_context.py` (`build_watch_candles` and `build_watch_context` upper bounds to `time(15, 40)`).
+  - Updated `options_math.py` (expiry bounds and seconds-to-expiry upper limit to `time(15, 40)`).
+  - Updated `reports.py` (`is_performance_report_window` to `time(15, 38) <= current_time_ist < time(15, 40)`).
+  - Authored PM directive (`directives/TASK-20261120c_market-session-1540-extension.md`) and added 7 dedicated unit tests in `tests/unit/test_market_session_1540_extension.py`. Shifted mock session timestamps in unit test fixtures (`test_session_close_drain.py`, `test_startup_banner.py`, `test_reports.py`, `test_main.py`, `test_completed_main_loop.py`, `test_manual_signal_tracking.py`, `test_reference_coverage_completion.py`).
+
+
 - **ML Feature Sanitization Whitelist for Market Session Phase (`TASK-20261120b`):**
   - Resolved false-positive PII/credential redaction in `storage.py::sanitize_feature_snapshot` where the broad substring match `"session"` in `SENSITIVE_KEY_SUBSTRINGS` stripped quantitative market timing features (`meta_features__session_phase` and `session_phase`) from persisted `ml_predictions` records across all models (`v1` through `v10` and `market_movement_v11`).
   - Added `ALLOWED_MARKET_FEATURE_KEYS` whitelist in `storage.py` and updated `_is_prohibited_key` to exempt legitimate market timing features before checking sensitive substrings, ensuring accurate telemetry without compromising credential boundaries (`session_id`, `user_session_token`, etc. remain strictly blocked).

@@ -21,7 +21,7 @@ from options_math import evaluate_iv_velocity, select_iv_velocity_samples
 
 IST = ZoneInfo("Asia/Kolkata")
 SESSION_START = time(9, 15)
-SESSION_END = time(15, 30)
+SESSION_END = time(15, 40)
 TREND_EXPANSION_LOOKBACK_CANDLES = 25
 
 

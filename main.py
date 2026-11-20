@@ -511,7 +511,7 @@ def _session_now():
 
 def _close_bounded_delay(requested_seconds):
     now = _session_now()
-    close = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    close = now.replace(hour=15, minute=40, second=0, microsecond=0)
     return max(0.0, min(requested_seconds, (close - now).total_seconds()))
 
 
@@ -526,18 +526,18 @@ async def _ensure_performance_reports_sent(supabase, now, report_sent: dict[str,
 async def _run_in_session_report_scheduler(supabase, report_sent: dict[str, bool]) -> None:
     """
     Dedicated in-session background task for weekly & monthly performance reports.
-    Runs concurrently while the Fly machine is activated by the 09:07–15:30 cron job.
-    Guarantees trigger at 15:28:00 IST without being blocked by candle fetching or poll sleeps.
+    Runs concurrently while the Fly machine is activated by the 09:07–15:40 cron job.
+    Guarantees trigger at 15:38:00 IST without being blocked by candle fetching or poll sleeps.
     """
     try:
         now = _session_now()
-        target = now.replace(hour=15, minute=28, second=0, microsecond=0)
+        target = now.replace(hour=15, minute=38, second=0, microsecond=0)
         delay = (target - now).total_seconds()
         if delay > 0:
             await asyncio.sleep(delay)
 
         active_now = _session_now()
-        if time(15, 28) <= active_now.time() < time(15, 30):
+        if time(15, 38) <= active_now.time() < time(15, 40):
             await _ensure_performance_reports_sent(supabase, active_now, report_sent)
             # If report failed due to transient error, retry once after 5s before session close
             needs_weekly = active_now.weekday() == 4 and not report_sent.get("weekly", False)
@@ -545,7 +545,7 @@ async def _run_in_session_report_scheduler(supabase, report_sent: dict[str, bool
             if needs_weekly or needs_monthly:
                 await asyncio.sleep(5.0)
                 retry_now = _session_now()
-                if time(15, 28) <= retry_now.time() < time(15, 30):
+                if time(15, 38) <= retry_now.time() < time(15, 40):
                     await _ensure_performance_reports_sent(supabase, retry_now, report_sent)
     except asyncio.CancelledError:
         pass
@@ -706,7 +706,7 @@ async def _monitor_rest_without_candle(price_fetcher, oi_fetcher, position_manag
     except Exception as exc:
         logger.warning("REST exit check failed: %s", exc)
     await dispatcher.on_spot(spot)
-    if _session_now().time() >= time(15, 30):
+    if _session_now().time() >= time(15, 40):
         return
     if oi_fetcher is None:
         try:
@@ -742,7 +742,7 @@ async def _monitor_rest_without_candle(price_fetcher, oi_fetcher, position_manag
                                         dispatcher=dispatcher)
     except Exception:
         pass
-    if _session_now().time() < time(15, 30):
+    if _session_now().time() < time(15, 40):
         await dispatcher.on_snapshot(full_chain, spot)
 
 
@@ -1183,7 +1183,7 @@ async def run(shutdown_started=None):
     last_heartbeat_time = None
     report_sent = {"weekly": False, "monthly": False}
     report_scheduler_task = None
-    if _session_now().time() < time(15, 30):
+    if _session_now().time() < time(15, 40):
         report_scheduler_task = asyncio.create_task(
             _run_in_session_report_scheduler(storage.supabase, report_sent)
         )
@@ -1196,7 +1196,7 @@ async def run(shutdown_started=None):
             finalizing = False
             session_closed = False
             final_exit_checked = False
-            if time(9, 15) <= current_time < time(15, 30):
+            if time(9, 15) <= current_time < time(15, 40):
                 session_activity_date = now.date()
         
             # Reset VWAP at 09:15 once per day
@@ -1205,8 +1205,8 @@ async def run(shutdown_started=None):
                 last_vwap_reset_date = now.date()
                 print(f"{C}[{now.strftime('%H:%M:%S')}] 🔄 VWAP reset for the new session.{RESET}")
             
-            # Session gate: only run between 09:15 and 15:30
-            # Post the digest once during the final two live minutes (15:28 inclusive, 15:30 exclusive).
+            # Session gate: only run between 09:15 and 15:40
+            # Post the digest once during the final two live minutes (15:38 inclusive, 15:40 exclusive).
             # The upper bound keeps an after-hours cold start out of this window. The
             # close fallback also requires evidence that this process observed today's
             # session. The *_sent flags are in-memory and reset on reboot; failed
@@ -1217,15 +1217,15 @@ async def run(shutdown_started=None):
             if is_performance_report_window(now):
                 await _ensure_performance_reports_sent(storage.supabase, now, report_sent)
 
-            if current_time >= time(15, 30):
+            if current_time >= time(15, 40):
                 # One bounded drain belongs only to an already-running session.
                 # Cold starts and stale provider rows must never replay old bars.
                 finalizing = (
-                    current_time < time(15, 31)
+                    current_time < time(15, 41)
                     and session_activity_date == now.date()
                     and (last_watch_candle is None
                          or last_watch_candle.timestamp.date() != now.date()
-                         or last_watch_candle.timestamp.time() < time(15, 29))
+                         or last_watch_candle.timestamp.time() < time(15, 39))
                 )
                 if not finalizing:
                     print(f"{G}[{now.strftime('%H:%M:%S')}] 🛑 Session ended. Shutting down to scale to zero...{RESET}")
@@ -1251,7 +1251,7 @@ async def run(shutdown_started=None):
                         engine=engine, tick_feed=tick_feed,
                     )
                     if (candle is None or candle.timestamp.date() != now.date()
-                            or candle.timestamp.time() != time(15, 29)):
+                            or candle.timestamp.time() != time(15, 39)):
                         break
                     # Final wicks protect carried trades before optional chain I/O.
                     final_exit_checked = True
@@ -1274,7 +1274,7 @@ async def run(shutdown_started=None):
                         await _monitor_rest_without_candle(
                             price_fetcher, oi_fetcher, position_manager, engine, order_dispatcher,
                         )
-                    if _session_now().time() >= time(15, 30):
+                    if _session_now().time() >= time(15, 40):
                         continue
                     await _sleep_with_tick_exits(
                         settings.poll_interval_seconds, tick_feed, position_manager,
@@ -1284,7 +1284,7 @@ async def run(shutdown_started=None):
                 # ATR exits use completed source history, even if the option
                 # chain later fails. Paper exits wait for an observed quote.
                 spot = candle.close
-                session_closed = finalizing or _session_now().time() >= time(15, 30)
+                session_closed = finalizing or _session_now().time() >= time(15, 40)
             
                 # Fetch option chain dynamically
                 if finalizing:
@@ -1295,7 +1295,7 @@ async def run(shutdown_started=None):
                 else:
                     expiry_date = await oi_fetcher.get_nearest_expiry()
                     atm, full_chain = await oi_fetcher.fetch_chain(spot, expiry=expiry_date)
-                    session_closed = session_closed or _session_now().time() >= time(15, 30)
+                    session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if not session_closed:
                         await order_dispatcher.on_snapshot(full_chain, spot)
 
@@ -1370,7 +1370,7 @@ async def run(shutdown_started=None):
 
                 # Close expired watches before publishing fresh watches, retrying failures.
                 last_watch_candle = candle
-                session_closed = session_closed or _session_now().time() >= time(15, 30)
+                session_closed = session_closed or _session_now().time() >= time(15, 40)
                 if not session_closed:
                     await dispatch_oi_wall_watch_alerts(
                         engine.oi_wall_filter, spot, outbox=watch_outbox,
@@ -1428,7 +1428,7 @@ async def run(shutdown_started=None):
                         except Exception as pred_err:
                             print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ ML Prediction failed: {pred_err}{RESET}")
 
-                    session_closed = session_closed or _session_now().time() >= time(15, 30)
+                    session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if session_closed:
                         _mark_signal_session_closed(signal)
                     else:
@@ -1444,7 +1444,7 @@ async def run(shutdown_started=None):
                                 "rejection_reason": "CALCULATION_FAILED",
                             }
                             print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ Option sizing calculation failed: {sizing_err}{RESET}")
-                    session_closed = session_closed or _session_now().time() >= time(15, 30)
+                    session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if session_closed:
                         _mark_signal_session_closed(signal)
                         logger.info("SESSION_CLOSED: completed-bar observation %s; analysis only", signal.id)
@@ -1459,7 +1459,7 @@ async def run(shutdown_started=None):
                     except Exception as db_err:
                         print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ Database log failed: {db_err}{RESET}")
 
-                    session_closed = session_closed or _session_now().time() >= time(15, 30)
+                    session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if session_closed:
                         _mark_signal_session_closed(signal)
                     if trade_executed and not session_closed:
@@ -1495,7 +1495,7 @@ async def run(shutdown_started=None):
                             logger.warning("Non-blocking prediction dispatch error: %s", log_err)
                             print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ Non-blocking prediction dispatch error: {log_err}{RESET}")
 
-                    session_closed = session_closed or _session_now().time() >= time(15, 30)
+                    session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if not session_closed:
                         await _deliver_signal_alert(
                             signal, spot, trade_executed, engine.oi_wall_filter, candle,
@@ -1513,7 +1513,7 @@ async def run(shutdown_started=None):
                 await _record_ml_snapshot(
                     ml_collector,
                     signal,
-                    wait_for_completion=finalizing or _session_now().time() >= time(15, 30),
+                    wait_for_completion=finalizing or _session_now().time() >= time(15, 40),
                     candle=candle,
                     atm=atm,
                     full_chain=full_chain,
@@ -1594,7 +1594,7 @@ async def run(shutdown_started=None):
             
             if finalizing:
                 break
-            if session_closed or _session_now().time() >= time(15, 30):
+            if session_closed or _session_now().time() >= time(15, 40):
                 continue
             await _sleep_with_tick_exits(
                 settings.poll_interval_seconds, tick_feed, position_manager,

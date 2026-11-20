@@ -36,7 +36,7 @@ def manual_monitors(ctx):
 async def test_real_pricing_and_discord_keep_manual_trend_tracking_without_rr_gate(loop, monkeypatch, capital):
     signal = trend_signal()
     ctx = loop([candle(hour=10, minute=0, day=21)],
-               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 31)], [signal])
+               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 41)], [signal])
     manual_monitors(ctx)
     # Extreme theta makes the projected T1 reward/risk poor. It must not hide
     # premium reference levels or prevent manual signal-reference registration.
@@ -88,7 +88,7 @@ async def test_real_pricing_and_discord_keep_manual_trend_tracking_without_rr_ga
 async def test_missing_or_rejected_option_data_never_blocks_manual_trade_tracking(loop, monkeypatch, mode):
     signal = trend_signal()
     ctx = loop([candle(hour=10, minute=0, day=21)],
-               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 31)], [signal])
+               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 41)], [signal])
     manual_monitors(ctx)
     rows = [] if mode == "missing_contract" else [make_row(expiry_date="2026-10-22")]
     if mode == "invalid_geometry":
@@ -119,11 +119,11 @@ async def test_missing_or_rejected_option_data_never_blocks_manual_trade_trackin
 @pytest.mark.parametrize("final_bar", [False, True])
 async def test_completed_history_reaches_both_atr_monitors_before_chain_failure(loop, final_bar):
     if final_bar:
-        ctx = loop([candle(day=21), candle(minute=29, day=21)],
-                   [datetime(2026, 10, 21, 15, 29), datetime(2026, 10, 21, 15, 30)])
+        ctx = loop([candle(minute=38, day=21), candle(minute=39, day=21)],
+                   [datetime(2026, 10, 21, 15, 39), datetime(2026, 10, 21, 15, 40)])
     else:
         ctx = loop([candle(hour=10, minute=0, day=21)],
-                   [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 31)])
+                   [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 41)])
     manual_monitors(ctx)
     call_order = []
     async def positions(candles):
@@ -146,7 +146,7 @@ async def test_completed_history_reaches_both_atr_monitors_before_chain_failure(
     ctx.errors.assert_awaited_once()
     ctx.dispatcher.dispatch.assert_not_awaited()
     if final_bar:
-        final = candle(minute=29, day=21)
+        final = candle(minute=39, day=21)
         ctx.positions.update_trades.assert_awaited_with(
             final.close, candle_high=final.high, candle_low=final.low, candle_timestamp=final.timestamp,
         )
@@ -156,7 +156,7 @@ async def test_completed_history_reaches_both_atr_monitors_before_chain_failure(
 async def test_manual_registration_failure_does_not_hide_signal_prices(loop):
     signal = trend_signal()
     ctx = loop([candle(hour=10, minute=0, day=21)],
-               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 31)], [signal])
+               [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 15, 41)], [signal])
     manual_monitors(ctx)
     ctx.positions.add_trade.side_effect = RuntimeError('temporary registration failure')
     await main.run()
@@ -177,7 +177,7 @@ async def test_reference_retry_failure_does_not_interrupt_polling(failed):
 
 @pytest.mark.asyncio
 async def test_reference_retries_run_on_later_polls_without_new_candles(loop):
-    ctx = loop([None, None], [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 10, 1), datetime(2026, 10, 21, 15, 31)])
+    ctx = loop([None, None], [datetime(2026, 10, 21, 10), datetime(2026, 10, 21, 10, 1), datetime(2026, 10, 21, 15, 41)])
     ctx.positions.retry_reference_registrations = AsyncMock()
     ctx.positions.update_atr_trailing = AsyncMock(return_value=[])
     ctx.dispatcher.on_candles = AsyncMock()

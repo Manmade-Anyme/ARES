@@ -31,7 +31,7 @@ START_UTC = START_IST.astimezone(timezone.utc).isoformat()
 END_UTC = END_IST.astimezone(timezone.utc).isoformat()
 EXPECTED_ROWS = 16
 MARKET_OPEN = day_time(9, 15)
-MARKET_CLOSE = day_time(15, 30)
+MARKET_CLOSE = day_time(15, 40)
 REPORT_COLUMNS = (
     "id,setup_type,direction,pnl_points,score,result_state,market_context,"
     "entry_timestamp,exit_timestamp,time_metrics_excluded"

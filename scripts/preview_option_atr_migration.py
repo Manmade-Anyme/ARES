@@ -70,7 +70,7 @@ def _history_errors(evidence, contract, registered):
         if (start is None or end != start + timedelta(minutes=5) or end > through
                 or start.second or start.microsecond or start.minute % 5
                 or not (datetime.strptime("09:15", "%H:%M").time() <= start.time()
-                        < datetime.strptime("15:30", "%H:%M").time())
+                        < datetime.strptime("15:40", "%H:%M").time())
                 or candle.get("complete") is not True or identity != contract["security_id"]
                 or not all(_positive(price) for price in prices)):
             errors.append("invalid_or_incomplete_pinned_option_history")

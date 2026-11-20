@@ -1021,11 +1021,11 @@ class TestMANM154MissingnessAuditScript(unittest.TestCase):
         dt_mid = datetime(2026, 9, 10, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(get_market_session(dt_mid), "MID_DAY (10:15-14:00)")
 
-        # 09:00 UTC = 14:30 IST -> AFTERNOON_CLOSE (14:00-15:30)
+        # 09:00 UTC = 14:30 IST -> AFTERNOON_CLOSE (14:00-15:40)
         dt_close = datetime(2026, 9, 10, 9, 0, tzinfo=timezone.utc)
-        self.assertEqual(get_market_session(dt_close), "AFTERNOON_CLOSE (14:00-15:30)")
+        self.assertEqual(get_market_session(dt_close), "AFTERNOON_CLOSE (14:00-15:40)")
 
-        # 11:00 UTC = 16:30 IST -> POST_MARKET (> 15:30)
+        # 11:00 UTC = 16:30 IST -> POST_MARKET (> 15:40)
         dt_post = datetime(2026, 9, 10, 11, 0, tzinfo=timezone.utc)
         self.assertEqual(get_market_session(dt_post), "POST_MARKET")
 

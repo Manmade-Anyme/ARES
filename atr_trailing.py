@@ -189,7 +189,7 @@ def completed_spot_minutes(candles):
             at = parse_candle_timestamp(candle.get("timestamp"))
         except (ValueError, TypeError, OverflowError, OSError):
             continue
-        if at.second or at.microsecond or not time(9, 15) <= at.time() < time(15, 30):
+        if at.second or at.microsecond or not time(9, 15) <= at.time() < time(15, 40):
             continue
         # A malformed or forming revision must invalidate a previously good row.
         minutes[at] = None

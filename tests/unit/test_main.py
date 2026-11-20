@@ -628,10 +628,10 @@ async def test_ensure_performance_reports_sent_preserves_weekly_success_on_cance
 
 
 @pytest.mark.asyncio
-async def test_run_in_session_report_scheduler_triggers_at_1528(monkeypatch):
+async def test_run_in_session_report_scheduler_triggers_at_1538(monkeypatch):
     from datetime import datetime
-    now_friday_1528 = datetime(2026, 11, 6, 15, 28, 5)
-    monkeypatch.setattr(main, "_session_now", lambda: now_friday_1528)
+    now_friday_1538 = datetime(2026, 11, 6, 15, 38, 5)
+    monkeypatch.setattr(main, "_session_now", lambda: now_friday_1538)
     monkeypatch.setattr(main, "is_last_trading_day_of_month", lambda _: False)
 
     mock_supabase = MagicMock()
@@ -641,19 +641,19 @@ async def test_run_in_session_report_scheduler_triggers_at_1528(monkeypatch):
 
         await main._run_in_session_report_scheduler(mock_supabase, report_sent)
 
-        mock_send.assert_awaited_once_with(mock_supabase, now_friday_1528, "weekly")
+        mock_send.assert_awaited_once_with(mock_supabase, now_friday_1538, "weekly")
         assert report_sent == {"weekly": True, "monthly": False}
 
 
 @pytest.mark.asyncio
-async def test_run_in_session_report_scheduler_sleeps_until_1528(monkeypatch):
+async def test_run_in_session_report_scheduler_sleeps_until_1538(monkeypatch):
     from datetime import datetime
     times = [
         datetime(2026, 11, 6, 9, 15, 0),
-        datetime(2026, 11, 6, 15, 28, 0),
-        datetime(2026, 11, 6, 15, 28, 0),
+        datetime(2026, 11, 6, 15, 38, 0),
+        datetime(2026, 11, 6, 15, 38, 0),
     ]
-    monkeypatch.setattr(main, "_session_now", lambda: times.pop(0) if times else datetime(2026, 11, 6, 15, 28, 0))
+    monkeypatch.setattr(main, "_session_now", lambda: times.pop(0) if times else datetime(2026, 11, 6, 15, 38, 0))
     monkeypatch.setattr(main, "is_last_trading_day_of_month", lambda _: False)
 
     mock_sleep = AsyncMock()
@@ -666,16 +666,16 @@ async def test_run_in_session_report_scheduler_sleeps_until_1528(monkeypatch):
 
         await main._run_in_session_report_scheduler(mock_supabase, report_sent)
 
-        # 15:28:00 - 09:15:00 = 6h 13m = 22,380 seconds
-        mock_sleep.assert_awaited_once_with(22380.0)
-        mock_send.assert_awaited_once_with(mock_supabase, datetime(2026, 11, 6, 15, 28, 0), "weekly")
+        # 15:38:00 - 09:15:00 = 6h 23m = 22,980 seconds
+        mock_sleep.assert_awaited_once_with(22980.0)
+        mock_send.assert_awaited_once_with(mock_supabase, datetime(2026, 11, 6, 15, 38, 0), "weekly")
         assert report_sent == {"weekly": True, "monthly": False}
 
 
 @pytest.mark.asyncio
-async def test_run_in_session_report_scheduler_exits_after_1530(monkeypatch):
+async def test_run_in_session_report_scheduler_exits_after_1540(monkeypatch):
     from datetime import datetime
-    now_past_close = datetime(2026, 11, 6, 15, 30, 30)
+    now_past_close = datetime(2026, 11, 6, 15, 40, 30)
     monkeypatch.setattr(main, "_session_now", lambda: now_past_close)
 
     mock_supabase = MagicMock()

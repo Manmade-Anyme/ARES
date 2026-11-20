@@ -74,7 +74,7 @@ class PriceFetcher:
         if timestamp.tzinfo is not None:
             timestamp = timestamp.astimezone(IST).replace(tzinfo=None)
         if (timestamp.date() != self._session_date
-                or not time(9, 15) <= timestamp.time() < time(15, 30)):
+                or not time(9, 15) <= timestamp.time() < time(15, 40)):
             return
         if not any(row["complete"] and _real_datetime.fromisoformat(row["timestamp"]).replace(tzinfo=None) == timestamp
                    for row in self.watch_candles):

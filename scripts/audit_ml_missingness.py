@@ -60,15 +60,15 @@ def get_market_session(ts: Optional[datetime]) -> str:
         else:
             ts_ist = ts.replace(tzinfo=timezone.utc).astimezone(ist)
         minutes = ts_ist.hour * 60 + ts_ist.minute
-        # 09:15 is 555 min; 10:15 is 615 min; 14:00 is 840 min; 15:30 is 930 min
+        # 09:15 is 555 min; 10:15 is 615 min; 14:00 is 840 min; 15:40 is 940 min
         if minutes < 555:
             return "PRE_MARKET"
         elif minutes <= 615:
             return "MORNING_OPEN (09:15-10:15)"
         elif minutes <= 840:
             return "MID_DAY (10:15-14:00)"
-        elif minutes <= 930:
-            return "AFTERNOON_CLOSE (14:00-15:30)"
+        elif minutes <= 940:
+            return "AFTERNOON_CLOSE (14:00-15:40)"
         else:
             return "POST_MARKET"
     except Exception:

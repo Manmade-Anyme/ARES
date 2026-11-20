@@ -57,14 +57,14 @@ async def test_health_alert_failure_logs_type_without_secrets(monkeypatch, capsy
 @pytest.mark.parametrize(
     ("now_ist", "expected"),
     [
-        (datetime(2026, 10, 30, 15, 27, 59), False),
-        (datetime(2026, 10, 30, 15, 28), True),
-        (datetime(2026, 10, 30, 15, 29, 59), True),
-        (datetime(2026, 10, 30, 15, 30), False),
-        (datetime(2026, 10, 30, 9, 58, tzinfo=timezone.utc), True),
+        (datetime(2026, 10, 30, 15, 37, 59), False),
+        (datetime(2026, 10, 30, 15, 38), True),
+        (datetime(2026, 10, 30, 15, 39, 59), True),
+        (datetime(2026, 10, 30, 15, 40), False),
+        (datetime(2026, 10, 30, 10, 8, tzinfo=timezone.utc), True),
     ],
 )
-def test_performance_report_window_starts_at_1528_ist_and_ends_before_1530(now_ist, expected):
+def test_performance_report_window_starts_at_1538_ist_and_ends_before_1540(now_ist, expected):
     assert is_performance_report_window(now_ist) is expected
 
 

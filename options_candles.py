@@ -112,8 +112,8 @@ def parse_option_candle(
         return None
     if (start_dt.second or start_dt.microsecond
             or start_dt.minute % timeframe_minutes
-            or not time(9, 15) <= start_dt.time() < time(15, 30)
-            or end_dt.time() > time(15, 30)):
+            or not time(9, 15) <= start_dt.time() < time(15, 40)
+            or end_dt.time() > time(15, 40)):
         return None
     explicit_end = raw.get("end_time") or raw.get("end")
     if explicit_end is not None:
@@ -281,7 +281,7 @@ def contiguous_option_candles(candles: Sequence[OptionCandle]) -> List[OptionCan
         if contiguous:
             previous = contiguous[-1]
             overnight = (bar.start_time.date() > previous.start_time.date()
-                         and previous.end_time.time() == time(15, 30)
+                         and previous.end_time.time() in (time(15, 30), time(15, 40))
                          and bar.start_time.time() == time(9, 15))
             if bar.start_time != previous.end_time and not overnight:
                 break
@@ -292,6 +292,6 @@ def contiguous_option_candles(candles: Sequence[OptionCandle]) -> List[OptionCan
 def expected_completed_option_bar_end(observed_at: datetime) -> Optional[datetime]:
     """Latest expected session bar close; outside session there is no outage clock."""
     now = observed_at.replace(tzinfo=IST) if observed_at.tzinfo is None else observed_at.astimezone(IST)
-    if now.weekday() >= 5 or not time(9, 20) <= now.time() <= time(15, 30, 59):
+    if now.weekday() >= 5 or not time(9, 20) <= now.time() <= time(15, 40, 59):
         return None
     return now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)

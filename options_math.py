@@ -125,7 +125,7 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
     # Select expiry before validating quotes: missing current-week quotes must not
     # silently switch the strategy into a less liquid later expiry.
     expiry = min(_expiry(row) for row in rows)
-    if timestamp is not None and timestamp >= datetime.combine(expiry, time(15, 30), tzinfo=IST):
+    if timestamp is not None and timestamp >= datetime.combine(expiry, time(15, 40), tzinfo=IST):
         return None
     side = 'ce' if direction == 'BULLISH' else 'pe'
     candidates = []
@@ -188,7 +188,7 @@ def _expected_move_diagnostics(signal: AresSignal, full_chain: list) -> dict:
     if not _finite(spot) or spot <= 0:
         return {}
     straddle = _straddle_expected_move(rows, spot, expiry.isoformat())
-    seconds = (datetime.combine(expiry, time(15, 30), tzinfo=IST) - timestamp).total_seconds()
+    seconds = (datetime.combine(expiry, time(15, 40), tzinfo=IST) - timestamp).total_seconds()
     side = 'ce' if signal.direction.value == 'BULLISH' else 'pe'
     iv = atm.get(f'{side}_iv')
     iv_move = (spot * (iv / 100) * math.sqrt(seconds / (365 * 86400))

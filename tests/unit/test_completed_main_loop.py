@@ -32,7 +32,7 @@ async def test_no_completed_bar_keeps_tick_exits_and_pending_orders_running(monk
     settings.tick_exit_check_interval_seconds = 1
     clock = MagicMock()
     # A normal market poll followed by session close stops the real run loop.
-    clock.now.side_effect = [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 30)]
+    clock.now.side_effect = [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)]
     errors = AsyncMock()
 
     for name, instance in {

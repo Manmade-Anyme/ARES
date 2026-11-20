@@ -42,7 +42,7 @@ def normalize_option_minutes(data, session_date, sampled_at):
     for index, timestamp in enumerate(data[time_key]):
         at = _timestamp(timestamp)
         if (at is None or at.date() != session_date or at.second or at.microsecond
-                or not time(9, 15) <= at.time() < time(15, 30) or at > sampled):
+                or not time(9, 15) <= at.time() < time(15, 40) or at > sampled):
             continue
         # Later invalid revisions invalidate, rather than resurrect, older bars.
         row = {"timestamp": at.isoformat(), "sampled_at": sampled.isoformat(), "complete": False}
@@ -130,7 +130,7 @@ def option_target_evidence(event_at, *, observations=(), option_minutes=(), sour
             minute = event.replace(second=0, microsecond=0)
     if minute is None or minute.second or minute.microsecond:
         return None
-    if not time(9, 15) <= minute.time() < time(15, 30):
+    if not time(9, 15) <= minute.time() < time(15, 40):
         return None
     return _minute_close(option_minutes, minute, now)
 
@@ -158,13 +158,13 @@ def spot_exit_evidence(exit_at, *, spot_minutes=(), observations=(), observed_at
             return quote
         if event.second or event.microsecond:
             minute = event.replace(second=0, microsecond=0)
-            if not time(9, 15) <= minute.time() < time(15, 30):
+            if not time(9, 15) <= minute.time() < time(15, 40):
                 return None
             return _minute_close(spot_minutes, minute, now)
     elif event.second or event.microsecond:
         return None
     minute = event - timedelta(minutes=1)
-    if not time(9, 15) <= minute.time() < time(15, 30):
+    if not time(9, 15) <= minute.time() < time(15, 40):
         return None
     return (_minute_close(spot_minutes, minute, now)
             or _nearest_observation(observations, event, now))

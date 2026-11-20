@@ -500,9 +500,9 @@ async def test_main_shutdown_cancels_recovery_task_and_handles_drain_error(monke
     """Lines 895-899, 901, 902: main.run shutdown drain and recovery task cancellation."""
     from tests.unit.test_session_close_drain import candle
 
-    first = candle(minute=28)
-    final = candle(minute=29)
-    times = [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)]
+    first = candle(minute=38)
+    final = candle(minute=39)
+    times = [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)]
 
     engine = MagicMock()
     engine.tick.side_effect = [None, None]
