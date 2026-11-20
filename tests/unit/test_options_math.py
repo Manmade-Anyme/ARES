@@ -351,7 +351,7 @@ def test_invalid_scenario_inputs_are_rejected(days, iv_change):
 def test_expiry_day_iv_diagnostic_uses_fractional_calendar_time_and_is_non_blocking():
     signal = make_signal()
     bracket = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
-    assert bracket.expected_move_iv == pytest.approx(24000 * .15 * (5.5 / (365 * 24)) ** .5)
+    assert bracket.expected_move_iv == pytest.approx(24000 * .15 * ((5 + 40 / 60) / (365 * 24)) ** .5)
     assert bracket.expected_move_straddle == 250
     assert bracket.iv_feed_warning == 'IV_FEED_STALE'
     assert bracket.is_valid
@@ -377,7 +377,7 @@ def test_missing_iv_keeps_straddle_diagnostic_without_fabricated_execution_iv():
 
 def test_contract_cannot_execute_at_or_after_expiry_close():
     signal = make_signal()
-    signal.timestamp = datetime(2026, 10, 15, 15, 30)
+    signal.timestamp = datetime(2026, 10, 15, 15, 40)
     bracket = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
     assert not bracket.is_valid
     assert bracket.expected_move_iv is None

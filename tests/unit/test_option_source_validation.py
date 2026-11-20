@@ -307,7 +307,7 @@ async def test_terminal_pending_delivery_retries_on_closed_session_startup(monke
     monkeypatch.setattr(main,"initialize_oi_watch_outbox",AsyncMock(return_value=None))
     monkeypatch.setattr(main,"print_banner",lambda *a,**kw:None)
     clock=MagicMock()
-    clock.now.return_value=datetime(2026,10,23,15,30)
+    clock.now.return_value=datetime(2026,10,23,15,40)
     monkeypatch.setattr(main,"datetime",clock)
     await main.run()
     assert sender.await_count == 1

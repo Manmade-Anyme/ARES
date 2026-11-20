@@ -76,8 +76,8 @@ class StratifiedCalibrationEvaluator:
             return "09:15-10:30"
         if time(10, 30) <= clock < time(13, 30):
             return "10:30-13:30"
-        if time(13, 30) <= clock <= time(15, 30):
-            return "13:30-15:30"
+        if time(13, 30) <= clock <= time(15, 40):
+            return "13:30-15:40"
         return "OUTSIDE_SESSION"
 
     @staticmethod

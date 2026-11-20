@@ -10,7 +10,7 @@ import main
 from models import AresSignal, Direction, OHLCVCandle, SetupType
 
 
-def candle(hour=15, minute=28, day=19):
+def candle(hour=15, minute=38, day=19):
     return OHLCVCandle(datetime(2026, 10, day, hour, minute), 24000, 24020, 23980, 24000, 100, 24000)
 
 
@@ -82,8 +82,8 @@ def loop(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_final_bar_reaches_detector_snapshot_and_intrabar_exits(loop):
-    first, final = candle(), candle(minute=29)
-    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    first, final = candle(), candle(minute=39)
+    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     await main.run()
     assert [call.args[0] for call in ctx.engine.tick.call_args_list] == [first, final]
     assert ctx.collector.snapshot.call_args.kwargs["candle"] is final
@@ -100,7 +100,7 @@ async def test_missing_startup_pdc_is_retried_before_regime_and_levels(loop):
     final_candle = candle(hour=10, minute=30)
     ctx = loop(
         [final_candle],
-        [datetime(2026, 10, 19, 10, 31), datetime(2026, 10, 19, 15, 30)],
+        [datetime(2026, 10, 19, 10, 31), datetime(2026, 10, 19, 15, 40)],
     )
     ctx.price.fetch_previous_day_context.side_effect = [
         (24100.0, 23900.0, None),
@@ -126,7 +126,7 @@ async def test_failed_previous_day_context_retry_keeps_pdc_missing(loop):
     final_candle = candle(hour=10, minute=30)
     ctx = loop(
         [final_candle],
-        [datetime(2026, 10, 19, 10, 31), datetime(2026, 10, 19, 15, 30)],
+        [datetime(2026, 10, 19, 10, 31), datetime(2026, 10, 19, 15, 40)],
     )
     ctx.price.fetch_previous_day_context.side_effect = [
         (24100.0, 23900.0, None),
@@ -144,8 +144,8 @@ async def test_failed_previous_day_context_retry_keeps_pdc_missing(loop):
 async def test_final_bar_drains_delayed_t2_alert_exit_alert_and_write(loop, monkeypatch):
     from position_manager import PositionManager
 
-    first, final = candle(), candle(minute=29)
-    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    first, final = candle(), candle(minute=39)
+    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     manager = object.__new__(PositionManager)
     manager._trade_writes = {}
     manager._trade_alerts = {}
@@ -184,9 +184,9 @@ async def test_final_bar_drains_delayed_t2_alert_exit_alert_and_write(loop, monk
 async def test_final_candidate_is_analysis_without_sizing_or_new_order(loop):
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
                         (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
-                        datetime(2026, 10, 19, 15, 29), 24000, "CE")
-    ctx = loop([candle(), candle(minute=29)],
-               [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)], [None, signal])
+                        datetime(2026, 10, 19, 15, 39), 24000, "CE")
+    ctx = loop([candle(), candle(minute=39)],
+               [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)], [None, signal])
     await main.run()
     assert signal.options_sizing_status == "SESSION_CLOSED"
     assert signal.trade_binding_status == "SESSION_CLOSED"
@@ -201,10 +201,10 @@ async def test_final_candidate_is_analysis_without_sizing_or_new_order(loop):
     assert ctx.watches.await_count == 2  # Normal poll plus terminal cleanup.
 
 
-@pytest.mark.parametrize("final", [None, ValueError("provider malformed"), candle(), candle(hour=9, minute=15), candle(minute=29, day=16)])
+@pytest.mark.parametrize("final", [None, ValueError("provider malformed"), candle(), candle(hour=9, minute=15), candle(minute=39, day=16)])
 @pytest.mark.asyncio
 async def test_final_attempt_is_bounded_and_ignores_unavailable_or_stale_bar(loop, final):
-    ctx = loop([candle(), final], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([candle(), final], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     await main.run()
     assert ctx.price.fetch_latest_candle.await_count == 2
     assert ctx.engine.tick.call_count == 1
@@ -213,10 +213,10 @@ async def test_final_attempt_is_bounded_and_ignores_unavailable_or_stale_bar(loo
 
 
 @pytest.mark.parametrize("at", [
-    datetime(2026, 10, 19, 15, 30),
+    datetime(2026, 10, 19, 15, 40),
     datetime(2026, 10, 19, 16),
-    datetime(2026, 11, 6, 15, 30),  # Friday weekly-report day
-    datetime(2026, 11, 30, 15, 30),  # Last trading day of the month
+    datetime(2026, 11, 6, 15, 40),  # Friday weekly-report day
+    datetime(2026, 11, 30, 15, 40),  # Last trading day of the month
 ])
 @pytest.mark.asyncio
 async def test_after_hours_cold_start_never_replays_session_or_sends_reports(loop, at, monkeypatch):
@@ -232,40 +232,40 @@ async def test_after_hours_cold_start_never_replays_session_or_sends_reports(loo
 
 @pytest.mark.asyncio
 async def test_close_fallback_sends_reports_after_observing_todays_session(loop, monkeypatch):
-    final_candle = OHLCVCandle(datetime(2026, 11, 6, 15, 29), 24000, 24020, 23980, 24000, 100, 24000)
+    final_candle = OHLCVCandle(datetime(2026, 11, 6, 15, 39), 24000, 24020, 23980, 24000, 100, 24000)
     ctx = loop(
         [final_candle],
-        [datetime(2026, 11, 6, 15, 29), datetime(2026, 11, 6, 15, 30)],
+        [datetime(2026, 11, 6, 15, 39), datetime(2026, 11, 6, 15, 40)],
     )
     ensure_reports = AsyncMock()
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", ensure_reports)
-    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 6, 15, 30))
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 6, 15, 40))
 
     await main.run()
 
     assert [call.args[1] for call in ensure_reports.await_args_list] == [
-        datetime(2026, 11, 6, 15, 29),
-        datetime(2026, 11, 6, 15, 30),
+        datetime(2026, 11, 6, 15, 39),
+        datetime(2026, 11, 6, 15, 40),
     ]
 
 
 @pytest.mark.asyncio
 async def test_report_fallback_runs_even_when_shutdown_drain_fails(loop, monkeypatch):
-    final_candle = OHLCVCandle(datetime(2026, 11, 6, 15, 29), 24000, 24020, 23980, 24000, 100, 24000)
+    final_candle = OHLCVCandle(datetime(2026, 11, 6, 15, 39), 24000, 24020, 23980, 24000, 100, 24000)
     ctx = loop(
         [final_candle],
-        [datetime(2026, 11, 6, 15, 27), datetime(2026, 11, 6, 15, 30)],
+        [datetime(2026, 11, 6, 15, 37), datetime(2026, 11, 6, 15, 40)],
     )
     ctx.positions.flush_pending_trade_updates.side_effect = RuntimeError("trade drain failed")
     ensure_reports = AsyncMock()
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", ensure_reports)
-    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 6, 15, 30))
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 6, 15, 40))
 
     await main.run()
 
     assert ensure_reports.await_count == 1
     ensure_reports.assert_awaited_with(
-        ctx.storage.supabase, datetime(2026, 11, 6, 15, 30),
+        ctx.storage.supabase, datetime(2026, 11, 6, 15, 40),
         {"weekly": False, "monthly": False},
     )
     ctx.feed.stop.assert_called()
@@ -273,9 +273,9 @@ async def test_report_fallback_runs_even_when_shutdown_drain_fails(loop, monkeyp
 
 @pytest.mark.asyncio
 async def test_close_report_waits_for_drain_and_uses_fresh_cutoff(loop, monkeypatch):
-    start = datetime(2026, 11, 6, 15, 27)
-    closed = datetime(2026, 11, 6, 15, 31)
-    drained_at = datetime(2026, 11, 6, 15, 32)
+    start = datetime(2026, 11, 6, 15, 37)
+    closed = datetime(2026, 11, 6, 15, 41)
+    drained_at = datetime(2026, 11, 6, 15, 42)
     ctx = loop([None], [start, closed])
     monkeypatch.setattr(main, "_session_now", lambda: drained_at)
 
@@ -296,8 +296,8 @@ async def test_close_report_waits_for_drain_and_uses_fresh_cutoff(loop, monkeypa
 
 @pytest.mark.asyncio
 async def test_shutdown_fallback_uses_fresh_date_for_session_guard(loop, monkeypatch):
-    start = datetime(2026, 11, 6, 15, 27)
-    ctx = loop([None], [start, datetime(2026, 11, 6, 15, 31)])
+    start = datetime(2026, 11, 6, 15, 37)
+    ctx = loop([None], [start, datetime(2026, 11, 6, 15, 41)])
     monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 7, 0, 1))
     reports = AsyncMock()
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", reports)
@@ -326,7 +326,7 @@ async def test_cancelled_session_drains_before_early_report(loop, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cancelled_monthly_report_keeps_weekly_success_for_shutdown_fallback(loop, monkeypatch):
-    now = datetime(2026, 10, 30, 15, 29)
+    now = datetime(2026, 10, 30, 15, 39)
     ctx = loop([None], [now])
     monkeypatch.setattr(main, "is_last_trading_day_of_month", lambda _: True)
     monkeypatch.setattr(main, "_session_now", lambda: now)
@@ -342,7 +342,7 @@ async def test_cancelled_monthly_report_keeps_weekly_success_for_shutdown_fallba
 
 @pytest.mark.asyncio
 async def test_no_new_bar_gets_fresh_rest_exit_and_option_quote_without_detector(loop):
-    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)])
     await main.run()
     ctx.price.fetch_latest_spot.assert_awaited_once()
     ctx.positions.update_trades.assert_awaited_once_with(24000.0)
@@ -353,7 +353,7 @@ async def test_no_new_bar_gets_fresh_rest_exit_and_option_quote_without_detector
 
 @pytest.mark.asyncio
 async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
-    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)])
     ctx.price.fetch_latest_spot.return_value = 23989.0
     ctx.positions.update_trades.return_value = [("trade", "SL_HIT")]
     async def unavailable(*args, **kwargs):
@@ -372,10 +372,10 @@ async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
 async def test_fetch_crossing_close_never_fills_pending_quote_or_enters(loop, monkeypatch):
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
                         (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
-                        datetime(2026, 10, 19, 15, 29), 24000, "CE")
-    ctx = loop([candle(minute=29)],
-               [datetime(2026, 10, 19, 15, 29, 59), datetime(2026, 10, 19, 15, 30)], [signal])
-    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 30))
+                        datetime(2026, 10, 19, 15, 39), 24000, "CE")
+    ctx = loop([candle(minute=39)],
+               [datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40)], [signal])
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 40))
     await main.run()
     assert signal.trade_binding_status == "SESSION_CLOSED"
     ctx.sizing.assert_not_awaited()
@@ -387,11 +387,11 @@ async def test_fetch_crossing_close_never_fills_pending_quote_or_enters(loop, mo
 
 @pytest.mark.asyncio
 async def test_final_chain_failure_keeps_final_candle_exit_checks(loop):
-    ctx = loop([candle(), candle(minute=29)],
-               [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([candle(), candle(minute=39)],
+               [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     ctx.oi.fetch_chain.side_effect = [(None, []), ValueError("chain unavailable")]
     await main.run()
-    final = candle(minute=29)
+    final = candle(minute=39)
     ctx.positions.update_trades.assert_awaited_with(final.close, candle_high=final.high,
                                                   candle_low=final.low, candle_timestamp=final.timestamp)
     ctx.outbox.close.assert_awaited_once()
@@ -400,7 +400,7 @@ async def test_final_chain_failure_keeps_final_candle_exit_checks(loop):
 @pytest.mark.asyncio
 async def test_hanging_final_fetch_is_cancelled_and_cleanup_still_runs(loop, monkeypatch):
     import asyncio
-    ctx = loop([candle()], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([candle()], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     cancelled = []
     calls = []
     async def fetch(*args, **kwargs):
@@ -429,7 +429,7 @@ async def test_normal_session_samebar_retry_after_chain_failure(loop):
     ctx = loop([], [
         datetime(2026, 10, 19, 10, 0),
         datetime(2026, 10, 19, 10, 1),
-        datetime(2026, 10, 19, 15, 30),
+        datetime(2026, 10, 19, 15, 40),
     ])
     # Mimic actual fetcher dedup behavior
     last_acked = None
@@ -467,13 +467,13 @@ async def test_normal_session_samebar_retry_after_chain_failure(loop):
 
 
 @pytest.mark.asyncio
-async def test_cross_close_1529_chain_failure_followed_by_successful_final_drain(loop):
-    c28 = candle(minute=28)
-    c29 = candle(minute=29)
+async def test_cross_close_1539_chain_failure_followed_by_successful_final_drain(loop):
+    c28 = candle(minute=38)
+    c29 = candle(minute=39)
     ctx = loop([], [
-        datetime(2026, 10, 19, 15, 28),
-        datetime(2026, 10, 19, 15, 29, 30),
-        datetime(2026, 10, 19, 15, 30, 5),
+        datetime(2026, 10, 19, 15, 38),
+        datetime(2026, 10, 19, 15, 39, 30),
+        datetime(2026, 10, 19, 15, 40, 5),
     ])
     provider_candles = [c28, c29, c29]
     poll_idx = 0
@@ -513,7 +513,7 @@ async def test_cross_close_1529_chain_failure_followed_by_successful_final_drain
     signal = AresSignal(
         SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
         (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
-        datetime(2026, 10, 19, 15, 29), 24000, "CE",
+        datetime(2026, 10, 19, 15, 39), 24000, "CE",
     )
     ctx.engine.tick.side_effect = [None, signal]
 
@@ -537,7 +537,7 @@ async def test_post_engine_failure_does_not_repeat_engine_tick(loop):
     ctx = loop([], [
         datetime(2026, 10, 19, 10, 0),
         datetime(2026, 10, 19, 10, 1),
-        datetime(2026, 10, 19, 15, 30),
+        datetime(2026, 10, 19, 15, 40),
     ])
     last_acked = None
     async def fetch_dedup(auto_ack=True):
@@ -575,8 +575,8 @@ async def test_post_engine_failure_does_not_repeat_engine_tick(loop):
 
 @pytest.mark.asyncio
 async def test_final_snapshot_completed_before_run_returns_causal(loop, monkeypatch):
-    first, final = candle(minute=28), candle(minute=29)
-    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    first, final = candle(minute=38), candle(minute=39)
+    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     monkeypatch.setattr(main, "initialize_oi_watch_outbox", AsyncMock(return_value=None))
     completed = []
 
@@ -601,10 +601,10 @@ async def test_final_snapshot_completed_before_run_returns_causal(loop, monkeypa
 
 @pytest.mark.asyncio
 async def test_snapshot_completed_on_fresh_clock_crossing_close_causal(loop, monkeypatch):
-    final = candle(minute=29)
-    ctx = loop([final], [datetime(2026, 10, 19, 15, 29, 59), datetime(2026, 10, 19, 15, 30, 2)])
+    final = candle(minute=39)
+    ctx = loop([final], [datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40, 2)])
     monkeypatch.setattr(main, "initialize_oi_watch_outbox", AsyncMock(return_value=None))
-    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 30, 2))
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 40, 2))
     completed = []
 
     async def yielding_snapshot(*args, **kwargs):
@@ -641,7 +641,7 @@ async def test_rest_poll_updates_real_pending_paper_order_without_new_detector_b
     def chain(ask):
         return [{"strike": 24000, "expiry_date": "2099-01-01", "ce_security_id": "123",
                  "ce_ask": ask, "ce_bid": ask - .05, "underlying_spot": 24000}]
-    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)])
     ctx.positions.find_duplicate_trade.return_value = False
     ctx.positions.active_trades = []
     ctx.positions.add_trade = AsyncMock(return_value=("pending-trade", "BOUND"))
@@ -660,7 +660,7 @@ async def test_rest_poll_updates_real_pending_paper_order_without_new_detector_b
 
 @pytest.mark.asyncio
 async def test_outbox_close_failure_still_stops_tick_feed(loop):
-    ctx = loop([], [datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([], [datetime(2026, 10, 19, 15, 40)])
     ctx.outbox.close.side_effect = RuntimeError("outbox close failed")
     with pytest.raises(RuntimeError, match="outbox close failed"):
         await main.run()
@@ -669,8 +669,8 @@ async def test_outbox_close_failure_still_stops_tick_feed(loop):
 
 @pytest.mark.asyncio
 async def test_terminal_watch_failure_still_closes_outbox_and_stops_feed(loop):
-    ctx = loop([candle(), candle(minute=29)],
-               [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 19, 15, 30)])
+    ctx = loop([candle(), candle(minute=39)],
+               [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)])
     ctx.watches.side_effect = [None, RuntimeError("terminal watch cleanup failed")]
     with pytest.raises(RuntimeError, match="terminal watch cleanup failed"):
         await main.run()
@@ -680,9 +680,9 @@ async def test_terminal_watch_failure_still_closes_outbox_and_stops_feed(loop):
 
 @pytest.mark.asyncio
 async def test_prior_bar_request_crossing_close_drains_final_bar_without_poll_sleep(loop, monkeypatch):
-    first, final = candle(), candle(minute=29)
-    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 29, 59), datetime(2026, 10, 19, 15, 30, 2)])
-    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 30, 2))
+    first, final = candle(), candle(minute=39)
+    ctx = loop([first, final], [datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40, 2)])
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 10, 19, 15, 40, 2))
     await main.run()
     assert [call.args[0] for call in ctx.engine.tick.call_args_list] == [first, final]
     main.asyncio.sleep.assert_not_awaited()
@@ -708,7 +708,7 @@ async def test_partial_real_engine_failure_never_appends_same_candle_twice(loop,
     real_price.fetch_latest_spot = AsyncMock(return_value=24000)
     real_engine = AresEngine()
     ctx = loop([], [datetime(2026, 10, 19, 11, 34), datetime(2026, 10, 19, 11, 35),
-                    datetime(2026, 10, 19, 15, 30)])
+                    datetime(2026, 10, 19, 15, 40)])
     monkeypatch.setattr(main, "PriceFetcher", lambda: real_price)
     monkeypatch.setattr(main, "AresEngine", lambda: real_engine)
     # The real engine appends the candle, then missing ATM data raises at the
@@ -723,19 +723,19 @@ async def test_partial_real_engine_failure_never_appends_same_candle_twice(loop,
 
 @pytest.mark.asyncio
 async def test_chain_failure_crossing_close_drains_without_second_poll_sleep(loop, monkeypatch):
-    first, final = candle(minute=28), candle(minute=29)
-    ctx = loop([first, final, final], [datetime(2026, 10, 19, 15, 29),
-                                    datetime(2026, 10, 19, 15, 29, 59),
-                                    datetime(2026, 10, 19, 15, 30, 2)])
+    first, final = candle(minute=38), candle(minute=39)
+    ctx = loop([first, final, final], [datetime(2026, 10, 19, 15, 39),
+                                    datetime(2026, 10, 19, 15, 39, 59),
+                                    datetime(2026, 10, 19, 15, 40, 2)])
     ctx.settings.poll_interval_seconds = 60
-    current = [datetime(2026, 10, 19, 15, 29)]
+    current = [datetime(2026, 10, 19, 15, 39)]
     monkeypatch.setattr(main, "_session_now", lambda: current[0])
     calls = []
 
     async def chain_with_crossing_failure(*args, **kwargs):
         calls.append(True)
         if len(calls) == 2:
-            current[0] = datetime(2026, 10, 19, 15, 30, 2)
+            current[0] = datetime(2026, 10, 19, 15, 40, 2)
             raise RuntimeError("chain request crossed market close")
         return None, []
 
@@ -750,8 +750,8 @@ async def test_chain_failure_crossing_close_drains_without_second_poll_sleep(loo
 @pytest.mark.parametrize("failure_at", ["expiry", "chain", "levels"])
 @pytest.mark.asyncio
 async def test_first_preclose_preparation_failure_still_drains_final_bar(loop, monkeypatch, failure_at):
-    first, final = candle(minute=28), candle(minute=29)
-    start, closed = datetime(2026, 10, 19, 15, 29, 59), datetime(2026, 10, 19, 15, 30, 2)
+    first, final = candle(minute=38), candle(minute=39)
+    start, closed = datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40, 2)
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
                         (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
                         final.timestamp, 24000, "CE")
@@ -802,8 +802,8 @@ async def test_first_preclose_preparation_failure_still_drains_final_bar(loop, m
 @pytest.mark.parametrize("unavailable", ["none", "error", "auth"])
 @pytest.mark.asyncio
 async def test_first_preclose_price_poll_without_data_still_drains_final_bar(loop, monkeypatch, unavailable):
-    final = candle(minute=29)
-    start, closed = datetime(2026, 10, 19, 15, 29, 59), datetime(2026, 10, 19, 15, 30, 2)
+    final = candle(minute=39)
+    start, closed = datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40, 2)
     ctx = loop([None, final], [start, closed])
     current = [start]
     monkeypatch.setattr(main, "_session_now", lambda: current[0])
@@ -839,7 +839,7 @@ async def test_first_preclose_price_poll_without_data_still_drains_final_bar(loo
 
 @pytest.mark.asyncio
 async def test_prior_day_poll_activity_never_enables_today_final_drain(loop):
-    ctx = loop([None], [datetime(2026, 10, 19, 15, 29), datetime(2026, 10, 20, 15, 30)])
+    ctx = loop([None], [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 20, 15, 40)])
     await main.run()
     ctx.price.fetch_latest_candle.assert_awaited_once()
     ctx.engine.tick.assert_not_called()
@@ -849,8 +849,8 @@ async def test_prior_day_poll_activity_never_enables_today_final_drain(loop):
 @pytest.mark.asyncio
 async def test_near_close_wait_is_clipped_so_scheduling_overhead_cannot_skip_final_bar(loop, monkeypatch, path):
     from datetime import timedelta
-    start = datetime(2026, 10, 19, 15, 29, 58 if path == "auth" else 59)
-    first, final = candle(minute=28), candle(minute=29)
+    start = datetime(2026, 10, 19, 15, 39, 58 if path == "auth" else 59)
+    first, final = candle(minute=38), candle(minute=39)
     ctx = loop([first, final], [start])
     ctx.settings.poll_interval_seconds = 60
     current = [start]
@@ -863,7 +863,7 @@ async def test_near_close_wait_is_clipped_so_scheduling_overhead_cannot_skip_fin
         fetched.append(True)
         if len(fetched) == 1:
             if path == "auth":
-                current[0] = datetime(2026, 10, 19, 15, 29, 59)
+                current[0] = datetime(2026, 10, 19, 15, 39, 59)
                 raise RuntimeError("401 authentication failed before close")
             if path == "no_new_bar":
                 return None
@@ -895,11 +895,11 @@ async def test_near_close_wait_is_clipped_so_scheduling_overhead_cannot_skip_fin
 @pytest.mark.asyncio
 async def test_close_aware_tick_sleep_finishes_protective_callbacks_without_another_delay(loop, monkeypatch):
     from datetime import timedelta
-    ctx = loop([], [datetime(2026, 10, 19, 15, 29, 58)])
+    ctx = loop([], [datetime(2026, 10, 19, 15, 39, 58)])
     ctx.feed.is_active = True
     ctx.feed.get_latest_price.return_value = 24000
     ctx.positions.active_trades = [{"id": "existing"}]
-    current = [datetime(2026, 10, 19, 15, 29, 58)]
+    current = [datetime(2026, 10, 19, 15, 39, 58)]
     sleeps = []
     protected = []
     monkeypatch.setattr(main, "_session_now", lambda: current[0])
@@ -909,7 +909,7 @@ async def test_close_aware_tick_sleep_finishes_protective_callbacks_without_anot
         current[0] += timedelta(seconds=seconds)
 
     async def pending_update(spot):
-        current[0] = datetime(2026, 10, 19, 15, 30, 10)
+        current[0] = datetime(2026, 10, 19, 15, 40, 10)
 
     async def protect_position(spot, **kwargs):
         protected.append(spot)

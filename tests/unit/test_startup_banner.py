@@ -57,7 +57,7 @@ def test_discord_banner_matches_the_real_config():
     msg = _render(ml_active=True, predictor_active=True)
 
     assert f"[+] Session      : {SESSION_DISPLAY}" in msg
-    assert SESSION_DISPLAY == "09:15 to 15:30 IST"       # matches main.py's gate
+    assert SESSION_DISPLAY == "09:15 to 15:40 IST"       # matches main.py's gate
 
     for name in detector_names():
         assert name in msg, f"detector {name!r} missing from the startup alert"

@@ -77,9 +77,9 @@ settings = Settings()
 # Trend Continuation entirely. Only the formatting differs between them (ANSI
 # vs a diff code block), so the facts live in one place.
 
-# The live session gate is main.py's `time(9, 15)` / `time(15, 30)`. Keep this
+# The live session gate is main.py's `time(9, 15)` / `time(15, 40)`. Keep this
 # string in step with it.
-SESSION_DISPLAY = "09:15 to 15:30 IST"
+SESSION_DISPLAY = "09:15 to 15:40 IST"
 
 
 def detector_names() -> list:

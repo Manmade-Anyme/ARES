@@ -24,11 +24,11 @@ REPORT_QUERY_PAGE_SIZE = 1000
 
 
 def is_performance_report_window(now_ist: datetime) -> bool:
-    """Return whether an IST time is in the final report window, [15:28, 15:30)."""
+    """Return whether an IST time is in the final report window, [15:38, 15:40)."""
     if now_ist.tzinfo is None:
         now_ist = now_ist.replace(tzinfo=IST)
     current_time_ist = now_ist.astimezone(IST).time().replace(tzinfo=None)
-    return time(15, 28) <= current_time_ist < time(15, 30)
+    return time(15, 38) <= current_time_ist < time(15, 40)
 
 # Setups reported on (models.SetupType), in display order.
 SETUP_TYPES = [

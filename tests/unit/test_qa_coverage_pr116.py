@@ -147,7 +147,7 @@ def test_stratified_evaluator_errors():
         StratifiedCalibrationEvaluator(pd.DataFrame({"win": [1], "pnl": [1]})).evaluate()
     assert StratifiedCalibrationEvaluator._time_bucket(np.nan) == "UNKNOWN"
     assert StratifiedCalibrationEvaluator._time_bucket(pd.Timestamp("2026-01-01 00:00:00")) == "OUTSIDE_SESSION"
-    assert StratifiedCalibrationEvaluator._time_bucket(pd.Timestamp("2026-01-01 09:30:00", tz="UTC")) == "13:30-15:30"
+    assert StratifiedCalibrationEvaluator._time_bucket(pd.Timestamp("2026-01-01 09:30:00", tz="UTC")) == "13:30-15:40"
     StratifiedCalibrationEvaluator(pd.DataFrame({"confidence": ["HIGH"], "win": [1], "pnl": [1.0], "probability": [0.9], "iv": [np.nan]})).evaluate()
 
 # 7. ml_signal/train_offline.py

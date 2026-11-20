@@ -653,7 +653,7 @@ class TestPositionManagerQuoteIntegration:
         position_manager.update_trades = AsyncMock(side_effect=update_trades)
         dispatcher = MagicMock()
         dispatcher.on_spot = AsyncMock()
-        monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 3, 15, 31))
+        monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 3, 15, 41))
 
         monitoring_task = asyncio.create_task(main._monitor_rest_without_candle(
             price_fetcher, MagicMock(), position_manager, MagicMock(), dispatcher

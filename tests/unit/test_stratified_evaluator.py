@@ -68,7 +68,7 @@ def test_evaluator_stratifies_across_four_dimensions_and_exports_json(tmp_path):
         serialized = json.load(handle)
     assert all(key in serialized for key in ("by_setup", "by_direction", "by_volatility_regime", "by_time_of_day"))
     assert set(report.by_volatility_regime) == {"LOW_IV", "HIGH_IV"}
-    assert set(report.by_time_of_day) == {"09:15-10:30", "10:30-13:30", "13:30-15:30"}
+    assert set(report.by_time_of_day) == {"09:15-10:30", "10:30-13:30", "13:30-15:40"}
 
 
 def test_missing_iv_is_reported_as_unknown():

@@ -79,7 +79,7 @@ def build_watch_candles(data, sampled_at, *, strict_completed=False):
                 raise ValueError("Could not parse timestamp from intraday API response.") from exc
             continue
         if (at > sampled or at.date() != sampled.date()
-                or not time(9, 15) <= at.time() < time(15, 30)):
+                or not time(9, 15) <= at.time() < time(15, 40)):
             continue
         complete = at + timedelta(minutes=1) <= sampled
         values = {key: _number(data[key][index]) for key in keys[1:]}
@@ -111,7 +111,7 @@ def build_watch_context(bias, spot, observed_at, *, candles, full_chain, levels,
     if direction not in ("BEARISH", "BULLISH") or spot is None or spot <= 0 or minimum is None or minimum <= 0:
         raise ValueError("invalid watch direction, spot or minimum move")
     session_open = datetime.combine(observed.date(), time(9, 15), tzinfo=IST)
-    session_close = datetime.combine(observed.date(), time(15, 30), tzinfo=IST)
+    session_close = datetime.combine(observed.date(), time(15, 40), tzinfo=IST)
     rows = {}
     for candle in candles or ():
         try:
