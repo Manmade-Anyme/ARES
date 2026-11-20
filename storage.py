@@ -841,9 +841,7 @@ def _is_prohibited_key(key: Any) -> bool:
         key = str(key)
     normalized = key.strip().lower()
     # Exempt legitimate market session features before checking sensitive substrings
-    if normalized in ALLOWED_MARKET_FEATURE_KEYS or (
-        normalized.startswith("meta_features__") and "session_phase" in normalized
-    ):
+    if normalized in ALLOWED_MARKET_FEATURE_KEYS:
         return False
     if normalized in PROHIBITED_FEATURE_KEYS:
         return True
