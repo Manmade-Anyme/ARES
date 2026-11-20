@@ -40,7 +40,7 @@ def calculate_option_atr_bars(
     atr_period: int = 5,
     hhv_period: int = 10,
     multiplier: float = 2.5,
-    reset_on_session: bool = False,
+    reset_on_session: bool = True,
     initial_atr: Optional[float] = None,
     initial_prev_close: Optional[float] = None,
 ) -> List[OptionATRBar]:
