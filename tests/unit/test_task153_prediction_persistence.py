@@ -1,6 +1,5 @@
 import asyncio
 from datetime import datetime, timezone
-import math
 from pathlib import Path
 import time
 import unittest
@@ -161,6 +160,28 @@ class TestFeatureSanitization(unittest.TestCase):
         ]
         for key in prohibited_keys:
             self.assertNotIn(key, sanitized)
+
+    def test_sanitize_preserves_session_phase_and_market_session_features(self):
+        """Verify market session features (e.g. meta_features__session_phase) are preserved
+        while credential/auth session tokens remain redacted."""
+        raw_features = {
+            "meta_features__session_phase": 1,
+            "session_phase": 2,
+            "session_id": "session_bad_token_123",
+            "user_session_token": "token_abc",
+            "candle_features__body_pct": 0.009,
+        }
+        sanitized = sanitize_feature_snapshot(raw_features)
+
+        # Market timing features must be preserved
+        self.assertEqual(sanitized.get("meta_features__session_phase"), 1)
+        self.assertEqual(sanitized.get("session_phase"), 2)
+        self.assertEqual(sanitized.get("candle_features__body_pct"), 0.009)
+
+        # Credentials / auth session identifiers must still be stripped
+        self.assertNotIn("session_id", sanitized)
+        self.assertNotIn("user_session_token", sanitized)
+
 
 
 class TestPredictionLogger(unittest.TestCase):

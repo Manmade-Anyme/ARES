@@ -828,12 +828,23 @@ SENSITIVE_KEY_SUBSTRINGS: tuple = (
     "ipv6",
 )
 
+# Legitimate quantitative market/timing features exempt from auth/PII redaction
+ALLOWED_MARKET_FEATURE_KEYS: frozenset = frozenset({
+    "session_phase",
+    "meta_features__session_phase",
+})
+
 
 def _is_prohibited_key(key: Any) -> bool:
     """Returns True if key matches prohibited PII, credential, or identity names."""
     if not isinstance(key, str):
         key = str(key)
     normalized = key.strip().lower()
+    # Exempt legitimate market session features before checking sensitive substrings
+    if normalized in ALLOWED_MARKET_FEATURE_KEYS or (
+        normalized.startswith("meta_features__") and "session_phase" in normalized
+    ):
+        return False
     if normalized in PROHIBITED_FEATURE_KEYS:
         return True
     if any(sub in normalized for sub in SENSITIVE_KEY_SUBSTRINGS):
