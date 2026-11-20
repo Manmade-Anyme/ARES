@@ -3303,7 +3303,7 @@ class PositionManager:
                     result[trade["id"]] = []
                     continue
             contiguous = contiguous_option_candles(normalized)
-            bars = calculate_option_atr_bars(contiguous)
+            bars = calculate_option_atr_bars(contiguous, reset_on_session=True)
             # Validate against this trade's durable progress before publishing
             # availability or caching history used to release index observations.
             if bars and opt.get("last_processed_option_bar_end"):

@@ -276,3 +276,52 @@ def test_aggregate_minute_candles_edge_cases():
     ]
     # Filtered because observed_at (09:18) is before bucket end (09:20)
     assert aggregate_minute_candles_to_5m(minute_bars, observed_at=obs) == []
+
+
+def test_calculate_option_atr_bars_resets_on_session_boundary():
+    """Verify that multi-session option history does NOT leak prior day price into today's HHV stop."""
+    day1_base = datetime(2026, 11, 19, 15, 0, tzinfo=IST)
+    bars = []
+    # 6 bars on Day 1 afternoon at higher prices (high 177, close 174)
+    for i in range(6):
+        st = day1_base + timedelta(minutes=i * 5)
+        et = st + timedelta(minutes=5)
+        bars.append(
+            OptionCandle(
+                start_time=st,
+                end_time=et,
+                open=172.0,
+                high=177.0,
+                low=170.0,
+                close=174.0,
+                volume=1000.0,
+            )
+        )
+
+    # 5 bars on Day 2 morning at lower prices (high 134, close 119)
+    day2_base = datetime(2026, 11, 20, 9, 15, tzinfo=IST)
+    for i in range(5):
+        st = day2_base + timedelta(minutes=i * 5)
+        et = st + timedelta(minutes=5)
+        bars.append(
+            OptionCandle(
+                start_time=st,
+                end_time=et,
+                open=126.0,
+                high=134.0,
+                low=110.0,
+                close=119.0,
+                volume=1000.0,
+            )
+        )
+
+    # Default reset_on_session=True should clear rolling window and ATR at session start
+    results = calculate_option_atr_bars(bars, reset_on_session=True)
+    assert len(results) == 11
+
+    # Day 2's morning bars (index 6 through 10) must NOT have Day 1's trailing stop (~153+)
+    for b in results[6:]:
+        # On Day 2, before 10 bars form in Day 2, ready must be False and raw_line must be None
+        assert b.ready is False
+        assert b.raw_line is None
+

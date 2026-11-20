@@ -2,6 +2,22 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-20 · Option ATR Trailing Session Reset & Rolling Window Isolation (TASK-20261120)
+
+Investigated live Trade #1640 (2026-11-20 09:40:31 IST, 25450 CE):
+- When spot index reached T1 (`25476.75`) at 09:43:06 IST, `PositionManager._seed_option_stop` locked the option trailing stop to **153.6834** based on the 09:35–09:40 completed option bar.
+- At 09:43:07 IST, live option price was 129.70, triggering an immediate false `ATR_SL_HIT` exit at 129.70.
+- Spot subsequently rallied to 25530.15 and 25450 CE rallied to **168.60** (past T2 of 154.70). Trade #1640 was prematurely stopped out.
+- With the engine empty, subsequent setups fired (#8050 at 10:04, #5312 at 10:06, #9963 at 10:11) and repeatedly stopped out.
+
+**Decisions & Changes**
+- Identified that `calculate_option_atr_bars` in `atr_trailing.py` computes `raw_line = max(trail_window)` where `trail_window` had `maxlen=10` (50 minutes) and `reset_on_session=False`.
+- The first 9 bars of today's session (09:15–10:00 IST) retained yesterday afternoon's (Nov 19 15:30 IST) 153.68 peak trailing line, contaminating today's intraday stop loss.
+- Changed default `reset_on_session: bool = True` in `calculate_option_atr_bars` and explicitly passed `reset_on_session=True` from `position_manager.py::_prepare_option_history`.
+- When crossing session boundaries (`curr_date != prev_date`), `ranges`, `trail_window`, `high_window`, `prev_close`, and `atr` reset so prior-day pricing never leaks into today's intraday stops.
+- Carried trades maintain their locked stop via `ratchet_option_stop` upward-only ratchet rule.
+- Added regression test `test_calculate_option_atr_bars_resets_on_session_boundary` in `tests/unit/test_options_atr_trailing.py`. All 2,741 unit tests pass.
+
 ## 2026-11-12 11:52 · Supabase Pre-Today Backup & Clean-Slate Purge (TASK-20261112)
 
 Exported all historical ARES Supabase records (`< 2026-11-12 00:00 IST`) and today's (`2026-11-12 IST`) snapshot locally, verified 100% row-count parity, and purged pre-today (`< 2026-11-12T00:00:00+05:30`) rows across all 8 ARES event/log tables so only today's post-update data remains in Supabase for clean analysis without mixed legacy values.

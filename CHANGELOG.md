@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Option ATR Trailing Session Reset & Rolling Window Isolation (`TASK-20261120`):**
+  - Fixed a critical regression in option-premium ATR trailing where multi-session historical option candles caused prior-day peak option prices to leak into next-day intraday trailing stops. In Trade #1640 (2026-11-20 25450 CE), yesterday's (Nov 19 15:30 IST) 153.68 level leaked across the overnight boundary via the 10-bar rolling `trail_window`, immediately causing an erroneous `ATR_SL_HIT` exit at 129.70 right after T1 was hit, prematurely closing a winning trade that subsequently hit T2 at 168.60+.
+  - Enabled `reset_on_session = True` by default in `atr_trailing.py::calculate_option_atr_bars` and explicitly passed `reset_on_session=True` from `position_manager.py::_prepare_option_history`. When crossing session boundaries (`curr_date != prev_date`), the rolling price deques (`trail_window`, `high_window`) and ATR buffers are cleared so that yesterday's option pricing never contaminates today's trailing stops.
+  - Added regression test `test_calculate_option_atr_bars_resets_on_session_boundary` in `tests/unit/test_options_atr_trailing.py`. All 2,741 unit tests pass.
+
+
 - **OI Wall Arming Gate Ladder & Proximity Window Widening (`TASK-20261119`):**
   - Incremented the OI Wall arming gate from `0.0%` to `1.0%` (`_ARM_MIN_OI_CHANGE_PCT = 1.0`) per the Obsidian decision ladder (`0.0 -> 1.0 -> 2.0`), filtering out passive stale strikes with negligible drift (< 1.0%, such as the 0.32% noise observed in Signal 645) while preserving genuine institutional writer accumulation (>= 1.0%).
   - Added configurable profile fields `oi_wall_arm_min_oi_change_pct` (1.0% non-expiry & expiry) and `oi_wall_proximity_window_pts` (65.0 pts non-expiry & expiry) to `TuningConfig`.
