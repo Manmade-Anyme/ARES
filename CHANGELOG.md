@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **ML Feature Sanitization Whitelist for Market Session Phase (`TASK-20261120b`):**
+  - Resolved false-positive PII/credential redaction in `storage.py::sanitize_feature_snapshot` where the broad substring match `"session"` in `SENSITIVE_KEY_SUBSTRINGS` stripped quantitative market timing features (`meta_features__session_phase` and `session_phase`) from persisted `ml_predictions` records across all models (`v1` through `v10` and `market_movement_v11`).
+  - Added `ALLOWED_MARKET_FEATURE_KEYS` whitelist in `storage.py` and updated `_is_prohibited_key` to exempt legitimate market timing features before checking sensitive substrings, ensuring accurate telemetry without compromising credential boundaries (`session_id`, `user_session_token`, etc. remain strictly blocked).
+  - Added regression test `test_sanitize_preserves_session_phase_and_market_session_features` to `tests/unit/test_task153_prediction_persistence.py`. All 31 persistence tests and 23 storage tests pass.
+
+
 - **Option ATR Trailing Session Reset & Rolling Window Isolation (`TASK-20261120`):**
   - Fixed a critical regression in option-premium ATR trailing where multi-session historical option candles caused prior-day peak option prices to leak into next-day intraday trailing stops. In Trade #1640 (2026-11-20 25450 CE), yesterday's (Nov 19 15:30 IST) 153.68 level leaked across the overnight boundary via the 10-bar rolling `trail_window`, immediately causing an erroneous `ATR_SL_HIT` exit at 129.70 right after T1 was hit, prematurely closing a winning trade that subsequently hit T2 at 168.60+.
   - Enabled `reset_on_session = True` by default in `atr_trailing.py::calculate_option_atr_bars` and explicitly passed `reset_on_session=True` from `position_manager.py::_prepare_option_history`. When crossing session boundaries (`curr_date != prev_date`), the rolling price deques (`trail_window`, `high_window`) and ATR buffers are cleared so that yesterday's option pricing never contaminates today's trailing stops.
