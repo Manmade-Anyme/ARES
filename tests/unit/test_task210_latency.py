@@ -200,6 +200,13 @@ def test_xgboost_comparison_included_when_opt_in_enabled(flow, monkeypatch):
     assert flow.published['input_state']['xgboost_comparison']['probability'] == 0.62
 
 
+def test_xgboost_comparison_skipped_by_default(flow, monkeypatch):
+    monkeypatch.delenv("JEV_INCLUDE_XGBOOST_COMPARISON", raising=False)
+    flow.rows['ml_predictions'] = [{"probability": 0.62, "confidence_tier": "MEDIUM", "model_version": "v10"}]
+    assert consumer.process_signal(flow.db, flow.snapshot) == 'COMPLETED'
+    assert 'xgboost_comparison' not in flow.published['input_state']
+
+
 @pytest.mark.parametrize('error', [None, ConnectionError('already has an active owner'), ConnectionError('database down')])
 def test_unacknowledged_claim_never_dispatches(flow, error):
     if error is None:

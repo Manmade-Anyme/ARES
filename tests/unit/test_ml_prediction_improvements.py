@@ -24,7 +24,8 @@ def test_direction_aligned_features_creation():
             "trade_pnl": 15.0,
             "timestamp": "2026-08-05T03:05:00Z",
             "raw_candle": {"close": 24000.0, "open": 23990.0},
-            "candle_features": {"is_bullish": 1},
+            "candle_features": {"is_bullish": 1, "vwap_distance_pct": 0.2},
+            "oi_features": {"oi_bias": 4.0},
             "structure_features": {
                 "dist_to_nearest_resistance": 50.0,
                 "dist_to_nearest_support": 20.0,
@@ -38,7 +39,8 @@ def test_direction_aligned_features_creation():
             "trade_pnl": -12.0,
             "timestamp": "2026-08-05T04:05:00Z",
             "raw_candle": {"close": 24000.0, "open": 24010.0},
-            "candle_features": {"is_bullish": 0},
+            "candle_features": {"is_bullish": 0, "vwap_distance_pct": 0.2},
+            "oi_features": {"oi_bias": 4.0},
             "structure_features": {
                 "dist_to_nearest_resistance": 50.0,
                 "dist_to_nearest_support": 20.0,
@@ -69,6 +71,8 @@ def test_direction_aligned_features_creation():
     assert bull_row["structure_features__dist_to_stop_wall"] == 20.0    # Support is stop
     assert bull_row["greek_features__aligned_net_delta"] == 0.05
     assert bull_row["candle_features__aligns_direction"] == 1.0
+    assert bull_row["candle_features__aligned_vwap_distance_pct"] == pytest.approx(0.2)
+    assert bull_row["oi_features__aligned_oi_bias"] == pytest.approx(-4.0)
 
     # Bear trade checks
     bear_row = df[df["trade_id"] == "trade-bear"].iloc[0]
@@ -76,6 +80,8 @@ def test_direction_aligned_features_creation():
     assert bear_row["structure_features__dist_to_stop_wall"] == 50.0    # Resistance is stop
     assert bear_row["greek_features__aligned_net_delta"] == -0.05
     assert bear_row["candle_features__aligns_direction"] == 1.0
+    assert bear_row["candle_features__aligned_vwap_distance_pct"] == pytest.approx(-0.2)
+    assert bear_row["oi_features__aligned_oi_bias"] == pytest.approx(4.0)
 
 
 def test_schema_artifacts_excluded_from_stage1_features():
@@ -286,14 +292,25 @@ async def test_signal_consumer_passes_direction_to_predict_from_raw(monkeypatch)
         "probability": 0.75,
         "confidence_tier": "HIGH",
     })
-    consumer.fetch_new_signals = AsyncMock(return_value=[{
-        "id": "sig-001",
-        "display_id": "1",
-        "setup_type": "TREND_CONTINUATION",
-        "direction": "BEARISH",
-        "market_context": {"open": 24000.0, "high": 24010.0, "low": 23990.0},
-        "spot_at_signal": 24000.0,
-    }])
+    from models import SetupType
+    consumer.fetch_new_signals = AsyncMock(return_value=[
+        {
+            "id": "sig-001",
+            "display_id": "1",
+            "setup_type": "TREND_CONTINUATION",
+            "direction": "BEARISH",
+            "market_context": {"open": 24000.0, "high": 24010.0, "low": 23990.0},
+            "spot_at_signal": 24000.0,
+        },
+        {
+            "id": "sig-002",
+            "display_id": "2",
+            "setup_type": SetupType.EXHAUSTION_REVERSAL,
+            "direction": "BULLISH",
+            "market_context": {"open": 24000.0, "high": 24010.0, "low": 23990.0},
+            "spot_at_signal": 24000.0,
+        },
+    ])
     consumer.log_prediction = AsyncMock(return_value=True)
 
     with patch("ml_signal.signal_consumer.send_prediction_alert", new_callable=AsyncMock), \
@@ -303,9 +320,12 @@ async def test_signal_consumer_passes_direction_to_predict_from_raw(monkeypatch)
         except asyncio.CancelledError:
             pass
 
-    assert consumer.predictor.predict_from_raw.called
-    call_kwargs = consumer.predictor.predict_from_raw.call_args.kwargs
-    assert call_kwargs.get("direction") == "BEARISH"
+    assert consumer.predictor.predict_from_raw.call_count == 2
+    first_kwargs = consumer.predictor.predict_from_raw.call_args_list[0].kwargs
+    second_kwargs = consumer.predictor.predict_from_raw.call_args_list[1].kwargs
+    assert first_kwargs.get("direction") == "BEARISH"
+    assert first_kwargs.get("setup_type") == "TREND_CONTINUATION"
+    assert second_kwargs.get("setup_type") == "EXHAUSTION_REVERSAL"
 
 
 def test_train_offline_rollback_target_retains_prior_production_model_on_promotion(tmp_path, monkeypatch):
@@ -493,11 +513,10 @@ def test_cached_trade_analytics_normalization_matches_live_fetch(tmp_path, monke
     assert captured_rows[0]["result_state"] == "SL_HIT"
 
 
-def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap(monkeypatch):
+def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap():
     """Verify live inference populates detector_scores, aligned VWAP, and aligned OI bias."""
     from datetime import datetime, timezone
     from ml_signal.features import build_feature_vector
-    from ml_signal.predictor import HybridPredictorBundle
 
     base_feats = build_feature_vector(
         candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000},
@@ -547,14 +566,34 @@ def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap
         setup_type="EXHAUSTION_REVERSAL",
     )
     assert res["probability"] == 0.6
-    row = captured[0].iloc[0]
-    assert row["detector_scores__exhaustion_reversal"] == 1.0
-    assert row["candle_features__aligned_vwap_distance_pct"] < 0
-    assert row["oi_features__aligned_oi_bias"] == pytest.approx(-8.0)
+    row_bear = captured[0].iloc[0]
+    assert row_bear["detector_scores__exhaustion_reversal"] == 1.0
+    assert row_bear["candle_features__aligned_vwap_distance_pct"] < 0
+    # ce=12 - pe=4 = +8.0 (Call writing = bearish pressure -> supports BEARISH)
+    assert row_bear["oi_features__aligned_oi_bias"] == pytest.approx(8.0)
+
+    predictor.predict_from_raw(
+        candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000, "vwap": 24000},
+        volume_history=[900] * 10,
+        iv_history=[12.0] * 10,
+        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000, "oi_change_pct": 12.0},
+        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000, "oi_change_pct": 4.0},
+        total_ce_oi=1000000,
+        total_pe_oi=1200000,
+        all_ce_oi=[100000],
+        all_pe_oi=[120000],
+        levels=[23950, 24080],
+        timestamp=datetime(2026, 8, 5, 5, 0, tzinfo=timezone.utc),
+        spot=24015.0,
+        direction="BULLISH",
+        setup_type="EXHAUSTION_REVERSAL",
+    )
+    row_bull = captured[1].iloc[0]
+    assert row_bull["oi_features__aligned_oi_bias"] == pytest.approx(-8.0)
 
 
 def test_option_milestone_t2_hit_labeling():
-    """T2_HIT with highest_milestone=2 resolves as label 1 even with runner fraction open."""
+    """T2_HIT resolves as label 1 even with runner fraction open or milestone != 2."""
     from ml_signal.labeling import classify_ares_outcome
 
     t2_trailing = {
@@ -563,16 +602,51 @@ def test_option_milestone_t2_hit_labeling():
         "remaining_fraction": 0.25,
     }
     assert classify_ares_outcome("T2_HIT", option_trailing=t2_trailing) == 1
+    assert classify_ares_outcome("T2_HIT", option_trailing={**t2_trailing, "highest_milestone": 1}) == 1
     assert classify_ares_outcome("SL_HIT", option_trailing=t2_trailing) is None
 
 
-def test_load_historical_backup_rows(tmp_path):
-    """Backup loader returns empty when missing and loads+parses CSVs cleanly when present."""
+def test_stage2_helpers_and_walk_forward_execution():
+    """Exercise compute_recency_sample_weights, build_stage2_classifier, and run_walk_forward."""
+    from ml_signal.pipeline_trade_outcomes import (
+        TradeOutcomePipeline,
+        build_stage2_classifier,
+        compute_recency_sample_weights,
+    )
+
+    assert len(compute_recency_sample_weights(0)) == 0
+    empty_clf = build_stage2_classifier([])
+    assert empty_clf.get_params()["base_score"] == 0.5
+
+    n = 180
+    ts = pd.date_range("2026-08-03 09:30", periods=n, freq="60min", tz="UTC")
+    df = pd.DataFrame({
+        "timestamp": ts,
+        "resolution_timestamp": ts + pd.Timedelta(minutes=15),
+        "signal_direction": ["BULLISH" if i % 2 == 0 else "BEARISH" for i in range(n)],
+        "label": [1 if i % 3 == 0 else 0 for i in range(n)],
+        "structure_features__dist_to_nearest_support": np.linspace(10.0, 50.0, n),
+        "candle_features__aligned_vwap_distance_pct": np.sin(np.arange(n)),
+        "candle_features__body_pct": np.linspace(0.05, 0.3, n),
+        "volume_features__vol_slope_5": np.cos(np.arange(n)),
+        "iv_features__iv_percentile": np.linspace(20.0, 80.0, n),
+        "oi_features__oi_bias": np.linspace(-5.0, 5.0, n),
+    })
+    pipe = TradeOutcomePipeline(use_hybrid_transfer=False)
+    _, metrics = pipe.run_walk_forward(df, n_splits=2)
+    assert metrics["evaluable_folds"] >= 1
+    assert metrics["provisional_sample_size"] is True
+
+
+def test_load_historical_backup_rows_and_cli_merge(tmp_path, monkeypatch, capsys):
+    """Cover backup CSV loading, malformed JSON handling, and --include-backups CLI paths."""
+    import json
+    from ml_signal import train_offline
     from ml_signal.train_offline import _load_historical_backup_rows
 
     assert _load_historical_backup_rows(str(tmp_path)) == ([], {})
 
-    backup_dir = tmp_path / "reports" / "backups" / "2026-11-12"
+    backup_dir = tmp_path / "backups"
     backup_dir.mkdir(parents=True)
     pd.DataFrame([
         {
@@ -580,7 +654,13 @@ def test_load_historical_backup_rows(tmp_path):
             "timestamp": "2026-08-05T03:05:00Z",
             "market_context": '{"regime": "trend"}',
             "spot": 24000.0,
-        }
+        },
+        {
+            "trade_id": "t-2",
+            "timestamp": "2026-08-05T03:10:00Z",
+            "market_context": "{malformed-json",
+            "spot": 24010.0,
+        },
     ]).to_csv(backup_dir / "ml_collection_pre_2026-11-12.csv", index=False)
     pd.DataFrame([
         {
@@ -593,10 +673,56 @@ def test_load_historical_backup_rows(tmp_path):
         }
     ]).to_csv(backup_dir / "trade_analytics_pre_2026-11-12_lossless.csv", index=False)
 
-    rows, exits = _load_historical_backup_rows(str(tmp_path))
-    assert len(rows) == 1
+    rows, exits = _load_historical_backup_rows(str(tmp_path), backup_dir=str(backup_dir))
+    assert len(rows) == 2
     assert rows[0]["market_context"] == {"regime": "trend"}
+    assert rows[1]["market_context"] == {}
     assert exits["t-1"]["exit_timestamp"] == "2026-08-05T03:15:00Z"
+    assert "Reset malformed market_context JSON on 1 backup row(s)." in capsys.readouterr().out
+
+    # Test main() --include-backups both when backup CSVs are present and missing
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "ml_collection.json").write_text(json.dumps([]))
+    captured = []
+
+    class StubPipe:
+        def __init__(self, *a, **kw):
+            self.oof_predictions = None
+            self.oof_mask = None
+        def prepare_dataset(self, r, exit_timestamps=None):
+            captured.extend(r)
+            return pd.DataFrame()
+        def run_walk_forward(self, *a, **kw):
+            return None, {"mean_auc": None, "leakage_guard_passed": True}
+
+    monkeypatch.setattr(train_offline, "TradeOutcomePipeline", StubPipe)
+    monkeypatch.setattr("ml_signal.predictor.get_next_model_version_and_path", lambda d: (str(tmp_path / "v12.joblib"), "v12"))
+    monkeypatch.setattr("ml_signal.predictor.discover_latest_model", lambda d: (str(tmp_path / "v11.joblib"), "v11"))
+
+    train_offline.main([
+        "--pipeline", "trade_outcomes",
+        "--cache-dir", str(cache_dir),
+        "--include-backups",
+        "--backup-dir", str(backup_dir),
+        "--no-hybrid",
+        "--no-promote",
+        "--metrics-path", str(tmp_path / "m1.json"),
+    ])
+    assert len(captured) == 2
+
+    captured.clear()
+    train_offline.main([
+        "--pipeline", "trade_outcomes",
+        "--cache-dir", str(cache_dir),
+        "--include-backups",
+        "--backup-dir", str(tmp_path / "missing_backups"),
+        "--no-hybrid",
+        "--no-promote",
+        "--metrics-path", str(tmp_path / "m2.json"),
+    ])
+    assert len(captured) == 0
+    assert "backup CSVs not found" in capsys.readouterr().out
 
 
 

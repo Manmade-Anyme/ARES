@@ -1427,21 +1427,28 @@ def _fit_market_model(df: pd.DataFrame, feature_cols: List[str], config: MLConfi
 def _clean_csv_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
     """Convert a backup CSV dataframe into clean dicts matching Supabase rows."""
     records = df.where(pd.notna(df), None).to_dict(orient="records")
+    malformed_count = 0
     for row in records:
         ctx = row.get("market_context")
         if isinstance(ctx, str):
             try:
                 row["market_context"] = json.loads(ctx)
-            except Exception:
+            except (json.JSONDecodeError, TypeError):
                 row["market_context"] = {}
+                malformed_count += 1
+    if malformed_count:
+        print(f"[!] Reset malformed market_context JSON on {malformed_count} backup row(s).")
     return records
 
 
-def _load_historical_backup_rows(repo: str) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+def _load_historical_backup_rows(
+    repo: str,
+    backup_dir: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     """Load pre-reset archived ml_collection and trade_analytics CSVs when present."""
-    backup_dir = os.path.join(repo, "reports", "backups", "2026-11-12")
-    ml_csv = os.path.join(backup_dir, "ml_collection_pre_2026-11-12.csv")
-    ta_csv = os.path.join(backup_dir, "trade_analytics_pre_2026-11-12_lossless.csv")
+    resolved_dir = backup_dir or os.path.join(repo, "reports", "backups", "2026-11-12")
+    ml_csv = os.path.join(resolved_dir, "ml_collection_pre_2026-11-12.csv")
+    ta_csv = os.path.join(resolved_dir, "trade_analytics_pre_2026-11-12_lossless.csv")
     if not (os.path.exists(ml_csv) and os.path.exists(ta_csv)):
         return [], {}
     ml_df = pd.read_csv(ml_csv, low_memory=False)
@@ -1473,6 +1480,12 @@ def main(argv=None) -> None:
         action="store_true",
         default=False,
         help="Merge archived pre-reset CSV backups from reports/backups/2026-11-12 when present",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        type=str,
+        default=os.environ.get("ML_BACKUP_DIR"),
+        help="Optional directory overriding reports/backups/2026-11-12",
     )
     args = parser.parse_args(argv)
 
@@ -1517,7 +1530,7 @@ def main(argv=None) -> None:
         rows = _fetch_ml_collection(supabase)
         exit_timestamps = _fetch_trade_exit_timestamps(supabase)
     if args.include_backups:
-        backup_rows, backup_exits = _load_historical_backup_rows(repo)
+        backup_rows, backup_exits = _load_historical_backup_rows(repo, backup_dir=args.backup_dir)
         if backup_rows:
             print(f"[*] Merging {len(backup_rows)} archived rows and {len(backup_exits)} exit records...")
             rows = [*backup_rows, *rows]

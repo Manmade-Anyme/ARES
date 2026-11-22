@@ -19,9 +19,9 @@ def classify_ares_outcome(
         # and explicit T2_HIT exit states resolve as positive milestone 2.
         if result_state in ("OPEN", "T1_HIT", "T2_REACHED", None, ""):
             return None
-        milestone = option_trailing.get("highest_milestone", 0)
-        if result_state == "T2_HIT" and milestone == 2:
+        if result_state == "T2_HIT":
             return 1
+        milestone = option_trailing.get("highest_milestone", 0)
         if result_state not in {"SL_HIT", "STOPPED_OUT", "TIME_STOP", "STOPPED_OUT_AT_BE",
                                 "ATR_SL_HIT", "OPTION_SL_FLOOR_HIT"}:
             return None

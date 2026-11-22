@@ -11,14 +11,14 @@
    - `context.py` lacked explicit `price_vs_prior_day_range` (`above_pdh` / `below_pdl` / `inside_prior_day_range`), lacked `directional_alignment` labels for `BEARISH` vs `BULLISH` sign interpretation, and risked confusion between `candle.body_pct` (% of price) and `wick_profile.body_pct` (fraction of candle range).
 
 ## Implemented Fixes
-- **`ml_signal/labeling.py`**: Resolve `result_state == "T2_HIT"` with `highest_milestone == 2` as `1` under `OPTION_MILESTONE_POLICIES` while keeping open-runner guards for `SL_HIT` / other exits intact.
-- **`ml_signal/features.py`, `predictor.py`, `main.py`, `signal_consumer.py`**: Thread `setup_type` through live inference to populate `detector_scores__*` and compute `candle_features__aligned_vwap_distance_pct` and `oi_features__aligned_oi_bias` consistently with `TradeOutcomePipeline`.
+- **`ml_signal/labeling.py`**: Resolve `result_state == "T2_HIT"` as `1` under `OPTION_MILESTONE_POLICIES` while keeping open-runner guards for `SL_HIT` / other exits intact.
+- **`ml_signal/features.py`, `predictor.py`, `main.py`, `signal_consumer.py`**: Thread `setup_type` through live inference to populate `detector_scores__*` and compute `candle_features__aligned_vwap_distance_pct` and `oi_features__aligned_oi_bias` (`-oi_bias` on `BULLISH`, `+oi_bias` on `BEARISH`) consistently with `TradeOutcomePipeline`.
 - **`ml_signal/pipeline_trade_outcomes.py`, `train_offline.py`, `.github/workflows/ml_training.yml`**:
   - Added shared `STAGE2_TARGET_CANDIDATES`, exponential recency weighting (`decay=0.995`), and `build_stage2_classifier(...)` (`n_estimators=80, learning_rate=0.05, max_depth=2, min_child_weight=2, reg_lambda=1.5, reg_alpha=0.0, colsample_bytree=0.8, subsample=0.8`).
-  - Added `--include-backups` (`_load_historical_backup_rows`) to merge pre-reset CSV archives gracefully when present.
+  - Added `--include-backups` and `--backup-dir` (`ML_BACKUP_DIR`, defaulting to `reports/backups/2026-11-12`) to merge pre-reset CSV archives gracefully when present, logging warnings if malformed `market_context` JSON is reset.
   - Promoted `ml_signal/models/v11.joblib` (`AUC=0.6600`, `min_fold_auc=0.5436`, `ci_95_lower=0.5201`, `brier_score=0.2283`, `evaluable_folds=4`, `degenerate_folds=0`, `leakage_guard_passed=True`, SHAP computed).
 - **`system_one/` (`__init__.py`, `context.py`, `consumer.py`, `jev.py`)**:
   - Bumped `CONTEXT_VERSION = "v1.3"` and `QUESTION_VERSION = "v1.2"`.
-  - Added `price_vs_prior_day_range`, improved `runway_assessment`, `directional_alignment`, and clarified `feature_definitions`.
-  - Gated `_fetch_xgboost_row` behind `JEV_INCLUDE_XGBOOST_COMPARISON=1`.
+  - Added `price_vs_prior_day_range`, improved `runway_assessment`, sign-accurate `directional_alignment`, and clarified `feature_definitions`.
+  - Gated `_fetch_xgboost_row` behind `JEV_INCLUDE_XGBOOST_COMPARISON=1` (documented in `.env.example`).
   - Refined `build_questions()` instructions for intraday NIFTY mean-reversion and directional alignment.

@@ -64,11 +64,12 @@ def _directional_alignment_label(
     is_bull: bool,
     aligned_label: str,
     opposed_label: str,
+    positive_is_bullish: bool = True,
 ) -> str:
     """Describe whether a signed market metric aligns with trade direction."""
     if value is None or value == 0:
         return "neutral_or_missing"
-    favors = (value > 0) if is_bull else (value < 0)
+    favors = (value > 0) if (is_bull == positive_is_bullish) else (value < 0)
     return aligned_label if favors else opposed_label
 
 
@@ -325,6 +326,7 @@ def build_context(
             is_bull,
             "oi_bias_supports_direction",
             "oi_bias_opposes_direction",
+            positive_is_bullish=False,
         ),
     }
 

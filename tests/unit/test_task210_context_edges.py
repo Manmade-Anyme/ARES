@@ -199,15 +199,17 @@ def test_valid_dispatch_budget_caps_request_and_preserves_prediction_evidence(de
 
 
 @pytest.mark.parametrize(
-    "pdh_dist,pdl_dist,expected_pd_pos",
+    "pdh_dist,pdl_dist,expected_pd_pos,expected_runway_prefix",
     [
-        (-4.0, 20.0, "above_pdh"),
-        (20.0, -3.0, "below_pdl"),
-        (15.0, 15.0, "inside_prior_day_range"),
-        (None, None, "unknown"),
+        (-4.0, 20.0, "above_pdh", "No saved opposing level ahead of entry (already breaking outside prior day range)."),
+        (20.0, -3.0, "below_pdl", "Saved opposing structure is at or before T1."),
+        (15.0, 15.0, "inside_prior_day_range", "No saved opposing level at or before T1; nearest saved level is beyond T1."),
+        (None, None, "unknown", "Unknown; no usable saved level ahead of entry."),
     ],
 )
-def test_prior_day_range_classification_and_runway_text(signal, pdh_dist, pdl_dist, expected_pd_pos):
+def test_prior_day_range_classification_and_runway_text(
+    signal, pdh_dist, pdl_dist, expected_pd_pos, expected_runway_prefix
+):
     snap = {
         "spot": 100.0,
         "structure_features": json.dumps({"dist_to_pdh": pdh_dist, "dist_to_pdl": pdl_dist}),
@@ -217,6 +219,11 @@ def test_prior_day_range_classification_and_runway_text(signal, pdh_dist, pdl_di
     }
     ctx = build_context(signal, snap)
     assert ctx["structure"]["price_vs_prior_day_range"] == expected_pd_pos
+    assert ctx["structure"]["runway_assessment"] == expected_runway_prefix
     assert ctx["directional_alignment"]["vwap_alignment"] == "neutral_or_missing"
     assert ctx["directional_alignment"]["net_delta_alignment"] == "dealer_delta_opposes_direction"
-    assert ctx["directional_alignment"]["oi_bias_alignment"] == "oi_bias_supports_direction"
+    assert ctx["directional_alignment"]["oi_bias_alignment"] == "oi_bias_opposes_direction"
+
+    # Negative oi_bias (Put writing > Call writing) supports BULLISH signals.
+    snap["oi_features"] = json.dumps({"oi_bias": -0.15})
+    assert build_context(signal, snap)["directional_alignment"]["oi_bias_alignment"] == "oi_bias_supports_direction"
