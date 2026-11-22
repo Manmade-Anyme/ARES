@@ -510,7 +510,7 @@ def test_cached_trade_analytics_normalization_matches_live_fetch(tmp_path, monke
 
 
 def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap():
-    """Verify live inference populates detector_scores, aligned VWAP, and aligned OI bias."""
+    """Verify live inference populates detector_scores and aligned VWAP."""
     from datetime import datetime, timezone
     from ml_signal.features import build_feature_vector
 
