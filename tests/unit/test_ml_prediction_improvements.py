@@ -25,7 +25,6 @@ def test_direction_aligned_features_creation():
             "timestamp": "2026-08-05T03:05:00Z",
             "raw_candle": {"close": 24000.0, "open": 23990.0},
             "candle_features": {"is_bullish": 1, "vwap_distance_pct": 0.2},
-            "oi_features": {"oi_bias": 4.0},
             "structure_features": {
                 "dist_to_nearest_resistance": 50.0,
                 "dist_to_nearest_support": 20.0,
@@ -40,7 +39,6 @@ def test_direction_aligned_features_creation():
             "timestamp": "2026-08-05T04:05:00Z",
             "raw_candle": {"close": 24000.0, "open": 24010.0},
             "candle_features": {"is_bullish": 0, "vwap_distance_pct": 0.2},
-            "oi_features": {"oi_bias": 4.0},
             "structure_features": {
                 "dist_to_nearest_resistance": 50.0,
                 "dist_to_nearest_support": 20.0,
@@ -72,7 +70,6 @@ def test_direction_aligned_features_creation():
     assert bull_row["greek_features__aligned_net_delta"] == 0.05
     assert bull_row["candle_features__aligns_direction"] == 1.0
     assert bull_row["candle_features__aligned_vwap_distance_pct"] == pytest.approx(0.2)
-    assert bull_row["oi_features__aligned_oi_bias"] == pytest.approx(-4.0)
 
     # Bear trade checks
     bear_row = df[df["trade_id"] == "trade-bear"].iloc[0]
@@ -81,7 +78,6 @@ def test_direction_aligned_features_creation():
     assert bear_row["greek_features__aligned_net_delta"] == -0.05
     assert bear_row["candle_features__aligns_direction"] == 1.0
     assert bear_row["candle_features__aligned_vwap_distance_pct"] == pytest.approx(-0.2)
-    assert bear_row["oi_features__aligned_oi_bias"] == pytest.approx(4.0)
 
 
 def test_schema_artifacts_excluded_from_stage1_features():
@@ -547,14 +543,13 @@ def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap
     predictor.feature_names = [
         "detector_scores__exhaustion_reversal",
         "candle_features__aligned_vwap_distance_pct",
-        "oi_features__aligned_oi_bias",
     ]
     res = predictor.predict_from_raw(
         candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000, "vwap": 24000},
         volume_history=[900] * 10,
         iv_history=[12.0] * 10,
-        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000, "oi_change_pct": 12.0},
-        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000, "oi_change_pct": 4.0},
+        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000},
+        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000},
         total_ce_oi=1000000,
         total_pe_oi=1200000,
         all_ce_oi=[100000],
@@ -569,27 +564,6 @@ def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap
     row_bear = captured[0].iloc[0]
     assert row_bear["detector_scores__exhaustion_reversal"] == 1.0
     assert row_bear["candle_features__aligned_vwap_distance_pct"] < 0
-    # ce=12 - pe=4 = +8.0 (Call writing = bearish pressure -> supports BEARISH)
-    assert row_bear["oi_features__aligned_oi_bias"] == pytest.approx(8.0)
-
-    predictor.predict_from_raw(
-        candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000, "vwap": 24000},
-        volume_history=[900] * 10,
-        iv_history=[12.0] * 10,
-        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000, "oi_change_pct": 12.0},
-        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000, "oi_change_pct": 4.0},
-        total_ce_oi=1000000,
-        total_pe_oi=1200000,
-        all_ce_oi=[100000],
-        all_pe_oi=[120000],
-        levels=[23950, 24080],
-        timestamp=datetime(2026, 8, 5, 5, 0, tzinfo=timezone.utc),
-        spot=24015.0,
-        direction="BULLISH",
-        setup_type="EXHAUSTION_REVERSAL",
-    )
-    row_bull = captured[1].iloc[0]
-    assert row_bull["oi_features__aligned_oi_bias"] == pytest.approx(-8.0)
 
 
 def test_option_milestone_t2_hit_labeling():

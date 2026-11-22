@@ -171,13 +171,6 @@ class TradeOutcomePipeline:
                 df["candle_features__vwap_distance_pct"],
                 -df["candle_features__vwap_distance_pct"],
             )
-
-        if "oi_features__oi_bias" in df.columns:
-            df["oi_features__aligned_oi_bias"] = np.where(
-                is_bull,
-                -df["oi_features__oi_bias"],
-                df["oi_features__oi_bias"],
-            )
         
         df = deduplicate_snapshots(df, strategy="trade")
         df = df.sort_values("timestamp")

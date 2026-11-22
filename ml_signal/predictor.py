@@ -240,11 +240,6 @@ class SignalPredictor:
                 (vwap_dist if is_bull else -vwap_dist) if vwap_dist is not None else None
             )
 
-            oi_bias = features.get("oi_features__oi_bias")
-            features["oi_features__aligned_oi_bias"] = (
-                (-oi_bias if is_bull else oi_bias) if oi_bias is not None else None
-            )
-
         if isinstance(self.model, HybridPredictorBundle):
             # Stage 1
             df1 = pd.DataFrame([features])
