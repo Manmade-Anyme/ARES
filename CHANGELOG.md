@@ -4,6 +4,24 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **ML Promotion Gate Unblock (`v11`) & Jev (`system_one`) Context/Prompt Improvements (`TASK-20261122`):**
+  - **Root causes fixed**:
+    - Offline ML promotion had stalled at `v10` after the 2026-11-12 database reset left only 25 resolved live trades (`ml_collection`: 1,124 rows), well below `WalkForwardPurgedCV` minimum sample requirements, while Stage 2 lacked direction-aligned VWAP distance and overfit noisy raw/stop-wall features.
+    - Live inference (`ml_signal/features.py`, `predictor.py`, `main.py`, `signal_consumer.py`) did not receive `setup_type`, leaving all `detector_scores__*` columns missing in live `ml_predictions`.
+    - `ml_signal/labeling.py` dropped unresolved `T2_HIT` rows with `highest_milestone == 2` and non-zero `remaining_fraction` under option milestone trailing policies.
+    - `system_one` (`CONTEXT_VERSION = "v1.3"`, `QUESTION_VERSION = "v1.2"`) sent `v10` `xgboost_comparison` unconditionally, left `path_to_t1_clear = None` ambiguous on PDH/PDL breakouts, and lacked explicit directional sign hints and clear distinction between `candle.body_pct` and `wick_profile.body_pct`.
+  - **ML changes**:
+    - Added `setup_type` parameter to `build_feature_vector` / `predict_from_raw` (populating `detector_scores__*`), plus live computation of `candle_features__aligned_vwap_distance_pct`, wired from `main.py` and `signal_consumer.py`.
+    - Updated `classify_ares_outcome` so explicit `T2_HIT` resolves as `1` under `OPTION_MILESTONE_POLICIES` (preserving open-runner guards for `SL_HIT`/other exits).
+    - Consolidated Stage 2 training in `ml_signal/pipeline_trade_outcomes.py` (`STAGE2_TARGET_CANDIDATES`, `compute_recency_sample_weights` decay `0.995`, regularized `build_stage2_classifier`) and reused it in `ml_signal/train_offline.py`.
+    - Added `--include-backups` and `--backup-dir` (`ML_BACKUP_DIR`) in `ml_signal/train_offline.py` with malformed CSV JSON warnings, wired `--include-backups` into `.github/workflows/ml_training.yml`.
+    - Promoted `ml_signal/models/v11.joblib` on 358 combined historical + live resolved trades (`mean_auc = 0.6600`, `min_fold_auc = 0.5436`, `ci_95_lower = 0.5201`, `brier_score = 0.2283`, `evaluable_folds = 4`, `degenerate_folds = 0`, `leakage_guard_passed = True`, SHAP computed).
+  - **Jev (`system_one`) changes**:
+    - Added `price_vs_prior_day_range`, improved `runway_assessment`, sign-accurate `directional_alignment`, and clarified `feature_definitions` in `system_one/context.py`.
+    - Gated `_fetch_xgboost_row` in `system_one/consumer.py` behind `JEV_INCLUDE_XGBOOST_COMPARISON=1` (documented in `.env.example`) so `v10` predictions do not anchor Jev by default.
+    - Refined `build_questions()` prompts in `system_one/jev.py` for intraday NIFTY mean-reversion and sign-aware confluence scoring.
+  - Added directive (`directives/TASK-20261122_ml-promotion-and-jev-context-fixes.md`), ADR (`directives/adr/TASK-20261122_ml-promotion-and-jev-context-fixes.md`), summary doc (`docs/TASK-20261122_ml-promotion-and-jev-context-fixes.md`), and full diff branch-coverage tests across `tests/unit/test_ml_prediction_improvements.py`, `tests/unit/test_task210_context_edges.py`, and `tests/unit/test_task210_latency.py`.
+
 - **Market Session Extension to 15:40 IST (`TASK-20261120c`):**
   - Extended standard Indian market trading session close time from 15:30 IST to 15:40 IST across the platform to align with extended market hours.
   - Updated regular session boundaries in `main.py` (`time(15, 40)` session break, `[15:40, 15:41)` finalization window for the `15:39` candle, `[15:38, 15:40)` performance reports window, and `minute=40` bounded delay).

@@ -196,3 +196,34 @@ def test_valid_dispatch_budget_caps_request_and_preserves_prediction_evidence(de
         assert result.raw_response["t2_given_t1"]["probabilities"]["insufficient_evidence"] == .75
         assert result.raw_response["price_action_strength"]["probabilities"] == {"0": .1, "4": .9}
         assert json.loads(json.dumps(result.raw_response))["usage"]["input_tokens"] == 25
+
+
+@pytest.mark.parametrize(
+    "pdh_dist,pdl_dist,expected_pd_pos,expected_runway_prefix",
+    [
+        (-4.0, 20.0, "above_pdh", "No saved opposing level ahead of entry (already breaking outside prior day range)."),
+        (20.0, -3.0, "below_pdl", "Saved opposing structure is at or before T1."),
+        (15.0, 15.0, "inside_prior_day_range", "No saved opposing level at or before T1; nearest saved level is beyond T1."),
+        (None, None, "unknown", "Unknown; no usable saved level ahead of entry."),
+    ],
+)
+def test_prior_day_range_classification_and_runway_text(
+    signal, pdh_dist, pdl_dist, expected_pd_pos, expected_runway_prefix
+):
+    snap = {
+        "spot": 100.0,
+        "structure_features": json.dumps({"dist_to_pdh": pdh_dist, "dist_to_pdl": pdl_dist}),
+        "candle_features": json.dumps({"vwap_distance_pct": 0.0}),
+        "greek_features": json.dumps({"net_delta": -0.2}),
+        "oi_features": json.dumps({"oi_bias": 0.1}),
+    }
+    ctx = build_context(signal, snap)
+    assert ctx["structure"]["price_vs_prior_day_range"] == expected_pd_pos
+    assert ctx["structure"]["runway_assessment"] == expected_runway_prefix
+    assert ctx["directional_alignment"]["vwap_alignment"] == "neutral_or_missing"
+    assert ctx["directional_alignment"]["net_delta_alignment"] == "dealer_delta_opposes_direction"
+    assert ctx["directional_alignment"]["oi_bias_alignment"] == "oi_bias_opposes_direction"
+
+    # Negative oi_bias (Put writing > Call writing) supports BULLISH signals.
+    snap["oi_features"] = json.dumps({"oi_bias": -0.15})
+    assert build_context(signal, snap)["directional_alignment"]["oi_bias_alignment"] == "oi_bias_supports_direction"

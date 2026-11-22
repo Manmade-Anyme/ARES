@@ -7,117 +7,117 @@
     {
       "fold": 1,
       "train_start": "2026-08-03T08:44:09.272220+00:00",
-      "train_end": "2026-08-19T08:28:08.877258+00:00",
-      "test_start": "2026-08-19T08:44:12.285406+00:00",
-      "test_end": "2026-09-08T05:01:42.694934+00:00",
-      "n_train": 1593,
-      "n_test": 1598,
+      "train_end": "2026-08-27T04:26:34.321931+00:00",
+      "test_start": "2026-08-27T04:41:38.056992+00:00",
+      "test_end": "2026-09-17T04:43:43.063371+00:00",
+      "n_train": 2125,
+      "n_test": 2127,
       "train_class_counts": {
-        "negative": 903,
-        "positive": 690
+        "negative": 1210,
+        "positive": 915
       },
       "test_class_counts": {
-        "negative": 897,
-        "positive": 701
+        "negative": 1112,
+        "positive": 1015
       },
-      "train_positive_rate": 0.4331450094161959,
-      "test_positive_rate": 0.4386733416770964,
-      "auc": 0.5519126204482527,
-      "brier": 0.26841384172439575,
+      "train_positive_rate": 0.43058823529411766,
+      "test_positive_rate": 0.4771979313587212,
+      "auc": 0.604840167275047,
+      "brier": 0.2582998275756836,
       "degenerate": false
     },
     {
       "fold": 2,
       "train_start": "2026-08-03T08:44:09.272220+00:00",
-      "train_end": "2026-09-08T04:47:39.262474+00:00",
-      "test_start": "2026-09-08T05:02:42.951051+00:00",
-      "test_end": "2026-09-23T04:44:37.286818+00:00",
-      "n_train": 3189,
-      "n_test": 1598,
+      "train_end": "2026-09-17T04:27:37.864199+00:00",
+      "test_start": "2026-09-17T04:44:43.320075+00:00",
+      "test_end": "2026-10-05T09:30:58.609235+00:00",
+      "n_train": 4241,
+      "n_test": 2127,
       "train_class_counts": {
-        "negative": 1799,
-        "positive": 1390
+        "negative": 2319,
+        "positive": 1922
       },
       "test_class_counts": {
-        "negative": 803,
-        "positive": 795
+        "negative": 950,
+        "positive": 1177
       },
-      "train_positive_rate": 0.4358733145186579,
-      "test_positive_rate": 0.4974968710888611,
-      "auc": 0.61096986927951,
-      "brier": 0.2473667860031128,
+      "train_positive_rate": 0.4531950011789672,
+      "test_positive_rate": 0.5533615420780442,
+      "auc": 0.5560085856101595,
+      "brier": 0.2653938829898834,
       "degenerate": false
     },
     {
       "fold": 3,
       "train_start": "2026-08-03T08:44:09.272220+00:00",
-      "train_end": "2026-09-23T04:26:31.993669+00:00",
-      "test_start": "2026-09-23T04:45:38.251648+00:00",
-      "test_end": "2026-10-06T03:51:27.005735+00:00",
-      "n_train": 4786,
-      "n_test": 1598,
+      "train_end": "2026-10-05T09:16:01.162694+00:00",
+      "test_start": "2026-10-05T09:33:59.436617+00:00",
+      "test_end": "2026-10-19T06:29:22.164382+00:00",
+      "n_train": 6369,
+      "n_test": 2127,
       "train_class_counts": {
-        "negative": 2606,
-        "positive": 2180
+        "negative": 3269,
+        "positive": 3100
       },
       "test_class_counts": {
-        "negative": 672,
-        "positive": 926
+        "negative": 831,
+        "positive": 1296
       },
-      "train_positive_rate": 0.4554951943167572,
-      "test_positive_rate": 0.5794743429286608,
-      "auc": 0.5592522241077857,
-      "brier": 0.2672063708305359,
+      "train_positive_rate": 0.4867326110849427,
+      "test_positive_rate": 0.609308885754584,
+      "auc": 0.5672781937573353,
+      "brier": 0.24740363657474518,
       "degenerate": false
     },
     {
       "fold": 4,
       "train_start": "2026-08-03T08:44:09.272220+00:00",
-      "train_end": "2026-10-05T09:40:01.517682+00:00",
-      "test_start": "2026-10-06T03:52:27.262082+00:00",
-      "test_end": "2026-10-14T09:05:04.673150+00:00",
-      "n_train": 6385,
-      "n_test": 1598,
+      "train_end": "2026-10-19T06:10:17.409958+00:00",
+      "test_start": "2026-10-19T06:30:22.405798+00:00",
+      "test_end": "2026-10-29T09:35:48.855785+00:00",
+      "n_train": 8496,
+      "n_test": 2127,
       "train_class_counts": {
-        "negative": 3276,
-        "positive": 3109
+        "negative": 4099,
+        "positive": 4397
       },
       "test_class_counts": {
-        "negative": 629,
-        "positive": 969
+        "negative": 622,
+        "positive": 1505
       },
-      "train_positive_rate": 0.4869224745497259,
-      "test_positive_rate": 0.6063829787234043,
-      "auc": 0.5717841316093001,
-      "brier": 0.24401773512363434,
+      "train_positive_rate": 0.5175376647834274,
+      "test_positive_rate": 0.7075693464974142,
+      "auc": 0.5796199164628089,
+      "brier": 0.21079327166080475,
       "degenerate": false
     },
     {
       "fold": 5,
       "train_start": "2026-08-03T08:44:09.272220+00:00",
-      "train_end": "2026-10-14T08:40:58.519600+00:00",
-      "test_start": "2026-10-14T09:06:04.925568+00:00",
-      "test_end": "2026-10-23T09:58:28.199961+00:00",
-      "n_train": 7981,
-      "n_test": 1601,
+      "train_end": "2026-10-29T09:21:44.368760+00:00",
+      "test_start": "2026-10-29T09:38:55.084901+00:00",
+      "test_end": "2026-11-20T08:38:07.064952+00:00",
+      "n_train": 10632,
+      "n_test": 2128,
       "train_class_counts": {
-        "negative": 3901,
-        "positive": 4080
+        "negative": 4723,
+        "positive": 5909
       },
       "test_class_counts": {
-        "negative": 473,
-        "positive": 1128
+        "negative": 609,
+        "positive": 1519
       },
-      "train_positive_rate": 0.5112141335672221,
-      "test_positive_rate": 0.7045596502186133,
-      "auc": 0.6152903977928718,
-      "brier": 0.2105478197336197,
+      "train_positive_rate": 0.5557750188111362,
+      "test_positive_rate": 0.7138157894736842,
+      "auc": 0.5888531799180821,
+      "brier": 0.20501264929771423,
       "degenerate": false
     }
   ],
-  "mean_auc": 0.5818418486475441,
-  "min_fold_auc": 0.5519126204482527,
-  "brier_score": 0.24749663753494905,
-  "ci_95_lower": 0.5452472144798822,
-  "ci_95_upper": 0.6184364828152059
+  "mean_auc": 0.5793200086046866,
+  "min_fold_auc": 0.5560085856101595,
+  "brier_score": 0.237377610370018,
+  "ci_95_lower": 0.5558374738474643,
+  "ci_95_upper": 0.6028025433619089
 }

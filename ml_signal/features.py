@@ -3,6 +3,8 @@ from typing import Dict, List, Optional, Any
 
 import numpy as np
 
+from models import SetupType
+
 
 def compute_candle_features(candle: Dict[str, float]) -> Dict[str, float]:
     open_p = candle["open"]
@@ -303,6 +305,7 @@ def build_feature_vector(
     dte: Optional[int] = None,
     is_expiry: bool = False,
     config=None,
+    setup_type: Optional[str] = None,
 ) -> Dict[str, float]:
     features = {}
 
@@ -405,5 +408,11 @@ def build_feature_vector(
     features["greek__has_net_delta"] = (
         1.0 if features.get("greek_features__net_delta") is not None else 0.0
     )
+
+    setup_norm = str(setup_type).upper() if setup_type is not None else None
+    for setup in SetupType:
+        features[f"detector_scores__{setup.value.lower()}"] = (
+            1.0 if setup_norm == setup.value.upper() else 0.0
+        )
 
     return features

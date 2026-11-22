@@ -15,9 +15,13 @@ def classify_ares_outcome(
     """Pure function to map an ARES result state to a binary ML label."""
     if option_trailing and option_trailing.get("policy_version") in OPTION_MILESTONE_POLICIES:
         # A visible milestone score is not a final training outcome while a
-        # runner remains open. Canonical milestones survive every exit reason.
+        # runner remains open. Canonical milestones survive every exit reason,
+        # and explicit T2_HIT exit states resolve as positive milestone 2.
         if result_state in ("OPEN", "T1_HIT", "T2_REACHED", None, ""):
             return None
+        if result_state == "T2_HIT":
+            return 1
+        milestone = option_trailing.get("highest_milestone", 0)
         if result_state not in {"SL_HIT", "STOPPED_OUT", "TIME_STOP", "STOPPED_OUT_AT_BE",
                                 "ATR_SL_HIT", "OPTION_SL_FLOOR_HIT"}:
             return None
@@ -26,7 +30,6 @@ def classify_ares_outcome(
                 return None
         except (TypeError, ValueError):
             return None
-        milestone = option_trailing.get("highest_milestone", 0)
         if milestone == 2:
             return 1
         if milestone == 1:

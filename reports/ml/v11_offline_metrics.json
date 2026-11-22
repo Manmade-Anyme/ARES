@@ -17,7 +17,7 @@
   "shap_error_type": null,
   "shap_iteration_range": [
     0,
-    50
+    80
   ],
   "shap_raw_margin_additivity": true,
   "model_version": "v11",
@@ -39,7 +39,7 @@
     "shap_backend": "shap_tree_explainer",
     "shap_status": "computed",
     "raw_margin_additivity": true,
-    "generated_at": "2026-10-24T17:27:16.264507+00:00"
+    "generated_at": "2026-11-22T07:17:13.147797+00:00"
   },
   "shap_stability_audit": {
     "status": "insufficient_data"

@@ -185,11 +185,26 @@ def test_missing_or_unreadable_signal_cannot_dispatch(flow, missing, error):
     flow.invoke.assert_not_called()
 
 
-def test_optional_xgboost_read_failure_does_not_block_independent_jev(flow):
+def test_optional_xgboost_read_failure_does_not_block_independent_jev(flow, monkeypatch):
+    monkeypatch.setenv("JEV_INCLUDE_XGBOOST_COMPARISON", "1")
     flow.table_errors['ml_predictions'] = ConnectionError('optional model down')
     assert consumer.process_signal(flow.db, flow.snapshot) == 'COMPLETED'
     assert 'xgboost_comparison' not in flow.published['input_state']
     flow.invoke.assert_called_once()
+
+
+def test_xgboost_comparison_included_when_opt_in_enabled(flow, monkeypatch):
+    monkeypatch.setenv("JEV_INCLUDE_XGBOOST_COMPARISON", "1")
+    flow.rows['ml_predictions'] = [{"probability": 0.62, "confidence_tier": "MEDIUM", "model_version": "v10"}]
+    assert consumer.process_signal(flow.db, flow.snapshot) == 'COMPLETED'
+    assert flow.published['input_state']['xgboost_comparison']['probability'] == 0.62
+
+
+def test_xgboost_comparison_skipped_by_default(flow, monkeypatch):
+    monkeypatch.delenv("JEV_INCLUDE_XGBOOST_COMPARISON", raising=False)
+    flow.rows['ml_predictions'] = [{"probability": 0.62, "confidence_tier": "MEDIUM", "model_version": "v10"}]
+    assert consumer.process_signal(flow.db, flow.snapshot) == 'COMPLETED'
+    assert 'xgboost_comparison' not in flow.published['input_state']
 
 
 @pytest.mark.parametrize('error', [None, ConnectionError('already has an active owner'), ConnectionError('database down')])

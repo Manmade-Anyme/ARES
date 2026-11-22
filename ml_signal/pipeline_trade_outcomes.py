@@ -15,6 +15,57 @@ from ml_signal.leakage_guards import (
 )
 from ml_signal.pipeline_market_movement import MarketMovementPipeline
 
+STAGE2_TARGET_CANDIDATES = [
+    "structure_features__dist_to_nearest_support",
+    "candle_features__aligned_vwap_distance_pct",
+    "candle_features__body_pct",
+    "volume_features__vol_slope_5",
+    "iv_features__iv_percentile",
+    "oi_features__oi_bias",
+]
+STAGE2_DECAY_RATE = 0.995
+
+
+def compute_recency_sample_weights(
+    n_samples: int,
+    decay: float = STAGE2_DECAY_RATE,
+) -> np.ndarray:
+    """Return exponential recency weights ordered oldest to newest."""
+    if n_samples <= 0:
+        return np.array([], dtype=float)
+    return np.power(decay, np.arange(n_samples - 1, -1, -1, dtype=float))
+
+
+def build_stage2_classifier(
+    y_train,
+    sample_weight: Optional[np.ndarray] = None,
+) -> xgb.XGBClassifier:
+    """Build the regularized Stage 2 classifier with calibrated prior base_score."""
+    y_arr = np.asarray(y_train, dtype=float)
+    if len(y_arr) > 0:
+        raw_rate = (
+            float(np.average(y_arr, weights=sample_weight))
+            if sample_weight is not None and len(sample_weight) == len(y_arr)
+            else float(np.mean(y_arr))
+        )
+        base_score = float(np.clip(raw_rate, 1e-4, 1.0 - 1e-4))
+    else:
+        base_score = 0.5
+    return xgb.XGBClassifier(
+        n_estimators=80,
+        learning_rate=0.05,
+        max_depth=2,
+        min_child_weight=2,
+        reg_lambda=1.5,
+        reg_alpha=0.0,
+        colsample_bytree=0.8,
+        subsample=0.8,
+        base_score=base_score,
+        random_state=42,
+        early_stopping_rounds=None,
+    )
+
+
 class TradeOutcomePipeline:
     def __init__(self, config: MLConfig = DEFAULT_CONFIG, use_hybrid_transfer: bool = True):
         self.config = config
@@ -113,6 +164,13 @@ class TradeOutcomePipeline:
                 df["candle_features__is_bullish"],
                 1.0 - df["candle_features__is_bullish"]
             )
+
+        if "candle_features__vwap_distance_pct" in df.columns:
+            df["candle_features__aligned_vwap_distance_pct"] = np.where(
+                is_bull,
+                df["candle_features__vwap_distance_pct"],
+                -df["candle_features__vwap_distance_pct"],
+            )
         
         df = deduplicate_snapshots(df, strategy="trade")
         df = df.sort_values("timestamp")
@@ -205,40 +263,16 @@ class TradeOutcomePipeline:
 
             # Stage 2 training
             feat_cols2 = ["meta_features__market_movement_prob"] if self.use_hybrid_transfer else []
-            # Add canonical and direction-aligned structural features
-            target_candidates = [
-                "structure_features__dist_to_target_wall",
-                "structure_features__dist_to_stop_wall",
-                "structure_features__dist_to_nearest_support",
-                "structure_features__dist_to_nearest_resistance",
-                "oi_features__pcr_oi",
-                "candle_features__body_pct",
-                "iv_features__iv_level",
-                "greek_features__net_delta",
-                "greek_features__aligned_net_delta",
-                "candle_features__aligns_direction",
-            ]
-            feat_cols2 += [c for c in target_candidates if c in df.columns]
-            
+            feat_cols2 += [c for c in STAGE2_TARGET_CANDIDATES if c in df.columns]
+
             X_train = train_df[feat_cols2]
             y_train = train_df["label"]
             X_test = test_df[feat_cols2]
             y_test = test_df["label"]
-            
-            # Constrained hyperparameters
-            model = xgb.XGBClassifier(
-                n_estimators=50,
-                learning_rate=0.03,
-                max_depth=2,
-                reg_lambda=5.0,
-                reg_alpha=1.0,
-                colsample_bytree=0.6,
-                subsample=0.7,
-                random_state=42,
-                early_stopping_rounds=None
-            )
-            
-            model.fit(X_train, y_train, eval_set=None)
+
+            sample_weights = compute_recency_sample_weights(len(train_df))
+            model = build_stage2_classifier(y_train, sample_weight=sample_weights)
+            model.fit(X_train, y_train, sample_weight=sample_weights, eval_set=None)
             preds = model.predict_proba(X_test)[:, 1]
             
             oof_preds[test_idx] = preds
