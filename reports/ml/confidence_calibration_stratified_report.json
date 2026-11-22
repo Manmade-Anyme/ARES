@@ -1,7 +1,7 @@
 {
   "by_setup": {
     "EXHAUSTION_REVERSAL": {
-      "sample_size": 23,
+      "sample_size": 9,
       "by_tier": {
         "HIGH": {
           "sample_size": 0,
@@ -9,86 +9,164 @@
           "mean_expectancy": null
         },
         "MEDIUM": {
-          "sample_size": 23,
-          "win_rate": 0.391304347826087,
-          "mean_expectancy": 7.6000000000000005
+          "sample_size": 9,
+          "win_rate": 0.4444444444444444,
+          "mean_expectancy": 8.257777777777777
         }
       },
       "significance": {
         "high_count": 0,
-        "medium_count": 23,
+        "medium_count": 9,
         "high_win_rate": 0.0,
-        "medium_win_rate": 0.391304347826087,
+        "medium_win_rate": 0.4444444444444444,
         "high_expectancy": 0.0,
-        "medium_expectancy": 7.6000000000000005,
-        "win_rate_diff": -0.391304347826087,
-        "expectancy_diff": -7.6000000000000005,
+        "medium_expectancy": 8.257777777777777,
+        "win_rate_diff": -0.4444444444444444,
+        "expectancy_diff": -8.257777777777777,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
         "verdict": "INVERTED"
       },
       "brier": {
-        "brier_score": 0.23865173473869133,
-        "reliability": 0.007426438296003507,
-        "resolution": 0.0069599587557999665,
-        "uncertainty": 0.23818525519848774,
-        "base_rate": 0.391304347826087,
-        "within_bin_variance": 2.9475101757578567e-33,
-        "within_bin_covariance": -2.679554705234415e-33
+        "brier_score": 0.2801332926135782,
+        "reliability": 0.12272588520617078,
+        "resolution": 0.08950617283950617,
+        "uncertainty": 0.24691358024691357,
+        "base_rate": 0.4444444444444444,
+        "within_bin_variance": 0.00038342809956183865,
+        "within_bin_covariance": 0.0007768632085235031
       },
       "calibration": {
         "bin_centers": [
-          0.3,
-          0.46969696969696967
+          0.28902287284533185,
+          0.35226108133792877,
+          0.48213428258895874,
+          0.6141717433929443
         ],
         "bin_accuracies": [
-          0.0,
-          0.4090909090909091
+          0.6666666666666666,
+          0.25,
+          1.0,
+          0.0
         ],
         "bin_confidences": [
-          0.3,
-          0.46969696969696967
+          0.28902287284533185,
+          0.35226108133792877,
+          0.48213428258895874,
+          0.6141717433929443
         ],
         "bin_counts": [
+          3,
+          4,
           1,
-          22
+          1
         ],
-        "ece": 0.07101449275362313,
-        "mce": 0.3
+        "ece": 0.2971125741799672,
+        "mce": 0.6141717433929443
       }
     },
     "FAILED_BREAKOUT": {
-      "sample_size": 3,
+      "sample_size": 12,
       "by_tier": {
         "HIGH": {
-          "sample_size": 0,
-          "win_rate": null,
-          "mean_expectancy": null
-        },
-        "MEDIUM": {
-          "sample_size": 3,
+          "sample_size": 2,
           "win_rate": 0.0,
           "mean_expectancy": -12.0
+        },
+        "MEDIUM": {
+          "sample_size": 10,
+          "win_rate": 0.3,
+          "mean_expectancy": -4.068
         }
       },
       "significance": {
-        "high_count": 0,
-        "medium_count": 3,
+        "high_count": 2,
+        "medium_count": 10,
         "high_win_rate": 0.0,
-        "medium_win_rate": 0.0,
-        "high_expectancy": 0.0,
-        "medium_expectancy": -12.0,
-        "win_rate_diff": 0.0,
-        "expectancy_diff": 12.0,
+        "medium_win_rate": 0.3,
+        "high_expectancy": -12.0,
+        "medium_expectancy": -4.068,
+        "win_rate_diff": -0.3,
+        "expectancy_diff": -7.932,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
-        "verdict": "INSIGNIFICANT"
+        "verdict": "INVERTED"
       },
       "brier": {
-        "brier_score": 0.22061524334251606,
-        "reliability": 0.2206152433425161,
+        "brier_score": 0.1528139775268864,
+        "reliability": 0.027813977526886417,
+        "resolution": 0.06249999999999999,
+        "uncertainty": 0.1875,
+        "base_rate": 0.25,
+        "within_bin_variance": 0.00029474885049941683,
+        "within_bin_covariance": 0.0007755110661188762
+      },
+      "calibration": {
+        "bin_centers": [
+          0.1770404428243637,
+          0.2413256118694941,
+          0.31237657368183136,
+          0.4363957792520523,
+          0.5283090770244598
+        ],
+        "bin_accuracies": [
+          0.0,
+          0.0,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "bin_confidences": [
+          0.1770404428243637,
+          0.2413256118694941,
+          0.31237657368183136,
+          0.4363957792520523,
+          0.5283090770244598
+        ],
+        "bin_counts": [
+          3,
+          3,
+          2,
+          2,
+          2
+        ],
+        "ece": 0.15118096768856049,
+        "mce": 0.2413256118694941
+      }
+    },
+    "IV_GATED_BREAKOUT": {
+      "sample_size": 1,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 1,
+          "win_rate": 0.0,
+          "mean_expectancy": -20.05
+        },
+        "MEDIUM": {
+          "sample_size": 0,
+          "win_rate": null,
+          "mean_expectancy": null
+        }
+      },
+      "significance": {
+        "high_count": 1,
+        "medium_count": 0,
+        "high_win_rate": 0.0,
+        "medium_win_rate": 0.0,
+        "high_expectancy": -20.05,
+        "medium_expectancy": 0.0,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": -20.05,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": {
+        "brier_score": 0.02492397029483584,
+        "reliability": 0.02492397029483584,
         "resolution": 0.0,
         "uncertainty": 0.0,
         "base_rate": 0.0,
@@ -97,23 +175,167 @@
       },
       "calibration": {
         "bin_centers": [
-          0.4696969696969697
+          0.157873272895813
         ],
         "bin_accuracies": [
           0.0
         ],
         "bin_confidences": [
-          0.4696969696969697
+          0.157873272895813
         ],
         "bin_counts": [
-          3
+          1
         ],
-        "ece": 0.4696969696969697,
-        "mce": 0.4696969696969697
+        "ece": 0.157873272895813,
+        "mce": 0.157873272895813
       }
     },
     "OI_WALL_REJECTION": {
-      "sample_size": 2,
+      "sample_size": 11,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 1,
+          "win_rate": 1.0,
+          "mean_expectancy": 31.265
+        },
+        "MEDIUM": {
+          "sample_size": 10,
+          "win_rate": 0.4,
+          "mean_expectancy": 8.211000000000002
+        }
+      },
+      "significance": {
+        "high_count": 1,
+        "medium_count": 10,
+        "high_win_rate": 1.0,
+        "medium_win_rate": 0.4,
+        "high_expectancy": 31.265,
+        "medium_expectancy": 8.211000000000002,
+        "win_rate_diff": 0.6,
+        "expectancy_diff": 23.054,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": {
+        "brier_score": 0.26610045116329356,
+        "reliability": 0.05094893601177843,
+        "resolution": 0.032782369146005505,
+        "uncertainty": 0.24793388429752064,
+        "base_rate": 0.45454545454545453,
+        "within_bin_variance": 0.0007497926087921419,
+        "within_bin_covariance": 0.006134255998062364
+      },
+      "calibration": {
+        "bin_centers": [
+          0.26325441896915436,
+          0.3590404450893402,
+          0.4172074496746063,
+          0.5254076917966207
+        ],
+        "bin_accuracies": [
+          0.5,
+          0.6,
+          0.0,
+          0.3333333333333333
+        ],
+        "bin_confidences": [
+          0.26325441896915436,
+          0.3590404450893402,
+          0.4172074496746063,
+          0.5254076917966207
+        ],
+        "bin_counts": [
+          2,
+          5,
+          1,
+          3
+        ],
+        "ece": 0.24288358742540533,
+        "mce": 0.4172074496746063
+      }
+    },
+    "TREND_CONTINUATION": {
+      "sample_size": 36,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 19,
+          "win_rate": 0.5263157894736842,
+          "mean_expectancy": 2.292105263157895
+        },
+        "MEDIUM": {
+          "sample_size": 17,
+          "win_rate": 0.47058823529411764,
+          "mean_expectancy": -3.2835294117647056
+        }
+      },
+      "significance": {
+        "high_count": 19,
+        "medium_count": 17,
+        "high_win_rate": 0.5263157894736842,
+        "medium_win_rate": 0.47058823529411764,
+        "high_expectancy": 2.292105263157895,
+        "medium_expectancy": -3.2835294117647056,
+        "win_rate_diff": 0.05572755417956654,
+        "expectancy_diff": 5.5756346749226005,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": {
+        "brier_score": 0.2565246320317919,
+        "reliability": 0.058905584412744294,
+        "resolution": 0.052380952380952375,
+        "uncertainty": 0.25,
+        "base_rate": 0.5,
+        "within_bin_variance": 0.0007077643791180487,
+        "within_bin_covariance": 0.0010045143731293228
+      },
+      "calibration": {
+        "bin_centers": [
+          0.1707133948802948,
+          0.26555981673300266,
+          0.34998612105846405,
+          0.4357231631875038,
+          0.5450196947370257,
+          0.6274283528327942,
+          0.720366895198822
+        ],
+        "bin_accuracies": [
+          1.0,
+          0.25,
+          0.4,
+          0.75,
+          0.5714285714285714,
+          1.0,
+          0.0
+        ],
+        "bin_confidences": [
+          0.1707133948802948,
+          0.26555981673300266,
+          0.34998612105846405,
+          0.4357231631875038,
+          0.5450196947370257,
+          0.6274283528327942,
+          0.720366895198822
+        ],
+        "bin_counts": [
+          1,
+          8,
+          10,
+          8,
+          7,
+          1,
+          1
+        ],
+        "ece": 0.1457199806140529,
+        "mce": 0.8292866051197052
+      }
+    },
+    "TREND_EXPANSION_BREAKOUT": {
+      "sample_size": 1,
       "by_tier": {
         "HIGH": {
           "sample_size": 0,
@@ -121,576 +343,716 @@
           "mean_expectancy": null
         },
         "MEDIUM": {
-          "sample_size": 2,
-          "win_rate": 1.0,
-          "mean_expectancy": 49.975
+          "sample_size": 1,
+          "win_rate": 0.0,
+          "mean_expectancy": -28.7
         }
       },
       "significance": {
         "high_count": 0,
-        "medium_count": 2,
+        "medium_count": 1,
         "high_win_rate": 0.0,
-        "medium_win_rate": 1.0,
+        "medium_win_rate": 0.0,
         "high_expectancy": 0.0,
-        "medium_expectancy": 49.975,
-        "win_rate_diff": -1.0,
-        "expectancy_diff": -49.975,
-        "fisher_p_value": 1.0,
-        "mann_whitney_p_value": 1.0,
-        "is_statistically_superior": false,
-        "verdict": "INVERTED"
-      },
-      "brier": {
-        "brier_score": 0.31242991475669024,
-        "reliability": 0.31242991475669024,
-        "resolution": 0.0,
-        "uncertainty": 0.0,
-        "base_rate": 1.0,
-        "within_bin_variance": 0.0007813105653879633,
-        "within_bin_covariance": 0.0
-      },
-      "calibration": {
-        "bin_centers": [
-          0.44174503657262276
-        ],
-        "bin_accuracies": [
-          1.0
-        ],
-        "bin_confidences": [
-          0.44174503657262276
-        ],
-        "bin_counts": [
-          2
-        ],
-        "ece": 0.5582549634273772,
-        "mce": 0.5582549634273772
-      }
-    },
-    "TREND_CONTINUATION": {
-      "sample_size": 18,
-      "by_tier": {
-        "HIGH": {
-          "sample_size": 13,
-          "win_rate": 0.5384615384615384,
-          "mean_expectancy": 8.98076923076923
-        },
-        "MEDIUM": {
-          "sample_size": 5,
-          "win_rate": 0.2,
-          "mean_expectancy": -15.0
-        }
-      },
-      "significance": {
-        "high_count": 13,
-        "medium_count": 5,
-        "high_win_rate": 0.5384615384615384,
-        "medium_win_rate": 0.2,
-        "high_expectancy": 8.98076923076923,
-        "medium_expectancy": -15.0,
-        "win_rate_diff": 0.3384615384615384,
-        "expectancy_diff": 23.98076923076923,
+        "medium_expectancy": -28.7,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": 28.7,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
         "verdict": "INSIGNIFICANT"
       },
       "brier": {
-        "brier_score": 0.2437624912937492,
-        "reliability": 0.008468373646690354,
-        "resolution": 0.011619462599854757,
-        "uncertainty": 0.24691358024691357,
-        "base_rate": 0.4444444444444444,
-        "within_bin_variance": 0.00016341136008114266,
-        "within_bin_covariance": -0.0016442313602557021
+        "brier_score": 0.09953266605613464,
+        "reliability": 0.09953266605613464,
+        "resolution": 0.0,
+        "uncertainty": 0.0,
+        "base_rate": 0.0,
+        "within_bin_variance": 0.0,
+        "within_bin_covariance": 0.0
       },
       "calibration": {
         "bin_centers": [
-          0.3,
-          0.4664085069764583
+          0.31548798084259033
         ],
         "bin_accuracies": [
-          0.0,
-          0.47058823529411764
+          0.0
         ],
         "bin_confidences": [
-          0.3,
-          0.4664085069764583
+          0.31548798084259033
         ],
         "bin_counts": [
-          1,
-          17
+          1
         ],
-        "ece": 0.02061418785556715,
-        "mce": 0.3
+        "ece": 0.31548798084259033,
+        "mce": 0.31548798084259033
+      }
+    },
+    "TREND_EXPANSION_RECLAIM": {
+      "sample_size": 2,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 1,
+          "win_rate": 0.0,
+          "mean_expectancy": -14.05
+        },
+        "MEDIUM": {
+          "sample_size": 1,
+          "win_rate": 0.0,
+          "mean_expectancy": -5.2
+        }
+      },
+      "significance": {
+        "high_count": 1,
+        "medium_count": 1,
+        "high_win_rate": 0.0,
+        "medium_win_rate": 0.0,
+        "high_expectancy": -14.05,
+        "medium_expectancy": -5.2,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": -8.850000000000001,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": {
+        "brier_score": 0.19468069971878954,
+        "reliability": 0.19468069971878954,
+        "resolution": 0.0,
+        "uncertainty": 0.0,
+        "base_rate": 0.0,
+        "within_bin_variance": 4.440681316886241e-06,
+        "within_bin_covariance": 0.0
+      },
+      "calibration": {
+        "bin_centers": [
+          0.44122132658958435
+        ],
+        "bin_accuracies": [
+          0.0
+        ],
+        "bin_confidences": [
+          0.44122132658958435
+        ],
+        "bin_counts": [
+          2
+        ],
+        "ece": 0.44122132658958435,
+        "mce": 0.44122132658958435
       }
     }
   },
   "by_direction": {
     "BEARISH": {
-      "sample_size": 21,
-      "by_tier": {
-        "HIGH": {
-          "sample_size": 8,
-          "win_rate": 0.5,
-          "mean_expectancy": 4.59375
-        },
-        "MEDIUM": {
-          "sample_size": 13,
-          "win_rate": 0.46153846153846156,
-          "mean_expectancy": 0.46153846153846156
-        }
-      },
-      "significance": {
-        "high_count": 8,
-        "medium_count": 13,
-        "high_win_rate": 0.5,
-        "medium_win_rate": 0.46153846153846156,
-        "high_expectancy": 4.59375,
-        "medium_expectancy": 0.46153846153846156,
-        "win_rate_diff": 0.038461538461538436,
-        "expectancy_diff": 4.132211538461538,
-        "fisher_p_value": 1.0,
-        "mann_whitney_p_value": 1.0,
-        "is_statistically_superior": false,
-        "verdict": "INSIGNIFICANT"
-      },
-      "brier": {
-        "brier_score": 0.2400079738659352,
-        "reliability": 0.014444064091499068,
-        "resolution": 0.023869196801527624,
-        "uncertainty": 0.2494331065759637,
-        "base_rate": 0.47619047619047616,
-        "within_bin_variance": 0.00014098837270158735,
-        "within_bin_covariance": -0.0012609894642562525
-      },
-      "calibration": {
-        "bin_centers": [
-          0.3,
-          0.4667546609470385
-        ],
-        "bin_accuracies": [
-          0.0,
-          0.5263157894736842
-        ],
-        "bin_confidences": [
-          0.3,
-          0.4667546609470385
-        ],
-        "bin_counts": [
-          2,
-          19
-        ],
-        "ece": 0.08246006866696513,
-        "mce": 0.3
-      }
-    },
-    "BULLISH": {
       "sample_size": 25,
       "by_tier": {
         "HIGH": {
-          "sample_size": 5,
-          "win_rate": 0.6,
-          "mean_expectancy": 16.0
+          "sample_size": 7,
+          "win_rate": 0.5714285714285714,
+          "mean_expectancy": -1.1
         },
         "MEDIUM": {
-          "sample_size": 20,
-          "win_rate": 0.3,
-          "mean_expectancy": 7.8875
+          "sample_size": 18,
+          "win_rate": 0.4444444444444444,
+          "mean_expectancy": -2.136944444444444
         }
       },
       "significance": {
-        "high_count": 5,
-        "medium_count": 20,
-        "high_win_rate": 0.6,
-        "medium_win_rate": 0.3,
-        "high_expectancy": 16.0,
-        "medium_expectancy": 7.8875,
-        "win_rate_diff": 0.3,
-        "expectancy_diff": 8.1125,
+        "high_count": 7,
+        "medium_count": 18,
+        "high_win_rate": 0.5714285714285714,
+        "medium_win_rate": 0.4444444444444444,
+        "high_expectancy": -1.1,
+        "medium_expectancy": -2.136944444444444,
+        "win_rate_diff": 0.12698412698412698,
+        "expectancy_diff": 1.036944444444444,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
         "verdict": "INSIGNIFICANT"
       },
       "brier": {
-        "brier_score": 0.24493011402534698,
-        "reliability": 0.014530114025346971,
-        "resolution": 0.0,
-        "uncertainty": 0.2304,
-        "base_rate": 0.36,
-        "within_bin_variance": 0.00012000930284359116,
-        "within_bin_covariance": -0.0014311389759665628
+        "brier_score": 0.23993647266605073,
+        "reliability": 0.058603139332717415,
+        "resolution": 0.06826666666666667,
+        "uncertainty": 0.2496,
+        "base_rate": 0.48,
+        "within_bin_variance": 0.0008505358203281511,
+        "within_bin_covariance": 0.006565647731224696
       },
       "calibration": {
         "bin_centers": [
-          0.4674608150470219
+          0.2635726947337389,
+          0.37314262241125107,
+          0.4343743721644084,
+          0.5367515563964844,
+          0.6274283528327942,
+          0.720366895198822
         ],
         "bin_accuracies": [
-          0.36
+          0.25,
+          0.5,
+          0.8333333333333334,
+          0.4,
+          1.0,
+          0.0
         ],
         "bin_confidences": [
-          0.4674608150470219
+          0.2635726947337389,
+          0.37314262241125107,
+          0.4343743721644084,
+          0.5367515563964844,
+          0.6274283528327942,
+          0.720366895198822
         ],
         "bin_counts": [
-          25
+          8,
+          4,
+          6,
+          5,
+          1,
+          1
         ],
-        "ece": 0.10746081504702193,
-        "mce": 0.10746081504702193
+        "ece": 0.19145844638347626,
+        "mce": 0.720366895198822
+      }
+    },
+    "BULLISH": {
+      "sample_size": 47,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 17,
+          "win_rate": 0.4117647058823529,
+          "mean_expectancy": 1.436176470588236
+        },
+        "MEDIUM": {
+          "sample_size": 30,
+          "win_rate": 0.36666666666666664,
+          "mean_expectancy": 2.149833333333333
+        }
+      },
+      "significance": {
+        "high_count": 17,
+        "medium_count": 30,
+        "high_win_rate": 0.4117647058823529,
+        "medium_win_rate": 0.36666666666666664,
+        "high_expectancy": 1.436176470588236,
+        "medium_expectancy": 2.149833333333333,
+        "win_rate_diff": 0.04509803921568628,
+        "expectancy_diff": -0.713656862745097,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": {
+        "brier_score": 0.23473117657282677,
+        "reliability": 0.010431953337433363,
+        "resolution": 0.012006797588508767,
+        "uncertainty": 0.23630602082390223,
+        "base_rate": 0.3829787234042553,
+        "within_bin_variance": 0.0005843462848737711,
+        "within_bin_covariance": 0.0010185289680102276
+      },
+      "calibration": {
+        "bin_centers": [
+          0.1719415992498398,
+          0.2666814085096121,
+          0.34176546666357255,
+          0.44176437705755234,
+          0.5377459015165057,
+          0.6141717433929443
+        ],
+        "bin_accuracies": [
+          0.2,
+          0.375,
+          0.3888888888888889,
+          0.375,
+          0.5714285714285714,
+          0.0
+        ],
+        "bin_confidences": [
+          0.1719415992498398,
+          0.2666814085096121,
+          0.34176546666357255,
+          0.44176437705755234,
+          0.5377459015165057,
+          0.6141717433929443
+        ],
+        "bin_counts": [
+          5,
+          8,
+          18,
+          8,
+          7,
+          1
+        ],
+        "ece": 0.06891761244611536,
+        "mce": 0.6141717433929443
       }
     }
   },
   "by_volatility_regime": {
     "HIGH_IV": {
-      "sample_size": 23,
+      "sample_size": 36,
       "by_tier": {
         "HIGH": {
-          "sample_size": 7,
-          "win_rate": 0.5714285714285714,
-          "mean_expectancy": 8.821428571428571
+          "sample_size": 18,
+          "win_rate": 0.3333333333333333,
+          "mean_expectancy": -5.4833333333333325
         },
         "MEDIUM": {
-          "sample_size": 16,
-          "win_rate": 0.25,
-          "mean_expectancy": -2.378125
+          "sample_size": 18,
+          "win_rate": 0.3888888888888889,
+          "mean_expectancy": -0.5977777777777773
         }
       },
       "significance": {
-        "high_count": 7,
-        "medium_count": 16,
-        "high_win_rate": 0.5714285714285714,
-        "medium_win_rate": 0.25,
-        "high_expectancy": 8.821428571428571,
-        "medium_expectancy": -2.378125,
-        "win_rate_diff": 0.3214285714285714,
-        "expectancy_diff": 11.19955357142857,
-        "fisher_p_value": 1.0,
-        "mann_whitney_p_value": 1.0,
-        "is_statistically_superior": false,
-        "verdict": "INSIGNIFICANT"
-      },
-      "brier": {
-        "brier_score": 0.23873048086956813,
-        "reliability": 0.01738660735178148,
-        "resolution": 0.005499226671249356,
-        "uncertainty": 0.22684310018903592,
-        "base_rate": 0.34782608695652173,
-        "within_bin_variance": 0.00012970373022250776,
-        "within_bin_covariance": -0.0015467472875132688
-      },
-      "calibration": {
-        "bin_centers": [
-          0.3,
-          0.4671558848674835
-        ],
-        "bin_accuracies": [
-          0.0,
-          0.36363636363636365
-        ],
-        "bin_confidences": [
-          0.3,
-          0.4671558848674835
-        ],
-        "bin_counts": [
-          1,
-          22
-        ],
-        "ece": 0.11206215074281027,
-        "mce": 0.3
-      }
-    },
-    "LOW_IV": {
-      "sample_size": 23,
-      "by_tier": {
-        "HIGH": {
-          "sample_size": 6,
-          "win_rate": 0.5,
-          "mean_expectancy": 9.166666666666666
-        },
-        "MEDIUM": {
-          "sample_size": 17,
-          "win_rate": 0.47058823529411764,
-          "mean_expectancy": 11.870588235294118
-        }
-      },
-      "significance": {
-        "high_count": 6,
-        "medium_count": 17,
-        "high_win_rate": 0.5,
-        "medium_win_rate": 0.47058823529411764,
-        "high_expectancy": 9.166666666666666,
-        "medium_expectancy": 11.870588235294118,
-        "win_rate_diff": 0.02941176470588236,
-        "expectancy_diff": -2.703921568627452,
+        "high_count": 18,
+        "medium_count": 18,
+        "high_win_rate": 0.3333333333333333,
+        "medium_win_rate": 0.3888888888888889,
+        "high_expectancy": -5.4833333333333325,
+        "medium_expectancy": -0.5977777777777773,
+        "win_rate_diff": -0.05555555555555558,
+        "expectancy_diff": -4.885555555555555,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
         "verdict": "INVERTED"
       },
       "brier": {
-        "brier_score": 0.24663561920948904,
-        "reliability": 0.007505184426880327,
-        "resolution": 0.010396975425330813,
-        "uncertainty": 0.2495274102079395,
-        "base_rate": 0.4782608695652174,
-        "within_bin_variance": 0.00012970373022250776,
-        "within_bin_covariance": -0.001215301440188997
+        "brier_score": 0.2020420702971176,
+        "reliability": 0.04031367523538919,
+        "resolution": 0.06898148148148148,
+        "uncertainty": 0.23070987654320985,
+        "base_rate": 0.3611111111111111,
+        "within_bin_variance": 0.0005554171931957545,
+        "within_bin_covariance": -0.0002902405911389696
       },
       "calibration": {
         "bin_centers": [
-          0.3,
-          0.4671558848674835
+          0.17224865034222603,
+          0.27064708322286607,
+          0.33979134261608124,
+          0.43545195791456437,
+          0.5678966641426086,
+          0.6274283528327942,
+          0.720366895198822
         ],
         "bin_accuracies": [
           0.0,
-          0.5
+          0.3,
+          0.25,
+          0.4444444444444444,
+          1.0,
+          1.0,
+          0.0
         ],
         "bin_confidences": [
-          0.3,
-          0.4671558848674835
+          0.17224865034222603,
+          0.27064708322286607,
+          0.33979134261608124,
+          0.43545195791456437,
+          0.5678966641426086,
+          0.6274283528327942,
+          0.720366895198822
+        ],
+        "bin_counts": [
+          4,
+          10,
+          8,
+          9,
+          3,
+          1,
+          1
+        ],
+        "ece": 0.11586209552155598,
+        "mce": 0.720366895198822
+      }
+    },
+    "LOW_IV": {
+      "sample_size": 36,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 6,
+          "win_rate": 0.8333333333333334,
+          "mean_expectancy": 19.235833333333336
+        },
+        "MEDIUM": {
+          "sample_size": 30,
+          "win_rate": 0.4,
+          "mean_expectancy": 1.2263333333333335
+        }
+      },
+      "significance": {
+        "high_count": 6,
+        "medium_count": 30,
+        "high_win_rate": 0.8333333333333334,
+        "medium_win_rate": 0.4,
+        "high_expectancy": 19.235833333333336,
+        "medium_expectancy": 1.2263333333333335,
+        "win_rate_diff": 0.43333333333333335,
+        "expectancy_diff": 18.009500000000003,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": {
+        "brier_score": 0.2710350718021637,
+        "reliability": 0.05899803476512674,
+        "resolution": 0.03719135802469137,
+        "uncertainty": 0.2492283950617284,
+        "base_rate": 0.4722222222222222,
+        "within_bin_variance": 0.0007400437733656726,
+        "within_bin_covariance": 0.00391178677479426
+      },
+      "calibration": {
+        "bin_centers": [
+          0.1707133948802948,
+          0.25592699895302456,
+          0.3518584391900471,
+          0.44425872564315794,
+          0.5271432333522372,
+          0.6141717433929443
+        ],
+        "bin_accuracies": [
+          1.0,
+          0.3333333333333333,
+          0.5,
+          0.8,
+          0.3333333333333333,
+          0.0
+        ],
+        "bin_confidences": [
+          0.1707133948802948,
+          0.25592699895302456,
+          0.3518584391900471,
+          0.44425872564315794,
+          0.5271432333522372,
+          0.6141717433929443
         ],
         "bin_counts": [
           1,
-          22
+          6,
+          14,
+          5,
+          9,
+          1
         ],
-        "ece": 0.04445958838762448,
-        "mce": 0.3
+        "ece": 0.20846871328022745,
+        "mce": 0.8292866051197052
       }
     }
   },
   "by_time_of_day": {
     "09:15-10:30": {
-      "sample_size": 9,
+      "sample_size": 23,
       "by_tier": {
         "HIGH": {
-          "sample_size": 3,
-          "win_rate": 1.0,
-          "mean_expectancy": 64.05
+          "sample_size": 8,
+          "win_rate": 0.5,
+          "mean_expectancy": 5.764375
         },
         "MEDIUM": {
-          "sample_size": 6,
-          "win_rate": 0.5,
-          "mean_expectancy": 13.658333333333333
+          "sample_size": 15,
+          "win_rate": 0.4,
+          "mean_expectancy": -3.597333333333333
         }
       },
       "significance": {
-        "high_count": 3,
-        "medium_count": 6,
-        "high_win_rate": 1.0,
-        "medium_win_rate": 0.5,
-        "high_expectancy": 64.05,
-        "medium_expectancy": 13.658333333333333,
-        "win_rate_diff": 0.5,
-        "expectancy_diff": 50.391666666666666,
+        "high_count": 8,
+        "medium_count": 15,
+        "high_win_rate": 0.5,
+        "medium_win_rate": 0.4,
+        "high_expectancy": 5.764375,
+        "medium_expectancy": -3.597333333333333,
+        "win_rate_diff": 0.09999999999999998,
+        "expectancy_diff": 9.361708333333333,
         "fisher_p_value": 1.0,
         "mann_whitney_p_value": 1.0,
         "is_statistically_superior": false,
         "verdict": "INSIGNIFICANT"
       },
       "brier": {
-        "brier_score": 0.2679545305928039,
-        "reliability": 0.04573230837058169,
-        "resolution": 0.0,
-        "uncertainty": 0.22222222222222224,
-        "base_rate": 0.6666666666666666,
-        "within_bin_variance": 0.0003086659023754917,
-        "within_bin_covariance": -0.0020705135647664397
+        "brier_score": 0.21488606971178725,
+        "reliability": 0.020786690829799663,
+        "resolution": 0.051647312989467994,
+        "uncertainty": 0.2457466918714556,
+        "base_rate": 0.43478260869565216,
+        "within_bin_variance": 0.0006868493870712973,
+        "within_bin_covariance": -0.0012173520482104765
       },
       "calibration": {
         "bin_centers": [
-          0.4634854290026704
-        ],
-        "bin_accuracies": [
-          0.6666666666666666
-        ],
-        "bin_confidences": [
-          0.4634854290026704
-        ],
-        "bin_counts": [
-          9
-        ],
-        "ece": 0.2031812376639962,
-        "mce": 0.2031812376639962
-      }
-    },
-    "10:30-13:30": {
-      "sample_size": 21,
-      "by_tier": {
-        "HIGH": {
-          "sample_size": 6,
-          "win_rate": 0.16666666666666666,
-          "mean_expectancy": -16.666666666666668
-        },
-        "MEDIUM": {
-          "sample_size": 15,
-          "win_rate": 0.26666666666666666,
-          "mean_expectancy": -4.533333333333333
-        }
-      },
-      "significance": {
-        "high_count": 6,
-        "medium_count": 15,
-        "high_win_rate": 0.16666666666666666,
-        "medium_win_rate": 0.26666666666666666,
-        "high_expectancy": -16.666666666666668,
-        "medium_expectancy": -4.533333333333333,
-        "win_rate_diff": -0.1,
-        "expectancy_diff": -12.133333333333335,
-        "fisher_p_value": 1.0,
-        "mann_whitney_p_value": 1.0,
-        "is_statistically_superior": false,
-        "verdict": "INVERTED"
-      },
-      "brier": {
-        "brier_score": 0.23504525777253057,
-        "reliability": 0.053639362080920516,
-        "resolution": 0.0,
-        "uncertainty": 0.18140589569160995,
-        "base_rate": 0.23809523809523808,
-        "within_bin_variance": 3.0814879110195774e-33,
-        "within_bin_covariance": -7.336875978618041e-34
-      },
-      "calibration": {
-        "bin_centers": [
-          0.46969696969696967
-        ],
-        "bin_accuracies": [
-          0.23809523809523808
-        ],
-        "bin_confidences": [
-          0.46969696969696967
-        ],
-        "bin_counts": [
-          21
-        ],
-        "ece": 0.2316017316017316,
-        "mce": 0.2316017316017316
-      }
-    },
-    "13:30-15:30": {
-      "sample_size": 16,
-      "by_tier": {
-        "HIGH": {
-          "sample_size": 4,
-          "win_rate": 0.75,
-          "mean_expectancy": 6.15
-        },
-        "MEDIUM": {
-          "sample_size": 12,
-          "win_rate": 0.4166666666666667,
-          "mean_expectancy": 12.483333333333334
-        }
-      },
-      "significance": {
-        "high_count": 4,
-        "medium_count": 12,
-        "high_win_rate": 0.75,
-        "medium_win_rate": 0.4166666666666667,
-        "high_expectancy": 6.15,
-        "medium_expectancy": 12.483333333333334,
-        "win_rate_diff": 0.3333333333333333,
-        "expectancy_diff": -6.333333333333334,
-        "fisher_p_value": 1.0,
-        "mann_whitney_p_value": 1.0,
-        "is_statistically_superior": false,
-        "verdict": "INVERTED"
-      },
-      "brier": {
-        "brier_score": 0.23849244457874605,
-        "reliability": 0.02420673029303176,
-        "resolution": 0.03571428571428571,
-        "uncertainty": 0.25,
-        "base_rate": 0.5,
-        "within_bin_variance": 0.00018137566696506285,
-        "within_bin_covariance": -0.0014974249888043002
-      },
-      "calibration": {
-        "bin_centers": [
-          0.3,
-          0.4657038363934916
+          0.16659782826900482,
+          0.24405984580516815,
+          0.32969064712524415,
+          0.4329432547092438,
+          0.5366236716508865
         ],
         "bin_accuracies": [
           0.0,
-          0.5714285714285714
+          0.2,
+          0.4,
+          0.5714285714285714,
+          0.75
         ],
         "bin_confidences": [
-          0.3,
-          0.4657038363934916
+          0.16659782826900482,
+          0.24405984580516815,
+          0.32969064712524415,
+          0.4329432547092438,
+          0.5366236716508865
         ],
         "bin_counts": [
           2,
-          14
+          5,
+          5,
+          7,
+          4
         ],
-        "ece": 0.1300091431556948,
-        "mce": 0.3
+        "ece": 0.11860626871171205,
+        "mce": 0.21337632834911346
+      }
+    },
+    "10:30-13:30": {
+      "sample_size": 38,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 14,
+          "win_rate": 0.42857142857142855,
+          "mean_expectancy": -0.28571428571428586
+        },
+        "MEDIUM": {
+          "sample_size": 24,
+          "win_rate": 0.375,
+          "mean_expectancy": 0.3800000000000008
+        }
+      },
+      "significance": {
+        "high_count": 14,
+        "medium_count": 24,
+        "high_win_rate": 0.42857142857142855,
+        "medium_win_rate": 0.375,
+        "high_expectancy": -0.28571428571428586,
+        "medium_expectancy": 0.3800000000000008,
+        "win_rate_diff": 0.05357142857142855,
+        "expectancy_diff": -0.6657142857142866,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": {
+        "brier_score": 0.24140766489840387,
+        "reliability": 0.034891374171586886,
+        "resolution": 0.03240337686321067,
+        "uncertainty": 0.2389196675900277,
+        "base_rate": 0.39473684210526316,
+        "within_bin_variance": 0.0006034841597622319,
+        "within_bin_covariance": 0.003940066505681004
+      },
+      "calibration": {
+        "bin_centers": [
+          0.1642933338880539,
+          0.26933312229812145,
+          0.35436534881591797,
+          0.45243577361106874,
+          0.5255877474943796,
+          0.6208000481128693,
+          0.720366895198822
+        ],
+        "bin_accuracies": [
+          0.5,
+          0.25,
+          0.35714285714285715,
+          0.8,
+          0.3333333333333333,
+          0.5,
+          0.0
+        ],
+        "bin_confidences": [
+          0.1642933338880539,
+          0.26933312229812145,
+          0.35436534881591797,
+          0.45243577361106874,
+          0.5255877474943796,
+          0.6208000481128693,
+          0.720366895198822
+        ],
+        "bin_counts": [
+          2,
+          8,
+          14,
+          5,
+          6,
+          2,
+          1
+        ],
+        "ece": 0.1241652114610923,
+        "mce": 0.720366895198822
+      }
+    },
+    "13:30-15:40": {
+      "sample_size": 11,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 2,
+          "win_rate": 0.5,
+          "mean_expectancy": -12.7
+        },
+        "MEDIUM": {
+          "sample_size": 9,
+          "win_rate": 0.4444444444444444,
+          "mean_expectancy": 7.8744444444444435
+        }
+      },
+      "significance": {
+        "high_count": 2,
+        "medium_count": 9,
+        "high_win_rate": 0.5,
+        "medium_win_rate": 0.4444444444444444,
+        "high_expectancy": -12.7,
+        "medium_expectancy": 7.8744444444444435,
+        "win_rate_diff": 0.05555555555555558,
+        "expectancy_diff": -20.574444444444442,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": {
+        "brier_score": 0.26499147691487934,
+        "reliability": 0.09832481024821266,
+        "resolution": 0.08126721763085398,
+        "uncertainty": 0.24793388429752064,
+        "base_rate": 0.45454545454545453,
+        "within_bin_variance": 0.00011023107691639686,
+        "within_bin_covariance": 0.003061338807597305
+      },
+      "calibration": {
+        "bin_centers": [
+          0.19792567193508148,
+          0.28902287284533185,
+          0.3449269235134125,
+          0.4237897992134094,
+          0.5739789605140686
+        ],
+        "bin_accuracies": [
+          0.0,
+          0.6666666666666666,
+          0.6666666666666666,
+          0.0,
+          0.5
+        ],
+        "bin_confidences": [
+          0.19792567193508148,
+          0.28902287284533185,
+          0.3449269235134125,
+          0.4237897992134094,
+          0.5739789605140686
+        ],
+        "bin_counts": [
+          1,
+          3,
+          3,
+          2,
+          2
+        ],
+        "ece": 0.299237618392164,
+        "mce": 0.4237897992134094
       }
     }
   },
   "overall": {
-    "sample_size": 46,
+    "sample_size": 72,
     "by_tier": {
       "HIGH": {
-        "sample_size": 13,
-        "win_rate": 0.5384615384615384,
-        "mean_expectancy": 8.98076923076923
+        "sample_size": 24,
+        "win_rate": 0.4583333333333333,
+        "mean_expectancy": 0.6964583333333335
       },
       "MEDIUM": {
-        "sample_size": 33,
-        "win_rate": 0.36363636363636365,
-        "mean_expectancy": 4.962121212121212
+        "sample_size": 48,
+        "win_rate": 0.3958333333333333,
+        "mean_expectancy": 0.5422916666666667
       }
     },
     "significance": {
-      "high_count": 13,
-      "medium_count": 33,
-      "high_win_rate": 0.5384615384615384,
-      "medium_win_rate": 0.36363636363636365,
-      "high_expectancy": 8.98076923076923,
-      "medium_expectancy": 4.962121212121212,
-      "win_rate_diff": 0.1748251748251748,
-      "expectancy_diff": 4.018648018648018,
+      "high_count": 24,
+      "medium_count": 48,
+      "high_win_rate": 0.4583333333333333,
+      "medium_win_rate": 0.3958333333333333,
+      "high_expectancy": 0.6964583333333335,
+      "medium_expectancy": 0.5422916666666667,
+      "win_rate_diff": 0.0625,
+      "expectancy_diff": 0.15416666666666679,
       "fisher_p_value": 1.0,
       "mann_whitney_p_value": 1.0,
       "is_statistically_superior": false,
       "verdict": "INSIGNIFICANT"
     },
     "brier": {
-      "brier_score": 0.24268305003952859,
-      "reliability": 0.00799925557312537,
-      "resolution": 0.007754768860628974,
-      "uncertainty": 0.24243856332703212,
-      "base_rate": 0.41304347826086957,
-      "within_bin_variance": 0.00012970373022250776,
-      "within_bin_covariance": -0.0013810243638511333
+      "brier_score": 0.23653857104964068,
+      "reliability": 0.007590609289178918,
+      "resolution": 0.014107593795093793,
+      "uncertainty": 0.24305555555555552,
+      "base_rate": 0.4166666666666667,
+      "within_bin_variance": 0.0007259223115167305,
+      "within_bin_covariance": 0.00306234581847534
     },
     "calibration": {
       "bin_centers": [
-        0.3,
-        0.4671558848674835
+        0.1719415992498398,
+        0.2651270516216755,
+        0.34747040407224133,
+        0.4385972321033478,
+        0.5373315910498301,
+        0.6208000481128693,
+        0.720366895198822
       ],
       "bin_accuracies": [
-        0.0,
-        0.4318181818181818
+        0.2,
+        0.3125,
+        0.4090909090909091,
+        0.5714285714285714,
+        0.5,
+        0.5,
+        0.0
       ],
       "bin_confidences": [
-        0.3,
-        0.4671558848674835
+        0.1719415992498398,
+        0.2651270516216755,
+        0.34747040407224133,
+        0.4385972321033478,
+        0.5373315910498301,
+        0.6208000481128693,
+        0.720366895198822
       ],
       "bin_counts": [
+        5,
+        16,
+        22,
+        14,
+        12,
         2,
-        44
+        1
       ],
-      "ece": 0.04684475943846247,
-      "mce": 0.3
+      "ece": 0.07671521003875467,
+      "mce": 0.720366895198822
     }
   },
   "overall_brier": {
-    "brier_score": 0.24268305003952859,
-    "reliability": 0.00799925557312537,
-    "resolution": 0.007754768860628974,
-    "uncertainty": 0.24243856332703212,
-    "base_rate": 0.41304347826086957,
-    "within_bin_variance": 0.00012970373022250776,
-    "within_bin_covariance": -0.0013810243638511333
+    "brier_score": 0.23653857104964068,
+    "reliability": 0.007590609289178918,
+    "resolution": 0.014107593795093793,
+    "uncertainty": 0.24305555555555552,
+    "base_rate": 0.4166666666666667,
+    "within_bin_variance": 0.0007259223115167305,
+    "within_bin_covariance": 0.00306234581847534
   },
-  "overall_ece": 0.04684475943846247
+  "overall_ece": 0.07671521003875467
 }

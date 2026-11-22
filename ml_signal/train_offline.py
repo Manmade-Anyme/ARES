@@ -28,6 +28,11 @@ from .config import MLConfig, DEFAULT_CONFIG
 from .dataset import feature_columns
 from .labeling import OPTION_MILESTONE_POLICIES
 from .calibration import compute_brier_decomposition, compute_calibration_curve, test_tier_significance
+from .pipeline_trade_outcomes import (
+    STAGE2_TARGET_CANDIDATES,
+    build_stage2_classifier,
+    compute_recency_sample_weights,
+)
 from .calibrator import ProbabilityCalibrator
 from .stratified_evaluator import StratifiedCalibrationEvaluator
 
@@ -1419,6 +1424,33 @@ def _fit_market_model(df: pd.DataFrame, feature_cols: List[str], config: MLConfi
     return model
 
 
+def _clean_csv_records(df: pd.DataFrame) -> List[Dict[str, Any]]:
+    """Convert a backup CSV dataframe into clean dicts matching Supabase rows."""
+    records = df.where(pd.notna(df), None).to_dict(orient="records")
+    for row in records:
+        ctx = row.get("market_context")
+        if isinstance(ctx, str):
+            try:
+                row["market_context"] = json.loads(ctx)
+            except Exception:
+                row["market_context"] = {}
+    return records
+
+
+def _load_historical_backup_rows(repo: str) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Load pre-reset archived ml_collection and trade_analytics CSVs when present."""
+    backup_dir = os.path.join(repo, "reports", "backups", "2026-11-12")
+    ml_csv = os.path.join(backup_dir, "ml_collection_pre_2026-11-12.csv")
+    ta_csv = os.path.join(backup_dir, "trade_analytics_pre_2026-11-12_lossless.csv")
+    if not (os.path.exists(ml_csv) and os.path.exists(ta_csv)):
+        return [], {}
+    ml_df = pd.read_csv(ml_csv, low_memory=False)
+    ta_df = pd.read_csv(ta_csv, low_memory=False)
+    backup_rows = _clean_csv_records(ml_df)
+    backup_exits = _normalize_trade_analytics_records(_clean_csv_records(ta_df))
+    return backup_rows, backup_exits
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description="ARES Offline ML Training")
     parser.add_argument("--pipeline", choices=["market_movement", "trade_outcomes", "all"], default="all")
@@ -1436,6 +1468,12 @@ def main(argv=None) -> None:
     parser.add_argument("--no-hybrid", action="store_false", dest="hybrid")
     parser.add_argument("--metrics-path", type=str, default=os.environ.get("METRICS_PATH", "reports/ml/task183_offline_metrics.json"))
     parser.add_argument("--cache-dir", type=str, default=os.environ.get("ML_DATA_CACHE_DIR"), help="Path to cached JSON data")
+    parser.add_argument(
+        "--include-backups",
+        action="store_true",
+        default=False,
+        help="Merge archived pre-reset CSV backups from reports/backups/2026-11-12 when present",
+    )
     args = parser.parse_args(argv)
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1478,6 +1516,14 @@ def main(argv=None) -> None:
         print("[*] Reading ml_collection (read-only)...")
         rows = _fetch_ml_collection(supabase)
         exit_timestamps = _fetch_trade_exit_timestamps(supabase)
+    if args.include_backups:
+        backup_rows, backup_exits = _load_historical_backup_rows(repo)
+        if backup_rows:
+            print(f"[*] Merging {len(backup_rows)} archived rows and {len(backup_exits)} exit records...")
+            rows = [*backup_rows, *rows]
+            exit_timestamps = {**backup_exits, **exit_timestamps}
+        else:
+            print("[!] --include-backups requested but backup CSVs not found; continuing with primary data.")
     for row in rows:
         trade_id = row.get("trade_id")
         if trade_id and str(trade_id) in exit_timestamps:
@@ -1696,31 +1742,18 @@ def main(argv=None) -> None:
                     
                 if not refit_reason:
                     feat_cols2 = ["meta_features__market_movement_prob"] if args.hybrid else []
-                    target_candidates = [
-                        "structure_features__dist_to_target_wall",
-                        "structure_features__dist_to_stop_wall",
-                        "structure_features__dist_to_nearest_support",
-                        "structure_features__dist_to_nearest_resistance",
-                        "oi_features__pcr_oi",
-                        "candle_features__body_pct",
-                        "iv_features__iv_level",
-                        "greek_features__net_delta",
-                        "greek_features__aligned_net_delta",
-                        "candle_features__aligns_direction",
-                    ]
-                    feat_cols2 += [c for c in target_candidates if c in trade_df.columns]
+                    feat_cols2 += [c for c in STAGE2_TARGET_CANDIDATES if c in trade_df.columns]
 
-                    stage2_model = xgb.XGBClassifier(
-                        n_estimators=50,
-                        learning_rate=0.03,
-                        max_depth=2,
-                        reg_lambda=5.0,
-                        reg_alpha=1.0,
-                        colsample_bytree=0.6,
-                        subsample=0.7,
-                        random_state=42
+                    stage2_weights = compute_recency_sample_weights(len(trade_train_df))
+                    stage2_model = build_stage2_classifier(
+                        trade_train_df["label"],
+                        sample_weight=stage2_weights,
                     )
-                    stage2_model.fit(trade_train_df[feat_cols2], trade_train_df["label"])
+                    stage2_model.fit(
+                        trade_train_df[feat_cols2],
+                        trade_train_df["label"],
+                        sample_weight=stage2_weights,
+                    )
                     shap_model = stage2_model
                     shap_source_df = trade_train_df
                     shap_eval_df = (

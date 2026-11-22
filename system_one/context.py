@@ -45,6 +45,33 @@ class BarrierValidationError(ValueError):
     pass
 
 
+def _prior_day_position(
+    dist_pdh: Optional[float],
+    dist_pdl: Optional[float],
+) -> str:
+    """Classify snapshot spot price relative to prior day high/low."""
+    if dist_pdh is not None and dist_pdh < 0:
+        return "above_pdh"
+    if dist_pdl is not None and dist_pdl < 0:
+        return "below_pdl"
+    if dist_pdh is not None or dist_pdl is not None:
+        return "inside_prior_day_range"
+    return "unknown"
+
+
+def _directional_alignment_label(
+    value: Optional[float],
+    is_bull: bool,
+    aligned_label: str,
+    opposed_label: str,
+) -> str:
+    """Describe whether a signed market metric aligns with trade direction."""
+    if value is None or value == 0:
+        return "neutral_or_missing"
+    favors = (value > 0) if is_bull else (value < 0)
+    return aligned_label if favors else opposed_label
+
+
 def validate_barrier_geometry(
     direction: str,
     entry_price: float,
@@ -207,16 +234,27 @@ def build_context(
         nearest, source = min(candidates) if candidates else (None, None)
         margin = nearest - t1_distance if nearest is not None else None
         clear = margin > 0 if margin is not None else None
+        dist_pdh = _safe_float(structure_features.get("dist_to_pdh"))
+        dist_pdl = _safe_float(structure_features.get("dist_to_pdl"))
+        pd_position = _prior_day_position(dist_pdh, dist_pdl)
+        if clear:
+            runway_text = "No saved opposing level at or before T1; nearest saved level is beyond T1."
+        elif clear is False:
+            runway_text = "Saved opposing structure is at or before T1."
+        elif pd_position in ("above_pdh", "below_pdl"):
+            runway_text = (
+                "No saved opposing level ahead of entry "
+                "(already breaking outside prior day range)."
+            )
+        else:
+            runway_text = "Unknown; no usable saved level ahead of entry."
         structure_ctx.update({
             "nearest_opposing_level_distance_pts": nearest,
             "nearest_opposing_level_source": source,
             "runway_margin_beyond_t1_pts": margin,
             "path_to_t1_clear": clear,
-            "runway_assessment": (
-                "No saved opposing level at or before T1; nearest saved level is beyond T1."
-                if clear else "Saved opposing structure is at or before T1."
-                if clear is False else "Unknown; no usable saved level ahead of entry."
-            ),
+            "price_vs_prior_day_range": pd_position,
+            "runway_assessment": runway_text,
         })
 
     # OI Wall position relative to entry
@@ -268,21 +306,49 @@ def build_context(
             "pe_oi": _safe_int(pe.get("oi")),
         }
 
+    is_bull = direction == "BULLISH"
+    directional_alignment = {
+        "vwap_alignment": _directional_alignment_label(
+            _safe_float((candle_ctx or {}).get("vwap_distance_pct")),
+            is_bull,
+            "favorable_side_of_vwap",
+            "extended_against_vwap",
+        ),
+        "net_delta_alignment": _directional_alignment_label(
+            _safe_float((greek_ctx or {}).get("net_delta")),
+            is_bull,
+            "dealer_delta_supports_direction",
+            "dealer_delta_opposes_direction",
+        ),
+        "oi_bias_alignment": _directional_alignment_label(
+            _safe_float((oi_ctx or {}).get("oi_bias")),
+            is_bull,
+            "oi_bias_supports_direction",
+            "oi_bias_opposes_direction",
+        ),
+    }
+
     # Explicit Data Dictionary to prevent LLM hallucination on custom metrics
     feature_definitions = {
         "vol_slope_5": "Linear regression slope of volume over the last 5 bars. Positive means volume is expanding.",
         "vol_ratio_20bar": "Current volume divided by the 20-bar moving average volume.",
-        "pcr_oi": "Put-Call Ratio based on Open Interest. Higher values indicate more puts (often bearish sentiment).",
+        "pcr_oi": "Put-Call Ratio based on Open Interest. Values > 1.0 indicate more put OI than call OI.",
         "open_close_spread": "Distance between the open and close of the candle, normalized.",
         "dist_nearest_level_pct": "Distance to the nearest structural support/resistance level in percentage terms.",
         "avg_wall_distance_pct": "Average distance to massive OI walls in percentage terms.",
-        "is_green": "True if candle close >= open (Bullish candle)."
+        "is_green": "True if candle close >= open (Bullish candle).",
+        "candle.body_pct": "Candle body size as a percentage of closing price (e.g. 0.12 means 0.12% move).",
+        "wick_profile.body_pct": "Candle body divided by high-low candle range (0.0 to 1.0 fraction of bar range).",
+        "dist_to_pdh": "Signed points from spot to Prior Day High (negative means spot is already above PDH).",
+        "dist_to_pdl": "Signed points from Prior Day Low to spot (negative means spot is already below PDL).",
+        "price_vs_prior_day_range": "Whether spot is above_pdh, below_pdl, inside_prior_day_range, or unknown.",
     }
 
     # Assemble full context
     context: Dict[str, Any] = {
         "feature_definitions": feature_definitions,
         "signal": signal_ctx,
+        "directional_alignment": directional_alignment,
         "candle": candle_ctx,
         "volume": volume_ctx,
         "iv": iv_ctx,

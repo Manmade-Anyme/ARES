@@ -351,7 +351,11 @@ def process_signal(
     # Build context
     ctx_start = time.monotonic()
     try:
-        xgboost_row = _fetch_xgboost_row(supabase, signal_uuid)
+        xgboost_row = (
+            _fetch_xgboost_row(supabase, signal_uuid)
+            if os.environ.get("JEV_INCLUDE_XGBOOST_COMPARISON") == "1"
+            else None
+        )
         context = build_context(signal_row, snapshot_row, xgboost_row)
     except (BarrierValidationError, ValueError) as exc:
         _fail_job(supabase, signal_uuid, f"context_error: {exc}", owner_token)

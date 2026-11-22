@@ -54,8 +54,11 @@ def build_questions() -> Dict[str, Any]:
     return {
         "first_barrier": Choice(
             instructions=(
-                "Which event occurs first for this spot-price signal "
-                "before session close?"
+                "For this intraday NIFTY spot signal (`signal.direction`), which price barrier "
+                "is touched first before session close? Weigh `signal.reward_to_risk`, "
+                "`directional_alignment`, and `structure.path_to_t1_clear`; remember that "
+                "extended moves into opposing walls or far from VWAP often mean-revert rather "
+                "than cleanly trending."
             ),
             criteria={
                 "t1_first": (
@@ -67,7 +70,8 @@ def build_questions() -> Dict[str, Any]:
                     "touches before Target 1 (`signal.target_1`)."
                 ),
                 "neither_by_close": (
-                    "Neither barrier touches before session close."
+                    "Neither Target 1 nor stop loss touches before session close "
+                    "(only likely late in the session when targets are distant)."
                 ),
             },
         ),
@@ -76,11 +80,12 @@ def build_questions() -> Dict[str, Any]:
                 "Assuming Target 1 touched before the original stop loss, "
                 "ARES then moves the stop to `signal.post_t1_stop_price` (the entry price). "
                 "Does Target 2 (`signal.target_2`) touch before this post-T1 breakeven stop or session close? "
-                "A touch of the breakeven stop ends the trade; ignore any later Target 2 touch."
+                "Intraday NIFTY momentum frequently stalls or pulls back to entry after T1 unless "
+                "`directional_alignment` and `structure` runway remain clear."
             ),
             criteria={
-                "t2_hits": "Strong momentum likely carries price to Target 2.",
-                "t2_fails": "Momentum likely stalls, reversing to hit the breakeven stop or closing before T2.",
+                "t2_hits": "Sustained momentum and clear structural runway carry price to Target 2.",
+                "t2_fails": "Momentum stalls or mean-reverts, hitting breakeven stop or closing before T2.",
                 "insufficient_evidence": "The supplied snapshot lacks the necessary volume, OI, or structural data to make a reliable conditional prediction."
             }
         ),
@@ -104,27 +109,36 @@ def build_questions() -> Dict[str, Any]:
             },
         ),
         "price_action_strength": Score(
-            instructions="Rate the strength and clarity of the candlestick price action for the chosen direction.",
+            instructions=(
+                "Rate how strongly candlestick price action and `directional_alignment.vwap_alignment` "
+                "support the signal's direction without immediate exhaustion."
+            ),
             criteria=[
                 "Contradictory or actively hostile price action.",
-                "Weak or ambiguous candle shapes.",
+                "Weak, over-extended, or ambiguous candle shapes.",
                 "Acceptable price action but lacking standout conviction.",
-                "Strong directional conviction (e.g., clear pin-bar or engulfing).",
-                "Exceptional, textbook price action."
+                "Strong directional conviction aligned with trade thesis.",
+                "Exceptional, textbook price action with room to run."
             ]
         ),
         "structural_clarity": Score(
-            instructions="Rate how favorable the structural path (levels, runway, walls) is for the trade.",
+            instructions=(
+                "Rate how favorable the structural path (`structure.path_to_t1_clear`, "
+                "`structure.price_vs_prior_day_range`, walls) is for reaching Target 1."
+            ),
             criteria=[
                 "Blocked by immediate, heavy structure.",
                 "Significant structural friction.",
-                "Moderate runway, standard resistance/support ahead.",
+                "Moderate runway or unknown beyond prior-day range.",
                 "Clear structural runway to targets.",
                 "Wide open structural vacuum to targets."
             ]
         ),
         "confluence_rating": Score(
-            instructions="Rate the alignment of secondary factors (Volume, IV, Options OI) with the trade direction.",
+            instructions=(
+                "Rate secondary-factor alignment (`directional_alignment`, volume, IV, options OI) "
+                "with `signal.direction`. Account correctly for sign in BEARISH vs BULLISH trades."
+            ),
             criteria=[
                 "Secondary factors strongly contradict the trade.",
                 "Secondary factors lean against the trade or are missing entirely.",

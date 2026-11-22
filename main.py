@@ -1422,7 +1422,8 @@ async def run(shutdown_started=None):
                                 pdl=pdl,
                                 dte=days_to_expiry(expiry_date),
                                 is_expiry=is_expiry,
-                                direction=signal.direction.value
+                                direction=signal.direction.value,
+                                setup_type=signal.setup_type.value,
                             )
                             _attach_ml_prediction_to_signal(signal, ml_pred)
                         except Exception as pred_err:

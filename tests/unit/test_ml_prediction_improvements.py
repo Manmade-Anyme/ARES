@@ -493,5 +493,112 @@ def test_cached_trade_analytics_normalization_matches_live_fetch(tmp_path, monke
     assert captured_rows[0]["result_state"] == "SL_HIT"
 
 
+def test_build_feature_vector_and_predictor_populate_setup_type_and_aligned_vwap(monkeypatch):
+    """Verify live inference populates detector_scores, aligned VWAP, and aligned OI bias."""
+    from datetime import datetime, timezone
+    from ml_signal.features import build_feature_vector
+    from ml_signal.predictor import HybridPredictorBundle
+
+    base_feats = build_feature_vector(
+        candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000},
+        volume_history=[900] * 10,
+        iv_history=[12.0] * 10,
+        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000},
+        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000},
+        total_ce_oi=1000000,
+        total_pe_oi=1200000,
+        all_ce_oi=[100000],
+        all_pe_oi=[120000],
+        levels=[23950, 24080],
+        timestamp=datetime(2026, 8, 5, 5, 0, tzinfo=timezone.utc),
+        spot=24015.0,
+        setup_type="EXHAUSTION_REVERSAL",
+    )
+    assert base_feats["detector_scores__exhaustion_reversal"] == 1.0
+    assert base_feats["detector_scores__trend_continuation"] == 0.0
+
+    captured = []
+    class DummyModel:
+        def predict_proba(self, df):
+            captured.append(df.copy())
+            return np.array([[0.4, 0.6]])
+
+    predictor = SignalPredictor()
+    predictor.model = DummyModel()
+    predictor.feature_names = [
+        "detector_scores__exhaustion_reversal",
+        "candle_features__aligned_vwap_distance_pct",
+        "oi_features__aligned_oi_bias",
+    ]
+    res = predictor.predict_from_raw(
+        candle={"open": 24000, "high": 24020, "low": 23990, "close": 24015, "volume": 1000, "vwap": 24000},
+        volume_history=[900] * 10,
+        iv_history=[12.0] * 10,
+        atm_ce={"iv": 12.0, "delta": 0.5, "oi": 100000, "oi_change_pct": 12.0},
+        atm_pe={"iv": 12.5, "delta": -0.5, "oi": 120000, "oi_change_pct": 4.0},
+        total_ce_oi=1000000,
+        total_pe_oi=1200000,
+        all_ce_oi=[100000],
+        all_pe_oi=[120000],
+        levels=[23950, 24080],
+        timestamp=datetime(2026, 8, 5, 5, 0, tzinfo=timezone.utc),
+        spot=24015.0,
+        direction="BEARISH",
+        setup_type="EXHAUSTION_REVERSAL",
+    )
+    assert res["probability"] == 0.6
+    row = captured[0].iloc[0]
+    assert row["detector_scores__exhaustion_reversal"] == 1.0
+    assert row["candle_features__aligned_vwap_distance_pct"] < 0
+    assert row["oi_features__aligned_oi_bias"] == pytest.approx(-8.0)
+
+
+def test_option_milestone_t2_hit_labeling():
+    """T2_HIT with highest_milestone=2 resolves as label 1 even with runner fraction open."""
+    from ml_signal.labeling import classify_ares_outcome
+
+    t2_trailing = {
+        "policy_version": "option_atr_v1",
+        "highest_milestone": 2,
+        "remaining_fraction": 0.25,
+    }
+    assert classify_ares_outcome("T2_HIT", option_trailing=t2_trailing) == 1
+    assert classify_ares_outcome("SL_HIT", option_trailing=t2_trailing) is None
+
+
+def test_load_historical_backup_rows(tmp_path):
+    """Backup loader returns empty when missing and loads+parses CSVs cleanly when present."""
+    from ml_signal.train_offline import _load_historical_backup_rows
+
+    assert _load_historical_backup_rows(str(tmp_path)) == ([], {})
+
+    backup_dir = tmp_path / "reports" / "backups" / "2026-11-12"
+    backup_dir.mkdir(parents=True)
+    pd.DataFrame([
+        {
+            "trade_id": "t-1",
+            "timestamp": "2026-08-05T03:05:00Z",
+            "market_context": '{"regime": "trend"}',
+            "spot": 24000.0,
+        }
+    ]).to_csv(backup_dir / "ml_collection_pre_2026-11-12.csv", index=False)
+    pd.DataFrame([
+        {
+            "id": "t-1",
+            "result_state": "T1_HIT",
+            "pnl_points": 25.0,
+            "entry_timestamp": "2026-08-05T03:05:00Z",
+            "exit_timestamp": "2026-08-05T03:15:00Z",
+            "time_metrics_excluded": False,
+        }
+    ]).to_csv(backup_dir / "trade_analytics_pre_2026-11-12_lossless.csv", index=False)
+
+    rows, exits = _load_historical_backup_rows(str(tmp_path))
+    assert len(rows) == 1
+    assert rows[0]["market_context"] == {"regime": "trend"}
+    assert exits["t-1"]["exit_timestamp"] == "2026-08-05T03:15:00Z"
+
+
+
 
 

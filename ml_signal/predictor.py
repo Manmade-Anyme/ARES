@@ -191,6 +191,7 @@ class SignalPredictor:
         dte: Optional[int] = None,
         is_expiry: bool = False,
         direction: Optional[str] = None,
+        setup_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Build the feature vector from a raw market snapshot and score it."""
         features = build_feature_vector(
@@ -211,6 +212,7 @@ class SignalPredictor:
             dte=dte,
             is_expiry=is_expiry,
             config=self.config,
+            setup_type=setup_type,
         )
 
         # Populate direction-aligned features if direction is provided
@@ -232,6 +234,16 @@ class SignalPredictor:
                 features["candle_features__aligns_direction"] = 1.0 if (is_bull == bool(is_bull_c)) else 0.0
             else:
                 features["candle_features__aligns_direction"] = None
+
+            vwap_dist = features.get("candle_features__vwap_distance_pct")
+            features["candle_features__aligned_vwap_distance_pct"] = (
+                (vwap_dist if is_bull else -vwap_dist) if vwap_dist is not None else None
+            )
+
+            oi_bias = features.get("oi_features__oi_bias")
+            features["oi_features__aligned_oi_bias"] = (
+                (oi_bias if is_bull else -oi_bias) if oi_bias is not None else None
+            )
 
         if isinstance(self.model, HybridPredictorBundle):
             # Stage 1

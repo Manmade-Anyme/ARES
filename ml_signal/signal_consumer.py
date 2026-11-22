@@ -151,6 +151,9 @@ class SignalConsumer:
                     signal_direction = signal.get("direction")
                     if hasattr(signal_direction, "value"):
                         signal_direction = signal_direction.value
+                    signal_setup = signal.get("setup_type")
+                    if hasattr(signal_setup, "value"):
+                        signal_setup = signal_setup.value
 
                     result = self.predictor.predict_from_raw(
                         candle=candle,
@@ -170,6 +173,7 @@ class SignalConsumer:
                         dte=None,
                         is_expiry=False,
                         direction=signal_direction,
+                        setup_type=signal_setup,
                     )
 
 
