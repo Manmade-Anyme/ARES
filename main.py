@@ -301,6 +301,31 @@ def _schedule_reference_recovery(position_manager, price_fetcher):
     position_manager._reference_recovery_last = loop.time()
     position_manager._reference_recovery_task = loop.create_task(
         run_reference_recovery(position_manager, price_fetcher, analytics))
+    _schedule_stranded_exit_heal(position_manager)
+
+
+def _schedule_stranded_exit_heal(position_manager):
+    """Close recorded exits that outlived ambiguity resolution, off the hot path."""
+    healer = getattr(position_manager, "heal_stranded_option_exits", None)
+    if not callable(healer):
+        return
+    task = getattr(position_manager, "_stranded_exit_heal_task", None)
+    if isinstance(task, asyncio.Task) and not task.done():
+        return
+    loop = asyncio.get_running_loop()
+    if loop.time() - getattr(position_manager, "_stranded_exit_heal_last", 0.0) < 15:
+        return
+    position_manager._stranded_exit_heal_last = loop.time()
+
+    async def heal():
+        try:
+            healed = await healer(apply=True)
+            if healed:
+                logger.warning("Closed stranded reference exits: %s", healed)
+        except Exception as exc:
+            logger.warning("Stranded reference exit heal failed: %s", exc)
+
+    position_manager._stranded_exit_heal_task = loop.create_task(heal())
 
 
 def _schedule_quote_flush(position_manager, quote_service):
@@ -1105,6 +1130,14 @@ async def run(shutdown_started=None):
             await qs.flush(force=True)
     except Exception:
         pass
+    try:
+        # A recorded stop is authoritative even when broker execution was never
+        # attempted (0 lots / reference-only). Repair before the first poll.
+        healed = await position_manager.heal_stranded_option_exits(apply=True)
+        if healed:
+            logger.warning("Closed stranded reference exits at startup: %s", healed)
+    except Exception as exc:
+        logger.warning("Startup stranded reference exit heal failed: %s", exc)
     await _retry_option_lifecycle_outbox(position_manager)
     # Explicit paper execution: no broker account is activated by deployment.
     order_dispatcher = SignalDispatcher(OrderManager(), position_manager)

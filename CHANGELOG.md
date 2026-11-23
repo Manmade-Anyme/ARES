@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**
+  - **Root cause fixed**:
+    - Premium/index exits were deferred while candle ordering was ambiguous, then waited forever on certified tick history. For reference-only setups (`lots = 0`, `REFERENCE_TRIGGERED_NO_BROKER_FILL`) that history may never arrive, so Signal #1139 (NIFTY 25600 PE, 23 Nov 2026) recorded `STOPPED_OUT_AT_BE` at 11:08 but stayed `T1_HIT` / `OPEN` in `active_trades` and `trade_analytics`.
+  - **Lifecycle changes**:
+    - `PositionManager._recorded_terminal_option_exit` reads a definitive stop from `exit`, `protective_option_exit`, `deferred_option_exit`, an ambiguity's protective leg, or the index guard, with no `execution_status`/`lots`/broker-fill gating.
+    - `PositionManager.heal_stranded_option_exits` closes any active option trade whose recorded stop is older than 30s via the canonical `_finalize_protective_option_exit` path, preserving accounting legs, `option_pnl_points`, revision, and the alert outbox.
+    - `_reconcile_closed_option_rows` repairs rows left behind by a crash between the lifecycle commit and row closure (the RPC rejects duplicate terminal transitions).
+    - Wired at startup (`run()`), every 15s from the reference-recovery scheduler, and via `scripts/heal_reference_exits.py` (dry run by default, `--apply`).
+    - Terminal closure stops quote polling for the contract, ending `MONITORING_UNAVAILABLE` noise.
+  - **Tests**: `tests/unit/test_reference_exit_decoupling.py` covers premium BE closure after ambiguity, 0-lot execution status, grace-window deferral, index-guard BE, and half-committed repair. Full suite: 2,765 passed.
+
 - **ML Promotion Gate Unblock (`v11`) & Jev (`system_one`) Context/Prompt Improvements (`TASK-20261122`):**
   - **Root causes fixed**:
     - Offline ML promotion had stalled at `v10` after the 2026-11-12 database reset left only 25 resolved live trades (`ml_collection`: 1,124 rows), well below `WalkForwardPurgedCV` minimum sample requirements, while Stage 2 lacked direction-aligned VWAP distance and overfit noisy raw/stop-wall features.
