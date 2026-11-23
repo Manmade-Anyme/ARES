@@ -31,4 +31,5 @@
 | TASK-20261118 | 2026-11-18 | Zero-Lag Execution Path for All Milestones and Exits | Approved |
 | TASK-20261118b | 2026-11-18 | Dual-Domain Option Premium Target Triggers, Profit-Booking Mechanics, and Alert Transparency | Proposed |
 | TASK-20261122 | 2026-11-22 | ML v11 Promotion & Jev Context Decoupling | Implemented |
+| TASK-20261123 | 2026-11-23 | Decouple Option Trade Closure from Broker Execution | Implemented; PR #181 under review |
 

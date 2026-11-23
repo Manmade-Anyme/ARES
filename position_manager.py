@@ -24,6 +24,26 @@ from storage import AnalyticsLogger
 logger = logging.getLogger(__name__)
 
 _OPTION_POLICY_VERSIONS = {"option_atr_v1", "option_premium_protection_v2"}
+_TERMINAL_OPTION_EXITS = frozenset({
+    "SL_HIT",
+    "STOPPED_OUT",
+    "STOPPED_OUT_AT_BE",
+    "ATR_SL_HIT",
+    "OPTION_SL_FLOOR_HIT",
+})
+
+# In-session ambiguity resolution gets this long to certify tick ordering.
+# After it, a recorded stop is final: lifecycle closure must never depend on a
+# broker fill, lot allocation, or a provider minute history that may never arrive.
+_STRANDED_EXIT_GRACE_SECONDS = 30
+
+
+def _reason_to_stop_source(reason):
+    """Map a terminal exit reason to the stop source that produced it."""
+    return ("ATR_TRAILING" if reason == "ATR_SL_HIT" else
+            "BREAK_EVEN_COST" if reason == "STOPPED_OUT_AT_BE" else
+            "INITIAL_OPTION_SL")
+
 _OPTION_ATR_RELEVANT_EVENTS = frozenset({
     "T1_HIT",
     "OPTION_SL_RATCHETED",
@@ -2304,6 +2324,248 @@ class PositionManager:
             if before != opt.get("accounting"):
                 await self._record_option_transition(trade, None, None, datetime.now(timezone.utc).isoformat())
 
+    @staticmethod
+    def _recorded_terminal_option_exit(opt):
+        """Return the most-finalized recorded terminal exit, ignoring execution state.
+
+        Evidence can live in the finalized exit, a deferred/protective trigger,
+        an un-resolved ambiguity's protective leg, the plain exit_trigger, or an
+        observed index-guard touch. The first stop is immutable, so precedence is
+        by finality (exit > protective > deferred > ambiguity > trigger > guard).
+        """
+        if not _has_option_policy(opt):
+            return None
+        candidates = []
+        for key in ("exit", "protective_option_exit", "deferred_option_exit"):
+            item = opt.get(key)
+            if isinstance(item, dict) and item:
+                candidates.append(item)
+        for key in ("ambiguous_index_touch", "ambiguous_premium_bar", "ambiguous_premium_quote"):
+            ambiguity = opt.get(key)
+            if isinstance(ambiguity, dict):
+                item = ambiguity.get("protective_option_exit")
+                if isinstance(item, dict) and item:
+                    candidates.append(item)
+        trigger = opt.get("exit_trigger")
+        if isinstance(trigger, dict) and trigger:
+            candidates.append(trigger)
+        guard = opt.get("observed_index_guard_exit")
+        if isinstance(guard, dict) and guard:
+            candidates.append({**guard, "reason": "STOPPED_OUT_AT_BE",
+                               "stop_domain": "SPOT_INDEX"})
+        for item in candidates:
+            reason = item.get("reason") or item.get("exit_reason") or item.get("update_type")
+            if reason not in _TERMINAL_OPTION_EXITS:
+                continue
+            event_at = item.get("event_at") or item.get("detected_at")
+            if event_at is None:
+                continue
+            try:
+                event_at = parse_candle_timestamp(event_at).isoformat()
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            domain = item.get("stop_domain") or item.get("domain")
+            premium_price = item.get("option_close")
+            if premium_price is None and item.get("option_stop") is not None:
+                premium_price = item.get("price")
+            if domain not in {"OPTION_PREMIUM", "SPOT_INDEX"}:
+                domain = ("OPTION_PREMIUM" if premium_price is not None
+                          or item.get("option_stop") is not None else "SPOT_INDEX")
+            elif domain == "OPTION_PREMIUM" and premium_price is None and item.get("price") is not None:
+                # exit_trigger stores the premium mark under `price`, not
+                # `option_close`; honor its explicit domain rather than falling
+                # back to the spot entry as a SPOT_INDEX close.
+                premium_price = item.get("price")
+            price = item.get("trigger_price") or item.get("price")
+            stop = item.get("effective_stop", item.get("option_stop"))
+            return {
+                "reason": reason, "event_at": event_at, "stop_domain": domain,
+                "option_close": premium_price, "effective_stop": stop,
+                "trigger_price": price, "index_price": item.get("index_price"),
+                "received_at": item.get("received_at"),
+                "source": item.get("source") or item.get("trigger_source"),
+            }
+        return None
+
+    async def heal_stranded_option_exits(self, *, apply=False, grace_seconds=_STRANDED_EXIT_GRACE_SECONDS,
+                                         now=None):
+        """Finalize recorded exits that outlived in-session ambiguity resolution.
+
+        A premium or index stop is a market fact. Broker execution status, lot
+        allocation, and unresolved tick ordering must not leave the trade open
+        forever, so after the grace window the recorded trigger becomes the
+        canonical close in both active_trades and trade_analytics.
+        """
+        current = parse_candle_timestamp(now or datetime.now(timezone.utc))
+        healed = []
+        for trade in list(getattr(self, "active_trades", [])):
+            if not isinstance(trade, dict) or trade.get("state") in {"CLOSED", "STOPPED_OUT"}:
+                continue
+            opt = (trade.get("market_context") or {}).get("option_trailing") or {}
+            evidence = self._recorded_terminal_option_exit(opt)
+            if evidence is None:
+                continue
+            try:
+                event_at = parse_candle_timestamp(evidence["event_at"])
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if (current - event_at).total_seconds() < max(0, grace_seconds):
+                continue
+            healed.append((trade.get("id"), evidence["reason"]))
+            if apply:
+                await self._finalize_stranded_option_exit(trade, evidence)
+        return healed
+
+    async def _finalize_stranded_option_exit(self, trade, evidence):
+        """Close a trade from its recorded trigger without a broker round trip."""
+        opt = trade["market_context"]["option_trailing"]
+        reason, event_at = evidence["reason"], evidence["event_at"]
+        domain = evidence["stop_domain"]
+        opt["pending_index_observations"] = []
+        opt["observed_index_guard_exit"] = None
+        opt["deferred_option_exit"] = None
+        opt["protective_option_exit"] = None
+        for key in ("ambiguous_index_touch", "ambiguous_premium_bar", "ambiguous_premium_quote"):
+            ambiguity = opt.get(key)
+            if isinstance(ambiguity, dict):
+                ambiguity.pop("protective_option_exit", None)
+        if reason == "STOPPED_OUT_AT_BE" and evidence.get("effective_stop") is not None:
+            opt["monitoring_detail"] = (
+                f"Position closed at break-even cost basis (₹{evidence['effective_stop']}).")
+        else:
+            opt["monitoring_detail"] = f"Position closed: {reason}."
+        if opt.get("phase") == "CLOSED":
+            # The lifecycle snapshot already closed but a crash left one or
+            # both ledger rows behind. The revisioned RPC rejects new terminal
+            # transitions, so reconcile the durable rows directly.
+            return await self._reconcile_closed_option_rows(trade, evidence)
+        premium_close = evidence.get("option_close")
+        if domain == "OPTION_PREMIUM" and premium_close is not None:
+            protective = {
+                "reason": reason, "stop_domain": "OPTION_PREMIUM",
+                "event_at": event_at, "received_at": evidence.get("received_at"),
+                "option_close": float(premium_close),
+                "option_stop": evidence.get("effective_stop"),
+                "effective_stop": evidence.get("effective_stop"),
+                "stop_source": _reason_to_stop_source(reason),
+                "trigger_price": evidence.get("trigger_price") or premium_close,
+                "source": evidence.get("source") or "stranded_reference_repair",
+                "trigger_source": evidence.get("source") or "stranded_reference_repair",
+            }
+            exited_fraction = float(opt.get("remaining_fraction", 1.0)) or 1.0
+            self._finalize_protective_option_exit(trade, protective, exited_fraction=exited_fraction)
+            opt = trade["market_context"]["option_trailing"]
+            opt["exit"]["exit_reason"] = reason
+            # Owner-visible exit price is the recorded premium mark/stop, while
+            # the spot index mark remains available under exit.index_price.
+            exit_price = float(premium_close)
+        else:
+            trade["state"] = "CLOSED"
+            index_price = evidence.get("index_price")
+            if index_price is None:
+                index_price = trade.get("entry_price")
+            index_price = float(index_price)
+            exited_fraction = float(opt.get("remaining_fraction", 1.0)) or 1.0
+            opt.update(phase="CLOSED", remaining_fraction=0.0, index_guard_enabled=False,
+                       monitoring_status="CLOSED")
+            opt["exit"] = {
+                "reason": reason, "exit_reason": reason, "stop_domain": "SPOT_INDEX",
+                "event_at": event_at, "detected_at": datetime.now(timezone.utc).isoformat(),
+                "received_at": evidence.get("received_at"),
+                "index_price": index_price, "trigger_price": evidence.get("trigger_price") or index_price,
+                "exited_fraction": exited_fraction,
+            }
+            if opt.get("accounting_formula_version") == "one_lot_reference_v1":
+                self._capture_reference_leg(trade, "EXIT", index_price, event_at)
+                opt["exit"]["index_price"] = (
+                    opt["accounting"]["legs"]["EXIT"].get("spot_price") or index_price)
+            exit_price = index_price
+            # The index-guard close is also an executable stop for a confirmed
+            # v2 paper fill; the main monitor drains this durable intent. The
+            # call is a no-op for reference-only / no-fill setups.
+            self._mark_option_execution_route_pending(trade, reason, event_at, event_at, index_price)
+        exit_trigger = opt.get("exit_trigger")
+        if not isinstance(exit_trigger, dict) or not exit_trigger:
+            opt["exit_trigger"] = {
+                "domain": domain, "source": evidence.get("source") or "stranded_reference_repair",
+                "event_at": event_at, "received_at": evidence.get("received_at"),
+                "price": evidence.get("trigger_price") or exit_price,
+                "effective_stop": evidence.get("effective_stop"),
+                "reason": reason,
+            }
+        await self._record_trade_update(trade, exit_price, reason, event_at)
+        return reason
+
+    async def _reconcile_closed_option_rows(self, trade, evidence):
+        """Reconcile rows after a crash between the lifecycle commit and closure."""
+        opt = trade["market_context"]["option_trailing"]
+        reason, event_at = evidence["reason"], evidence["event_at"]
+        exit_state = opt.get("exit") if isinstance(opt.get("exit"), dict) else {}
+        exit_price = (exit_state.get("option_close") or exit_state.get("reference_exit_price")
+                      or evidence.get("option_close") or evidence.get("index_price")
+                      or exit_state.get("index_price") or trade.get("entry_price"))
+        if exit_price is None:
+            return None
+        if not exit_state:
+            opt["exit"] = {**deepcopy(evidence), "reason": reason, "exit_reason": reason}
+            exit_state = opt["exit"]
+        trade["state"] = "CLOSED"
+        opt.update(phase="CLOSED", remaining_fraction=0.0, monitoring_status="CLOSED")
+        if opt.get("accounting_formula_version") == "one_lot_reference_v1":
+            totals = self._reference_totals(trade)
+            pnl_points = totals.get("spot_total_points")
+            option_pnl_points = totals.get("option_total_points")
+        else:
+            pnl_points = self._weighted_option_index_pnl(trade, exit_price)
+            option_pnl_points = None
+        score = int(opt.get("highest_milestone", 0) or 0)
+        event_id = str(uuid.uuid5(uuid.NAMESPACE_URL, ":".join(
+            str(value) for value in (trade["id"], "STRANDED_REPAIR", reason, event_at))))
+        alerts = opt.setdefault("alert_events", {})
+        if not any(item.get("snapshot", {}).get("update_type") == reason
+                   for item in alerts.values()):
+            snapshot = {
+                "event_id": event_id, "update_type": reason, "event_time": event_at,
+                "index_price": exit_state.get("index_price") or exit_price,
+                "trade": deepcopy(trade), "option_trailing": deepcopy(opt),
+                "previous_stop": opt.get("previous_locked_option_sl"),
+                "detail": opt.get("monitoring_detail"),
+            }
+            snapshot["option_trailing"].pop("alert_events", None)
+            snapshot["trade"]["market_context"]["option_trailing"].pop("alert_events", None)
+            alerts[event_id] = {"status": "PENDING",
+                                "recorded_at": datetime.now(timezone.utc).isoformat(),
+                                "transition": reason, "snapshot": snapshot}
+        opt["revision"] = int(opt.get("revision") or 1) + 1
+        context = deepcopy(trade.get("market_context") or {})
+        context["option_trailing"] = deepcopy(opt)
+        active_update = {"state": "CLOSED", "exit_price": float(exit_price),
+                         "exit_type": reason, "exit_timestamp": event_at}
+        analytics_update = {
+            "result_state": reason, "exit_price": float(exit_price),
+            "exit_timestamp": event_at, "score": score,
+            "pnl_points": pnl_points, "option_pnl_points": option_pnl_points,
+            "market_context": context,
+        }
+
+        def write():
+            self._supabase_call(
+                lambda: self.supabase.table("active_trades").update(active_update).eq(
+                    "id", trade["id"]).execute())
+            self._supabase_call(
+                lambda: self.supabase.table("trade_analytics").update(analytics_update).eq(
+                    "id", trade["id"]).execute())
+            if (opt.get("accounting_formula_version") == "one_lot_reference_v1"
+                    and getattr(self.analytics, "_option_backend_configured", False)):
+                self._supabase_call(
+                    lambda: self.supabase.rpc(
+                        "sync_option_reference_ml_label", {"p_trade_id": str(trade["id"])}
+                    ).execute())
+
+        await asyncio.get_running_loop().run_in_executor(None, write)
+        self._cleanup_option_selection_if_terminal()
+        return reason
+
     async def resolve_reference_ambiguities_from_feed(self, tick_feed):
         """Resolve only when a feed explicitly certifies complete ordered history."""
         get_history = getattr(tick_feed, "get_complete_minute_observations", None)
@@ -2500,9 +2762,7 @@ class PositionManager:
         price = float(protective["option_close"])
         event_at = protective["event_at"]
         stop = protective.get("effective_stop", protective.get("option_stop"))
-        stop_source = protective.get("stop_source") or (
-            "ATR_TRAILING" if reason == "ATR_SL_HIT" else
-            "BREAK_EVEN_COST" if reason == "STOPPED_OUT_AT_BE" else "INITIAL_OPTION_SL")
+        stop_source = protective.get("stop_source") or _reason_to_stop_source(reason)
         source = protective.get("source") or protective.get("trigger_source") or "completed_5m_option_close"
         opt.update(phase="CLOSED", remaining_fraction=0.0, index_guard_enabled=False,
                    monitoring_status="CLOSED")
@@ -2522,10 +2782,12 @@ class PositionManager:
                                     else "EXIT_TRIGGERED_PENDING_CONFIRMATION")
         runner_points = round(price - float(opt["original_option_entry"]), 8)
         opt["exit"] = {
-            "reason": reason, "stop_domain": "OPTION_PREMIUM", "event_at": event_at,
+            "reason": reason, "exit_reason": reason, "stop_domain": "OPTION_PREMIUM",
+            "event_at": event_at,
             "detected_at": protective.get("detected_at") or datetime.now(timezone.utc).isoformat(),
             "received_at": protective.get("received_at"), "option_close": price,
-            "reference_exit_price": price, "option_stop": stop, "stop_source": stop_source,
+            "reference_exit_price": price, "option_stop": stop, "effective_stop": stop,
+            "stop_source": stop_source,
             "trigger_source": source, "trigger_price": protective.get("trigger_price", price),
             "exited_fraction": exited_fraction,
             "runner_option_points": 0.0 if reason == "STOPPED_OUT_AT_BE" else runner_points,
