@@ -178,5 +178,33 @@ async def test_reference_index_guard_exit_finalizes_with_recorded_index_price():
     assert trade["state"] == "CLOSED"
     assert opt["exit"]["stop_domain"] == "SPOT_INDEX"
     assert opt["exit"]["index_price"] == trade["entry_price"]
+    assert opt["exit"]["exited_fraction"] == 0.5
     assert pm.analytics.rows[-1]["exit_price"] == trade["entry_price"]
+    assert pm.analytics.rows[-1]["exit_reason"] == "STOPPED_OUT_AT_BE"
+
+
+@pytest.mark.asyncio
+async def test_exit_trigger_only_premium_close_is_not_misread_as_spot_index():
+    pm = _make_pm()
+    trade, opt, event_at = reference_premium_trade()
+    opt.pop("protective_option_exit")
+    opt.pop("ambiguous_index_touch")
+    # Only the exit_trigger survives: it carries `domain`/`price`, not
+    # `stop_domain`/`option_close`. A reader that ignores `domain` would
+    # misclassify this as a SPOT_INDEX close and write the spot entry price.
+    opt["exit_trigger"] = {
+        "domain": "OPTION_PREMIUM", "source": "dhan_last_trade",
+        "event_at": event_at, "price": 85.8, "effective_stop": 87.2,
+        "stop_source": "BREAK_EVEN_COST", "reason": "STOPPED_OUT_AT_BE",
+    }
+    pm.active_trades = [trade]
+    event = __import__("oi_watch_context").parse_candle_timestamp(event_at)
+
+    await pm.heal_stranded_option_exits(
+        apply=True, grace_seconds=0, now=event + timedelta(seconds=1))
+
+    assert trade["state"] == "CLOSED"
+    assert opt["exit"]["stop_domain"] == "OPTION_PREMIUM"
+    assert opt["exit"]["option_close"] == 85.8
+    assert pm.analytics.rows[-1]["exit_price"] == 85.8
     assert pm.analytics.rows[-1]["exit_reason"] == "STOPPED_OUT_AT_BE"

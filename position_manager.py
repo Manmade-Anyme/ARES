@@ -2357,13 +2357,18 @@ class PositionManager:
                 event_at = parse_candle_timestamp(event_at).isoformat()
             except (TypeError, ValueError, OverflowError, OSError):
                 continue
-            domain = item.get("stop_domain")
+            domain = item.get("stop_domain") or item.get("domain")
             premium_price = item.get("option_close")
             if premium_price is None and item.get("option_stop") is not None:
                 premium_price = item.get("price")
             if domain not in {"OPTION_PREMIUM", "SPOT_INDEX"}:
                 domain = ("OPTION_PREMIUM" if premium_price is not None
                           or item.get("option_stop") is not None else "SPOT_INDEX")
+            elif domain == "OPTION_PREMIUM" and premium_price is None and item.get("price") is not None:
+                # exit_trigger stores the premium mark under `price`, not
+                # `option_close`; honor its explicit domain rather than falling
+                # back to the spot entry as a SPOT_INDEX close.
+                premium_price = item.get("price")
             price = item.get("trigger_price") or item.get("price")
             stop = item.get("effective_stop", item.get("option_stop"))
             return {
@@ -2450,13 +2455,13 @@ class PositionManager:
             exit_price = float(premium_close)
         else:
             trade["state"] = "CLOSED"
-            opt.update(phase="CLOSED", remaining_fraction=0.0, index_guard_enabled=False,
-                       monitoring_status="CLOSED")
             index_price = evidence.get("index_price")
             if index_price is None:
                 index_price = trade.get("entry_price")
             index_price = float(index_price)
             exited_fraction = float(opt.get("remaining_fraction", 1.0)) or 1.0
+            opt.update(phase="CLOSED", remaining_fraction=0.0, index_guard_enabled=False,
+                       monitoring_status="CLOSED")
             opt["exit"] = {
                 "reason": reason, "exit_reason": reason, "stop_domain": "SPOT_INDEX",
                 "event_at": event_at, "detected_at": datetime.now(timezone.utc).isoformat(),
