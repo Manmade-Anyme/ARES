@@ -57,11 +57,13 @@ async def _run(args) -> int:
 
 
 def main() -> int:
+    from position_manager import _STRANDED_EXIT_GRACE_SECONDS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true",
                         help="write the repair (default is a dry run)")
-    parser.add_argument("--grace-seconds", type=int, default=120,
-                        help="minimum age of the recorded trigger (default: 120)")
+    parser.add_argument("--grace-seconds", type=int, default=_STRANDED_EXIT_GRACE_SECONDS,
+                        help="minimum age of the recorded trigger "
+                             f"(default: {_STRANDED_EXIT_GRACE_SECONDS})")
     args = parser.parse_args()
     if args.grace_seconds < 0:
         parser.error("--grace-seconds must be non-negative")

@@ -37,6 +37,13 @@ _TERMINAL_OPTION_EXITS = frozenset({
 # broker fill, lot allocation, or a provider minute history that may never arrive.
 _STRANDED_EXIT_GRACE_SECONDS = 30
 
+
+def _reason_to_stop_source(reason):
+    """Map a terminal exit reason to the stop source that produced it."""
+    return ("ATR_TRAILING" if reason == "ATR_SL_HIT" else
+            "BREAK_EVEN_COST" if reason == "STOPPED_OUT_AT_BE" else
+            "INITIAL_OPTION_SL")
+
 _OPTION_ATR_RELEVANT_EVENTS = frozenset({
     "T1_HIT",
     "OPTION_SL_RATCHETED",
@@ -2440,8 +2447,7 @@ class PositionManager:
                 "option_close": float(premium_close),
                 "option_stop": evidence.get("effective_stop"),
                 "effective_stop": evidence.get("effective_stop"),
-                "stop_source": ("BREAK_EVEN_COST" if reason == "STOPPED_OUT_AT_BE" else
-                                "ATR_TRAILING" if reason == "ATR_SL_HIT" else "INITIAL_OPTION_SL"),
+                "stop_source": _reason_to_stop_source(reason),
                 "trigger_price": evidence.get("trigger_price") or premium_close,
                 "source": evidence.get("source") or "stranded_reference_repair",
                 "trigger_source": evidence.get("source") or "stranded_reference_repair",
@@ -2756,9 +2762,7 @@ class PositionManager:
         price = float(protective["option_close"])
         event_at = protective["event_at"]
         stop = protective.get("effective_stop", protective.get("option_stop"))
-        stop_source = protective.get("stop_source") or (
-            "ATR_TRAILING" if reason == "ATR_SL_HIT" else
-            "BREAK_EVEN_COST" if reason == "STOPPED_OUT_AT_BE" else "INITIAL_OPTION_SL")
+        stop_source = protective.get("stop_source") or _reason_to_stop_source(reason)
         source = protective.get("source") or protective.get("trigger_source") or "completed_5m_option_close"
         opt.update(phase="CLOSED", remaining_fraction=0.0, index_guard_enabled=False,
                    monitoring_status="CLOSED")
