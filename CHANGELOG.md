@@ -10,6 +10,11 @@ All notable changes to the ARES trading system will be documented in this file.
     - Created Architecture Decision Record (`directives/adr/TASK-20261124_telegram-alert-support.md`) establishing the `telegram_alerts.py` modular layout, pure HTML entity-safe formatting, async dual-dispatch facade via `asyncio.gather(..., return_exceptions=True)`, and durable outbox status mapping.
     - Created comprehensive Operations & Integration Guide (`docs/TELEGRAM_ALERT_SETUP.md`) detailing BotFather bot provisioning, private channel creation, admin permissions, 3 reliable methods to resolve numeric `chat_id` (`-100...`), CLI curl test verification, and environment variable configuration across local `.env`, Fly.io secrets, and GitHub Actions.
     - Updated ADR index (`directives/adr/INDEX.md`) and synchronized specifications to the Obsidian project vault (`~/Documents/Obsidian/Projects/Ares/`).
+  - **Implementation**:
+    - Added `telegram_alerts.py`: HTML-escaped formatters for signals, trade lifecycle updates, watchlists, cancellations, startup banner and system errors, plus a 4000-char-truncating Bot API transport (`send_telegram_raw` / `send_telegram_raw_status`) that never raises.
+    - `alerts.py` now fans out every alert to Discord and Telegram concurrently with per-channel fault isolation; Discord remains the governing channel for the durable option lifecycle outbox, Telegram governs when Discord is unconfigured.
+    - Added `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_HEALTH_CHAT_ID` and `TELEGRAM_ALERTS_ENABLED` to `config.py` and `.env.example` (empty defaults keep headless/CI runs offline).
+    - Added `tests/unit/test_telegram_alerts.py` (64 tests, 100% branch coverage of `telegram_alerts.py`).
 
 
 - **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**

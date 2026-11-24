@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 import math
 import re
@@ -16,6 +17,29 @@ def _number(value, precision=".2f"):
         return format(number, precision) if math.isfinite(number) else "unavailable"
     except (TypeError, ValueError, OverflowError):
         return "unavailable"
+
+
+async def _fan_out(*tasks) -> bool:
+    """Run transport tasks concurrently and report if any destination succeeded.
+
+    Each ``task`` is an awaitable or ``None`` (skipped). Telegram and Discord
+    are dispatched together so neither blocks the other, and exceptions are
+    contained so one channel's failure never surfaces to the caller.
+    """
+    tasks = [t for t in tasks if t is not None]
+    if not tasks:
+        return False
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    return any(r is True for r in results if not isinstance(r, Exception))
+
+
+def _telegram_configured() -> bool:
+    """True when Telegram delivery is enabled and minimally configured."""
+    return bool(
+        getattr(settings, "telegram_alerts_enabled", True)
+        and getattr(settings, "telegram_bot_token", "")
+        and getattr(settings, "telegram_chat_id", "")
+    )
 
 
 def _option_bracket_fields(signal, *, for_discord=False):
@@ -132,13 +156,11 @@ def format_signal(signal: AresSignal, spot: float) -> str:
 {reasons_str}"""
     return msg
 
-async def send_discord(signal: AresSignal, spot: float) -> bool:
-    """
-    Formats the signal and sends it asynchronously to the configured Discord webhook using Embed Fields.
-    """
+async def _send_discord_signal_raw(signal: AresSignal, spot: float) -> bool:
+    """Discord-only transport for a signal alert (no Telegram fan-out)."""
     if not settings.discord_webhook_url:
         return False
-        
+
     is_bullish = signal.direction.value == "BULLISH"
     webhook_url = settings.discord_webhook_url
 
@@ -251,6 +273,15 @@ async def send_discord(signal: AresSignal, spot: float) -> bool:
         return False
 
 
+async def send_discord(signal: AresSignal, spot: float) -> bool:
+    """Broadcast a signal alert to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_signal
+
+    discord_task = _send_discord_signal_raw(signal, spot) if settings.discord_webhook_url else None
+    telegram_task = send_telegram_signal(signal, spot) if _telegram_configured() else None
+    return await _fan_out(discord_task, telegram_task)
+
+
 def _wall_role(bias: OIWallBias) -> str:
     return "resistance" if bias.wall_option_type == "CE" else "support"
 
@@ -330,9 +361,9 @@ def build_watchlist_payload(bias: OIWallBias, spot: float, observed_at=None) -> 
     return payload
 
 
-async def send_watchlist_alert(bias: OIWallBias, spot: float) -> bool:
-    """Direct fallback: deliver the same watch with an unavailable Jev field."""
-    if not settings.oi_wall_enable_watchlist_alert or not settings.discord_webhook_url:
+async def _send_watchlist_discord_raw(bias: OIWallBias, spot: float) -> bool:
+    """Discord-only transport for a watchlist observation."""
+    if not settings.discord_webhook_url:
         return False
     payload = build_watchlist_payload(bias, spot)
     if settings.oi_watch_jev_enabled:
@@ -356,6 +387,17 @@ async def send_watchlist_alert(bias: OIWallBias, spot: float) -> bool:
         except Exception as e:
             print(f"[-] Alerts: Failed to send watchlist alert: {e}")
             return False
+
+
+async def send_watchlist_alert(bias: OIWallBias, spot: float) -> bool:
+    """Broadcast a watchlist observation to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_watchlist
+
+    if not settings.oi_wall_enable_watchlist_alert:
+        return False
+    discord_task = _send_watchlist_discord_raw(bias, spot) if settings.discord_webhook_url else None
+    telegram_task = send_telegram_watchlist(bias, spot) if _telegram_configured() else None
+    return await _fan_out(discord_task, telegram_task)
 
 def build_cancellation_payload(event: OIWallWatchCancellation) -> dict:
     """Freeze the existing watch cancellation format for either delivery path."""
@@ -391,8 +433,8 @@ def build_cancellation_payload(event: OIWallWatchCancellation) -> dict:
     return payload
 
 
-async def send_watchlist_cancellation(event: OIWallWatchCancellation) -> bool:
-    """Close a delivered watch even if new watch alerts have since been disabled."""
+async def _send_watchlist_cancellation_discord_raw(event: OIWallWatchCancellation) -> bool:
+    """Discord-only transport for a watch cancellation."""
     if not settings.discord_webhook_url:
         return False
     payload = build_cancellation_payload(event)
@@ -404,6 +446,15 @@ async def send_watchlist_cancellation(event: OIWallWatchCancellation) -> bool:
     except Exception as exc:
         print(f"[-] Alerts: Failed to send watch cancellation: {exc}")
         return False
+
+
+async def send_watchlist_cancellation(event: OIWallWatchCancellation) -> bool:
+    """Broadcast a watch cancellation to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_cancellation
+
+    discord_task = _send_watchlist_cancellation_discord_raw(event) if settings.discord_webhook_url else None
+    telegram_task = send_telegram_cancellation(event) if _telegram_configured() else None
+    return await _fan_out(discord_task, telegram_task)
 
 
 async def dispatch_oi_wall_watch_alerts(entry_filter, spot: float, *, outbox=None, **market) -> None:
@@ -444,7 +495,7 @@ async def dispatch_oi_wall_watch_alerts(entry_filter, spot: float, *, outbox=Non
         print(f"[-] Alerts: OI watch delivery failed: {exc}")
 
 
-async def send_startup_alert(
+async def _send_startup_discord_raw(
     pdh: float,
     pdl: float,
     profile_name: str = "DEFAULT",
@@ -452,13 +503,7 @@ async def send_startup_alert(
     predictor_active: bool = False,
     predictor_model_name: str = "v1.joblib",
 ) -> None:
-    """
-    Sends a startup message to Discord with the current PDH/PDL and status.
-
-    Mirrors main.print_banner. The detector list and session string come from
-    config so the two renderings cannot drift apart again — this copy had been
-    advertising a 23:30 session and omitting Trend Continuation.
-    """
+    """Discord-only transport for the startup banner."""
     webhook_url = settings.discord_webhook_url
     if not webhook_url:
         return
@@ -492,10 +537,29 @@ async def send_startup_alert(
         except Exception as e:
             print(f"[-] Discord startup alert failed: {type(e).__name__} - {e}")
 
-async def send_error_alert(error_msg: str) -> None:
-    """
-    Sends a system alert regarding errors to Discord.
-    """
+
+async def send_startup_alert(
+    pdh: float,
+    pdl: float,
+    profile_name: str = "DEFAULT",
+    ml_active: bool = False,
+    predictor_active: bool = False,
+    predictor_model_name: str = "v1.joblib",
+) -> None:
+    """Broadcast the startup banner to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_startup
+
+    tasks = []
+    if settings.discord_webhook_url:
+        tasks.append(_send_startup_discord_raw(pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name))
+    if _telegram_configured():
+        tasks.append(send_telegram_startup(pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name))
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _send_error_discord_raw(error_msg: str) -> None:
+    """Discord-only transport for a system error alert."""
     webhook_url = settings.discord_health_webhook_url or settings.discord_webhook_url
     if not webhook_url:
         return
@@ -521,6 +585,19 @@ async def send_error_alert(error_msg: str) -> None:
             response.raise_for_status()
         except Exception as exc:
             print(f"[-] Discord error alert failed: {type(exc).__name__}")
+
+
+async def send_error_alert(error_msg: str) -> None:
+    """Broadcast a system error alert to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_error
+
+    tasks = []
+    if settings.discord_health_webhook_url or settings.discord_webhook_url:
+        tasks.append(_send_error_discord_raw(error_msg))
+    if _telegram_configured():
+        tasks.append(send_telegram_error(error_msg))
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 def trade_update_action_text(update_type: str, trade: dict) -> str:
     """The human sentence describing one trade state change.
@@ -848,32 +925,52 @@ def render_option_lifecycle_event(event: dict) -> dict:
 
 
 async def send_option_lifecycle_event(event: dict) -> str:
-    """Send once; caller durably acknowledges transport outcome.
+    """Broadcast a committed lifecycle snapshot to Discord and Telegram.
 
-    Monitoring alerts are silenced on Discord per user configuration.
+    Returns ``DELIVERED``, ``FAILED``, or ``AMBIGUOUS`` for the durable outbox.
+    Discord is the primary audit trail: when configured, its result dictates the
+    outbox status while Telegram rides along concurrently. When only Telegram is
+    configured, Telegram's outcome governs. Monitoring alerts stay silent.
     """
     kind = event.get("type") or event.get("update_type")
     if kind in {"MONITORING_UNAVAILABLE", "MONITORING_RESTORED"}:
         return "DELIVERED"
 
-    if not settings.discord_webhook_url:
+    from telegram_alerts import send_telegram_lifecycle_event
+
+    discord_configured = bool(settings.discord_webhook_url)
+    telegram_configured = _telegram_configured()
+    if not discord_configured and not telegram_configured:
         return "FAILED"
-    payload = render_option_lifecycle_event(event)
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.post(settings.discord_webhook_url, json=payload)
-            response.raise_for_status()
-        return "DELIVERED"
-    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout, httpx.HTTPStatusError):
-        return "FAILED"
-    except (httpx.TimeoutException, httpx.TransportError):
-        return "AMBIGUOUS"
+
+    async def _discord_leg() -> str:
+        payload = render_option_lifecycle_event(event)
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(settings.discord_webhook_url, json=payload)
+                response.raise_for_status()
+            return "DELIVERED"
+        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout, httpx.HTTPStatusError):
+            return "FAILED"
+        except (httpx.TimeoutException, httpx.TransportError):
+            return "AMBIGUOUS"
+
+    if discord_configured:
+        discord_task = _discord_leg()
+        telegram_task = send_telegram_lifecycle_event(event) if telegram_configured else None
+        results = await asyncio.gather(
+            *[t for t in (discord_task, telegram_task) if t is not None],
+            return_exceptions=True,
+        )
+        discord_result = results[0]
+        return discord_result if not isinstance(discord_result, Exception) else "AMBIGUOUS"
+
+    telegram_result = await send_telegram_lifecycle_event(event)
+    return telegram_result if not isinstance(telegram_result, Exception) else "AMBIGUOUS"
 
 
-async def send_trade_update(trade: dict, spot: float, update_type: str) -> None:
-    """
-    Sends an alert when an active trade state changes using embeds (e.g., T1 Hit, Trailing Stop triggered, SL Hit).
-    """
+async def _send_trade_update_discord_raw(trade: dict, spot: float, update_type: str) -> None:
+    """Discord-only transport for a trade lifecycle update."""
     if not settings.discord_webhook_url:
         return
 
@@ -885,6 +982,19 @@ async def send_trade_update(trade: dict, spot: float, update_type: str) -> None:
             response.raise_for_status()
         except Exception as e:
             print(f"[-] Discord trade update alert failed: {type(e).__name__} - {e}")
+
+
+async def send_trade_update(trade: dict, spot: float, update_type: str) -> None:
+    """Broadcast a trade lifecycle update to Discord and Telegram concurrently."""
+    from telegram_alerts import send_telegram_trade_update
+
+    tasks = []
+    if settings.discord_webhook_url:
+        tasks.append(_send_trade_update_discord_raw(trade, spot, update_type))
+    if _telegram_configured():
+        tasks.append(send_telegram_trade_update(trade, spot, update_type))
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def send_monitoring_alert(trade: dict, spot: float, status: str, detail: str = "") -> None:

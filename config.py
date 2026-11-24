@@ -13,6 +13,13 @@ class Secrets(BaseSettings):
     discord_webhook_url: str = ""
     discord_health_webhook_url: str | None = None
 
+    # Telegram Bot API credentials (empty defaults keep headless/CI runs offline).
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    telegram_health_chat_id: str = ""
+    # Master switch for Telegram alert broadcasting (env: TELEGRAM_ALERTS_ENABLED).
+    telegram_alerts_enabled: bool = True
+
     supabase_url: str = ""
     supabase_key: str = ""
     supabase_service_role_key: str = ""
