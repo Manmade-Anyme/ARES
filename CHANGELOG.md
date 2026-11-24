@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Dual-Channel Signal Broadcasting & Telegram Alert Support Architecture (`TASK-20261124`):**
+  - **PM & Architecture Specifications**:
+    - Created PM Directive (`directives/TASK-20261124_telegram-alert-support.md`) outlining 1:1 message parity with Discord, concurrent dual-channel broadcasting, non-blocking fault isolation, and phased client rollout.
+    - Created Architecture Decision Record (`directives/adr/TASK-20261124_telegram-alert-support.md`) establishing the `telegram_alerts.py` modular layout, pure HTML entity-safe formatting, async dual-dispatch facade via `asyncio.gather(..., return_exceptions=True)`, and durable outbox status mapping.
+    - Created comprehensive Operations & Integration Guide (`docs/TELEGRAM_ALERT_SETUP.md`) detailing BotFather bot provisioning, private channel creation, admin permissions, 3 reliable methods to resolve numeric `chat_id` (`-100...`), CLI curl test verification, and environment variable configuration across local `.env`, Fly.io secrets, and GitHub Actions.
+    - Updated ADR index (`directives/adr/INDEX.md`) and synchronized specifications to the Obsidian project vault (`~/Documents/Obsidian/Projects/Ares/`).
+
+
 - **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**
   - **Root cause fixed**:
     - Premium/index exits were deferred while candle ordering was ambiguous, then waited forever on certified tick history. For reference-only setups (`lots = 0`, `REFERENCE_TRIGGERED_NO_BROKER_FILL`) that history may never arrive, so Signal #1139 (NIFTY 25600 PE, 23 Nov 2026) recorded `STOPPED_OUT_AT_BE` at 11:08 but stayed `T1_HIT` / `OPEN` in `active_trades` and `trade_analytics`.
