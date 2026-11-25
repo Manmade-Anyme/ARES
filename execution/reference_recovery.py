@@ -92,6 +92,19 @@ def _merge_minutes(old, new, *, preserve=()):
     return [rows[at] for at in sorted(retained)]
 
 
+def missing_reference_legs(option, accounting=None):
+    """Return missing spot/option price tuples for required closed-trade legs."""
+    legs = (accounting or {}).get("legs") or {}
+    highest = option.get("highest_milestone") or 0
+    required = ["EXIT"] + (["T1"] if highest >= 1 else []) + (["T2"] if highest >= 2 else [])
+    return tuple(
+        (name, leg.get("spot_price") is None, leg.get("option_price") is None)
+        for name in required
+        for leg in [legs.get(name) or {}]
+        if leg.get("spot_price") is None or leg.get("option_price") is None
+    )
+
+
 def _complete_after_correction(row, option, accounting):
     """Mirror the incomplete-scan predicates to adjust for removed rows."""
     if option.get("original_option_entry") is None:
@@ -99,11 +112,7 @@ def _complete_after_correction(row, option, accounting):
     for market, column in (("spot", "pnl_points"), ("option", "option_pnl_points")):
         if row.get(column) is None and accounting.get(market + "_total_points") is None:
             return False
-    legs = accounting.get("legs") or {}
-    highest = option.get("highest_milestone") or 0
-    required = ["EXIT"] + (["T1"] if highest >= 1 else []) + (["T2"] if highest >= 2 else [])
-    return all((legs.get(name) or {}).get(market + "_price") is not None
-               for name in required for market in ("spot", "option"))
+    return not missing_reference_legs(option, accounting)
 
 
 def _sync_corrected_trade(manager, trade_id, accounting, opt, result):

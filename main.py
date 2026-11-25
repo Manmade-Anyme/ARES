@@ -276,6 +276,8 @@ async def _replay_spot_atr_with_ticks(candles, position_manager, index_ticks):
 
 def _reference_recovery_signature(position_manager, price_fetcher):
     """Identify pending reference-accounting work, including closed-bar updates."""
+    from execution.reference_recovery import missing_reference_legs
+
     watch_candles = getattr(price_fetcher, "watch_candles", None)
     latest_completed_candle = None
     if isinstance(watch_candles, (list, tuple)):
@@ -293,14 +295,7 @@ def _reference_recovery_signature(position_manager, price_fetcher):
         legs = accounting.get("legs") or {}
         leg_keys = tuple(sorted(legs))
         if option.get("phase") == "CLOSED" or trade.get("state") in {"CLOSED", "STOPPED_OUT"}:
-            highest = option.get("highest_milestone") or 0
-            required = ["EXIT"] + (["T1"] if highest >= 1 else []) + (["T2"] if highest >= 2 else [])
-            missing = tuple(
-                (name, leg.get("spot_price") is None, leg.get("option_price") is None)
-                for name in required
-                for leg in [legs.get(name) or {}]
-                if leg.get("spot_price") is None or leg.get("option_price") is None
-            )
+            missing = missing_reference_legs(option, accounting)
             if (missing or accounting.get("spot_total_points") is None
                     or accounting.get("option_total_points") is None):
                 has_incomplete_closed = True
@@ -325,13 +320,19 @@ def _schedule_reference_recovery(position_manager, price_fetcher):
     recovery_running = task is not None and not task.done()
     if not recovery_running:
         loop = asyncio.get_running_loop()
+        now = loop.time()
         last = getattr(position_manager, "_reference_recovery_last", 0.0)
-        cooldown = 5 if has_incomplete_closed else 60
-        if (signature != getattr(position_manager, "_reference_recovery_signature", None)
-                or loop.time() - last >= cooldown):
+        signature_changed = signature != getattr(position_manager, "_reference_recovery_signature", None)
+        if signature_changed and has_incomplete_closed:
+            position_manager._reference_recovery_fast_until = now + 65.0
+        elif not has_incomplete_closed:
+            position_manager._reference_recovery_fast_until = 0.0
+        fast_until = getattr(position_manager, "_reference_recovery_fast_until", 0.0)
+        cooldown = 5 if (has_incomplete_closed and now < fast_until) else 60
+        if signature_changed or now - last >= cooldown:
             from execution.reference_recovery import run_reference_recovery
             position_manager._reference_recovery_signature = signature
-            position_manager._reference_recovery_last = loop.time()
+            position_manager._reference_recovery_last = now
             position_manager._reference_recovery_task = loop.create_task(
                 run_reference_recovery(position_manager, price_fetcher, analytics))
             recovery_running = True
@@ -1407,16 +1408,10 @@ async def run(shutdown_started=None):
                 try:
                     from quote_service import get_quote_service
                     qs = get_quote_service()
-                    chain_observed_at = candle.timestamp if candle else datetime_module.datetime.now(timezone.utc)
-                    chain_source = "completed_candle" if candle else "dhan_option_chain"
-                    if not candle:
-                        _record_reference_spot_quote(
-                            position_manager, spot, chain_observed_at, chain_source
-                        )
                     qs.record_spot_quote(
                         spot,
-                        chain_observed_at,
-                        source=chain_source,
+                        candle.timestamp,
+                        source="completed_candle",
                     )
                     _schedule_quote_flush(position_manager, qs)
                     _schedule_selected_option_quote(

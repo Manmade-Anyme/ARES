@@ -2131,6 +2131,8 @@ class PositionManager:
                            ("spot_minutes", spot_minutes), ("spot_quotes", spot_quotes)):
             if value is not None:
                 cache[key] = deepcopy(value)
+        if spot_minutes is not None:
+            self._reference_spot_candle_fingerprint = None
         self._reference_price_evidence = cache
 
     @staticmethod
@@ -2192,11 +2194,22 @@ class PositionManager:
         ]
         if not incoming:
             return False
+        preserve = self._reference_preserve_minutes()
+        fingerprint = (
+            tuple(
+                (row.get("timestamp"), row.get("sampled_at"), row.get("complete"))
+                for row in incoming
+            ),
+            frozenset(preserve),
+        )
+        if fingerprint == getattr(self, "_reference_spot_candle_fingerprint", None):
+            return False
         from execution.reference_recovery import _merge_minutes
 
         cache = dict(getattr(self, "_reference_price_evidence", {}) or {})
         existing = list(cache.get("spot_minutes") or [])
-        merged = _merge_minutes(existing, incoming, preserve=self._reference_preserve_minutes())
+        merged = _merge_minutes(existing, incoming, preserve=preserve)
+        self._reference_spot_candle_fingerprint = fingerprint
         if merged == existing:
             return False
         cache["spot_minutes"] = merged

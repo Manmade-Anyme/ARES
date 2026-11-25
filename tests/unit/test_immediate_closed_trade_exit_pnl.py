@@ -140,6 +140,8 @@ def test_record_reference_spot_candles_merges_valid_bars_without_aging():
     }
     assert pm.record_reference_spot_candles([superseded]) is True
     assert pm._reference_price_evidence["spot_minutes"][0]["complete"] is False
+    # Unchanged candle snapshot short-circuits cleanly on subsequent ticks.
+    assert pm.record_reference_spot_candles([superseded]) is False
 
 
 @pytest.mark.asyncio
@@ -466,3 +468,18 @@ async def test_incomplete_closed_trade_retries_after_short_cooldown_without_wait
     main._schedule_reference_recovery(pm, fetcher)
     await pm._reference_recovery_task
     assert len(calls) == 2
+
+    # After the 65s fast burst window expires without new bar changes, cooldown returns to 60s.
+    fake_clock[0] = 172.0
+    main._schedule_reference_recovery(pm, fetcher)
+    await pm._reference_recovery_task
+    assert len(calls) == 3
+
+    fake_clock[0] = 180.0
+    main._schedule_reference_recovery(pm, fetcher)
+    assert len(calls) == 3
+
+    fake_clock[0] = 233.0
+    main._schedule_reference_recovery(pm, fetcher)
+    await pm._reference_recovery_task
+    assert len(calls) == 4

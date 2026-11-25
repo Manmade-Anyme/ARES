@@ -12,7 +12,7 @@ Investigated Trade `#9433` (`signal_id=667`, `BEARISH`, `2026-11-25`):
 - Added `PositionManager.record_reference_spot_candles` and `_append_reference_spot_quote` in `position_manager.py`, wired into `update_option_market_events`, `update_atr_trailing`, and `main._monitor_completed_atr` so completed provenance-bearing 1m spot bars are immediately available for exit settlement.
 - Added `main._latest_feed_observation` and `main._record_reference_spot_quote` so non-batch WS observations (`_sleep_with_tick_exits`), REST LTP (`_monitor_rest_without_candle`), and chain fallback spots reach `PositionManager`'s quote evidence before exit checks run.
 - Updated `execution/reference_recovery.py::run_reference_recovery` to fulfill spot minutes from local `fetcher.watch_candles` without unnecessary Dhan API calls and sync committed corrections back into `manager.active_trades`.
-- Updated `main._schedule_reference_recovery` to wake immediately on newly completed `watch_candles` bars and retry incomplete closed trades on a 5s cooldown ahead of `run_option_reference_capture`.
+- Updated `main._schedule_reference_recovery` (reusing `missing_reference_legs`) to wake immediately on newly completed `watch_candles` bars and retry incomplete closed trades inside a bounded 65s fast-retry window (5s cooldown, then 60s) ahead of `run_option_reference_capture`.
 - Verified: 6 new regressions in `tests/unit/test_immediate_closed_trade_exit_pnl.py`, full suite `2,786 passed` (48 subtests), `system_one` 100.00% coverage (`442 passed`), `ruff`/`mypy` clean.
 
 ## 2026-11-25 · Option ATR Seed & Contiguity Recovery Across Prior-Session Illiquid Gaps (TASK-20261125)
