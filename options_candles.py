@@ -269,6 +269,24 @@ def aggregate_minute_candles_to_5m(
 aggregate_to_5min = aggregate_minute_candles_to_5m
 
 
+def contiguous_option_segments(candles: Sequence[OptionCandle]) -> List[List[OptionCandle]]:
+    """Split option candles into maximal contiguous runs across supported session opens."""
+    segments: List[List[OptionCandle]] = []
+    for bar in sorted(candles, key=lambda value: value.start_time):
+        if segments:
+            previous = segments[-1][-1]
+            overnight = (bar.start_time.date() > previous.start_time.date()
+                         and previous.end_time.time() in (time(15, 30), time(15, 40))
+                         and bar.start_time.time() == time(9, 15))
+            if bar.start_time != previous.end_time and not overnight:
+                segments.append([bar])
+                continue
+            segments[-1].append(bar)
+        else:
+            segments.append([bar])
+    return segments
+
+
 def contiguous_option_candles(candles: Sequence[OptionCandle]) -> List[OptionCandle]:
     """Return the continuous prefix; a missing in-session bar blocks advancement.
 
@@ -276,17 +294,8 @@ def contiguous_option_candles(candles: Sequence[OptionCandle]) -> List[OptionCan
     Missing tail/head bars across sessions also require backfill. Holiday dates do
     not reset the indicator or require synthetic zero-volume candles.
     """
-    contiguous: List[OptionCandle] = []
-    for bar in sorted(candles, key=lambda value: value.start_time):
-        if contiguous:
-            previous = contiguous[-1]
-            overnight = (bar.start_time.date() > previous.start_time.date()
-                         and previous.end_time.time() in (time(15, 30), time(15, 40))
-                         and bar.start_time.time() == time(9, 15))
-            if bar.start_time != previous.end_time and not overnight:
-                break
-        contiguous.append(bar)
-    return contiguous
+    segments = contiguous_option_segments(candles)
+    return segments[0] if segments else []
 
 
 def expected_completed_option_bar_end(observed_at: datetime) -> Optional[datetime]:
