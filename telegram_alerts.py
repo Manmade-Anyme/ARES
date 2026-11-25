@@ -86,12 +86,48 @@ def _chat_id(health: bool = False) -> str:
 # Transport
 # ---------------------------------------------------------------------------
 
+_HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z0-9]+)[^>]*>")
+
+
+def _open_html_tags(fragment: str) -> list[str]:
+    stack: list[str] = []
+    for closing, name in _HTML_TAG_RE.findall(fragment):
+        if closing:
+            if stack and stack[-1] == name:
+                stack.pop()
+        else:
+            stack.append(name)
+    return stack
+
+
+def _truncate_html(
+    html_text: str,
+    max_len: int = MAX_MESSAGE_LENGTH,
+    tail: str = TRUNCATION_TAIL,
+) -> str:
+    """Truncate HTML while closing any open tags so Telegram never returns 400."""
+    if len(html_text) <= max_len:
+        return html_text
+    limit = max(0, max_len - len(tail))
+    while True:
+        snippet = html_text[:limit]
+        last_lt = snippet.rfind("<")
+        if last_lt > snippet.rfind(">"):
+            snippet = snippet[:last_lt]
+        last_amp = snippet.rfind("&")
+        if last_amp > snippet.rfind(";") and len(snippet) - last_amp <= 10:
+            snippet = snippet[:last_amp]
+        closing = "".join(f"</{tag}>" for tag in reversed(_open_html_tags(snippet))) + tail
+        if len(snippet) + len(closing) <= max_len or limit == 0:
+            return snippet + closing
+        limit = max(0, max_len - len(closing))
+
+
 def _build_send_request(bot_token: str, chat_id: str, html_text: str):
     """Return (url, payload) for a sendMessage POST, or None if not sendable."""
     if not bot_token or not chat_id or not html_text:
         return None
-    if len(html_text) > MAX_MESSAGE_LENGTH:
-        html_text = html_text[: MAX_MESSAGE_LENGTH - len(TRUNCATION_TAIL)] + TRUNCATION_TAIL
+    html_text = _truncate_html(html_text)
     url = TELEGRAM_SEND_MESSAGE.format(token=bot_token)
     payload = {
         "chat_id": chat_id,
@@ -176,6 +212,13 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     is_bullish = signal.direction.value == "BULLISH"
     emoji = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
     when = (now or datetime.now(IST)).strftime("%d-%b-%Y %H:%M:%S")
+    time_str = f"{when} IST"
+    option_context = (getattr(signal, "market_context", None) or {}).get("option_trailing") or {}
+    if option_context.get("policy_version") in {"option_atr_v1", "option_premium_protection_v2"}:
+        signal_time = getattr(signal, "timestamp", None)
+        if isinstance(signal_time, datetime) and signal_time.tzinfo is None:
+            signal_time = signal_time.replace(tzinfo=IST)
+        time_str = _lifecycle_event_time(signal_time)
 
     sl_val = getattr(signal, "stop_loss", 0.0)
     sl_line = f"<b>{sl_val:.2f}</b> (Spot Ref)" if isinstance(sl_val, (int, float)) else f"<b>{sl_val}</b> (Spot Ref)"
@@ -193,7 +236,7 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     lines = [
         f"{emoji} <b>#{sig_id} SIGNAL DETECTED: {_esc(signal.setup_type.value)} ({_esc(signal.direction.value)})</b>",
         "",
-        f"🕒 <b>Time:</b> {when} IST",
+        f"🕒 <b>Time:</b> {_esc(time_str)}",
         f"📍 <b>Spot:</b> <b>{_esc(_number(spot))}</b>",
         f"⚡ <b>Trade:</b> <b>{_esc(signal.strike_to_trade)} {_esc(signal.option_type)}</b>",
         f"⭐ <b>Confidence:</b> <b>{_esc(signal.confidence)}</b>",

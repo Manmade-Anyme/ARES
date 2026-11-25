@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import html
 import logging
 import math
 import os
+import re
 from threading import Event, Thread
 import time
 from typing import Any, Callable
@@ -121,14 +123,76 @@ def _finish_delivery(client: Any, event_id: str, token: str, status: str, is_can
     return False
 
 
-def deliver_watch(client: Any, row: dict, *, webhook_url: str | None = None) -> str:
+def _telegram_target(bot_token: str | None = None, chat_id: str | None = None) -> tuple[str, str]:
+    if bot_token is not None or chat_id is not None:
+        token, chat = bot_token or "", chat_id or ""
+        return (token, chat) if token and chat else ("", "")
+    from config import settings
+
+    if not getattr(settings, "telegram_alerts_enabled", True):
+        return "", ""
+    token = getattr(settings, "telegram_bot_token", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    chat = getattr(settings, "telegram_chat_id", "") or os.environ.get("TELEGRAM_CHAT_ID", "")
+    return (token, chat) if token and chat else ("", "")
+
+
+def _embed_to_telegram_html(payload: dict) -> str:
+    embeds = payload.get("embeds") or []
+    if not embeds:
+        lines = [html.escape(str(payload.get("content") or ""))]
+    else:
+        embed = embeds[0]
+        lines = []
+        if embed.get("title"):
+            lines.append(f"<b>{html.escape(str(embed['title']))}</b>")
+        for field in embed.get("fields") or []:
+            name = html.escape(str(field.get("name", "")))
+            val = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(str(field.get("value", ""))))
+            lines.append(f"<b>{name}:</b> {val}" if name else val)
+    text = "\n".join(lines)
+    if len(text) > 4000:
+        cut = text[:3980].rsplit("\n", 1)[0]
+        text = cut + "\n...[truncated]"
+    return text
+
+
+def _post_telegram_watch(http: httpx.Client, token: str, chat_id: str, payload: dict) -> tuple[str, float]:
+    response = http.post(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        json={
+            "chat_id": chat_id,
+            "text": _embed_to_telegram_html(payload),
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        },
+    )
+    if response.status_code == 200 and response.json().get("ok") is True:
+        return "SENT", 0.0
+    if response.status_code == 429:
+        retry_after = float(response.json().get("parameters", {}).get("retry_after", 5))
+        if not math.isfinite(retry_after) or retry_after < 0:
+            raise ValueError("Invalid retry-after")
+        return "RETRY", retry_after
+    return "UNKNOWN", 0.0
+
+
+def deliver_watch(
+    client: Any,
+    row: dict,
+    *,
+    webhook_url: str | None = None,
+    telegram_bot_token: str | None = None,
+    telegram_chat_id: str | None = None,
+) -> str:
     """Send the claimed immutable payload once, or archive an ambiguous outcome.
 
-    Only Discord's explicit 429 rejection authorizes a later retry. Accepted
-    messages require the wait=true response and a Discord message ID.
+    Only explicit 429 rejection authorizes a later retry. Discord acceptance
+    requires wait=true and a message ID; Telegram acceptance requires HTTP 200
+    and ok=true. Neither channel failure blocks the other.
     """
-    url = webhook_url or WEBHOOK_URL
-    if not url:
+    url = webhook_url if webhook_url is not None else WEBHOOK_URL
+    tg_token, tg_chat = _telegram_target(telegram_bot_token, telegram_chat_id)
+    if not url and not tg_token:
         return "NONE"
     cancellation = bool(row.get("is_cancellation"))
     token = str(uuid.uuid4())
@@ -156,6 +220,14 @@ def deliver_watch(client: Any, row: dict, *, webhook_url: str | None = None) -> 
             if remaining <= 0:
                 raise TimeoutError("delivery_deadline")
             http.timeout = httpx.Timeout(min(5.0, remaining))
+            if not url:
+                status, retry_after = _post_telegram_watch(http, tg_token, tg_chat, payload)
+                return status if _finish_delivery(client, row["event_id"], token, status, cancellation, retry_after) else "UNKNOWN"
+            if tg_token:
+                try:
+                    _post_telegram_watch(http, tg_token, tg_chat, payload)
+                except Exception:
+                    logger.warning("Telegram watch delivery failed for %s", row["event_id"])
             response = http.post(url, params={"wait": "true"}, json=payload,
                                  headers={"Content-Type": "application/json"})
         status, retry_after = "UNKNOWN", 0.0

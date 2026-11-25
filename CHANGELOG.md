@@ -21,10 +21,11 @@ All notable changes to the ARES trading system will be documented in this file.
     - Created comprehensive Operations & Integration Guide (`docs/TELEGRAM_ALERT_SETUP.md`) detailing BotFather bot provisioning, private channel creation, admin permissions, 3 reliable methods to resolve numeric `chat_id` (`-100...`), CLI curl test verification, and environment variable configuration across local `.env`, Fly.io secrets, and GitHub Actions.
     - Updated ADR index (`directives/adr/INDEX.md`) and synchronized specifications to the Obsidian project vault (`~/Documents/Obsidian/Projects/Ares/`).
   - **Implementation**:
-    - Added `telegram_alerts.py`: HTML-escaped formatters for signals, trade lifecycle updates, watchlists, cancellations, startup banner and system errors, plus a 4000-char-truncating Bot API transport (`send_telegram_raw` / `send_telegram_raw_status`) that never raises.
-    - `alerts.py` now fans out every alert to Discord and Telegram concurrently with per-channel fault isolation; Discord remains the governing channel for the durable option lifecycle outbox, Telegram governs when Discord is unconfigured.
+    - Added `telegram_alerts.py`: HTML-escaped formatters for signals (including option-policy `signal.timestamp` parity), trade lifecycle updates, watchlists, cancellations, startup banner and system errors, plus tag-aware 4000-char HTML truncation (`_truncate_html`) and exception-contained Bot API transport (`send_telegram_raw` / `send_telegram_raw_status`).
+    - `alerts.py` and `position_manager.py` dispatch stateless and option-lifecycle alerts independently to Discord and Telegram: per-channel outbox outcomes persist in `detail` so retries target only failed channels without duplicating or dropping either destination, and `dispatch_oi_wall_watch_alerts` queues watches whenever either Discord or Telegram is configured.
+    - `system_one/watch_consumer.py` independently delivers ready OI-wall watches and cancellations to both Discord and Telegram without cross-channel blocking.
     - Added `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_HEALTH_CHAT_ID` and `TELEGRAM_ALERTS_ENABLED` to `config.py` and `.env.example` (empty defaults keep headless/CI runs offline), and isolated `tests/conftest.py` alert settings from local `.env` credentials.
-    - Added `tests/unit/test_telegram_alerts.py` (67 tests, 100% branch coverage of `telegram_alerts.py`).
+    - Added unit tests in `tests/unit/test_telegram_alerts.py` (71 tests, 100% branch coverage of `telegram_alerts.py`), `tests/unit/test_task211_watch_app.py`, and `tests/unit/test_task211_watch_consumer.py`.
 
 
 - **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**

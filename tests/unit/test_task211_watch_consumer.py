@@ -358,3 +358,81 @@ def test_stop_after_poll_does_not_dispatch(monkeypatch):
     threads=worker.start_watch_workers(stop,StoppingDB)
     for thread in threads: thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
+
+
+def test_telegram_target_and_embed_html_rendering(monkeypatch):
+    from config import settings
+
+    assert worker._telegram_target("", "") == ("", "")
+    assert worker._telegram_target("tok", "chat") == ("tok", "chat")
+    monkeypatch.setattr(settings, "telegram_alerts_enabled", False)
+    assert worker._telegram_target() == ("", "")
+    monkeypatch.setattr(settings, "telegram_alerts_enabled", True)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-tok")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "env-chat")
+    assert worker._telegram_target() == ("env-tok", "env-chat")
+
+    plain = worker._embed_to_telegram_html({"content": "Alert <ready & safe>"})
+    assert plain == "Alert &lt;ready &amp; safe&gt;"
+    assert worker._embed_to_telegram_html({"embeds": [{"fields": [{"name": "W", "value": "v"}]}]}) == "<b>W:</b> v"
+    long_fields = [{"name": "", "value": "val **b** " + ("x" * 200)} for _ in range(25)]
+    html_out = worker._embed_to_telegram_html({"embeds": [{"title": "T&1", "fields": long_fields}]})
+    assert html_out.startswith("<b>T&amp;1</b>")
+    assert len(html_out) <= 4000
+    assert html_out.endswith("\n...[truncated]")
+
+
+@pytest.mark.parametrize("response,status", [
+    (httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}), "SENT"),
+    (httpx.Response(200, json={"ok": False}), "UNKNOWN"),
+    (httpx.Response(429, json={"parameters": {"retry_after": 3}}), "RETRY"),
+    (httpx.Response(500), "UNKNOWN"),
+])
+def test_telegram_only_watch_delivery_outcomes(monkeypatch, formatter, response, status):
+    monkeypatch.setattr(worker, "WEBHOOK_URL", "")
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": [{"name": "Wall", "value": "**25900 PE**"}]}]})
+    db = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    http = FakeHTTP(response)
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http)
+    result = worker.deliver_watch(db, watch(), telegram_bot_token="bot-tok", telegram_chat_id="-100123")
+    assert result == status
+    assert http.sent[0][0] == "https://api.telegram.org/botbot-tok/sendMessage"
+    assert http.sent[0][1]["json"]["parse_mode"] == "HTML"
+    if status == "RETRY":
+        assert db.calls[-1][1]["p_retry_after_seconds"] == 3.0
+
+
+def test_telegram_watch_invalid_retry_after_and_dual_channel_isolation(monkeypatch, formatter):
+    monkeypatch.setattr(worker, "WEBHOOK_URL", "")
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": []}]})
+    db = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    bad_http = FakeHTTP(httpx.Response(429, json={"parameters": {"retry_after": -1}}))
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: bad_http)
+    assert worker.deliver_watch(db, watch(), telegram_bot_token="bot-tok", telegram_chat_id="-100123") == "UNKNOWN"
+
+    # Both Discord + Telegram: Telegram failure is isolated and Discord still finishes SENT.
+    calls = []
+
+    class DualHTTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            calls.append(url)
+            if "api.telegram.org" in url:
+                raise httpx.ReadTimeout("tg timeout")
+            return httpx.Response(200, json={"id": "discord-msg-1"})
+
+    db2 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: DualHTTP())
+    res = worker.deliver_watch(
+        db2, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res == "SENT"
+    assert calls == ["https://api.telegram.org/botbot-tok/sendMessage", "https://discord.invalid/hook"]

@@ -1,4 +1,5 @@
 import asyncio
+from contextvars import ContextVar
 import httpx
 import math
 import re
@@ -6,6 +7,8 @@ from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 from models import AresSignal, OIWallBias, OIWallWatchCancellation
 from config import settings, detector_names, SESSION_DISPLAY
+
+_OUTBOX_CHANNEL_CONTEXT: ContextVar[dict | None] = ContextVar("outbox_channels", default=None)
 
 
 def _number(value, precision=".2f"):
@@ -466,7 +469,8 @@ async def dispatch_oi_wall_watch_alerts(entry_filter, spot: float, *, outbox=Non
                 outbox.submit_transition(event.event_id, event.action, payload)
                 entry_filter.acknowledge_watch_lifecycle(event)
             observation = entry_filter.latest_watch_observation
-            if observation is not None and settings.oi_wall_enable_watchlist_alert and settings.discord_webhook_url:
+            if (observation is not None and settings.oi_wall_enable_watchlist_alert
+                    and (settings.discord_webhook_url or _telegram_configured())):
                 payload = build_watchlist_payload(observation.bias, observation.spot, observation.timestamp)
                 restart = OIWallWatchCancellation(
                     bias=observation.bias, watch_timestamp=observation.timestamp,
@@ -933,12 +937,13 @@ def render_option_lifecycle_event(event: dict) -> dict:
 
 
 async def send_option_lifecycle_event(event: dict) -> str:
-    """Broadcast a committed lifecycle snapshot to Discord and Telegram.
+    """Broadcast a committed lifecycle snapshot to Discord and Telegram independently.
 
     Returns ``DELIVERED``, ``FAILED``, or ``AMBIGUOUS`` for the durable outbox.
-    Discord is the primary audit trail: when configured, its result dictates the
-    outbox status while Telegram rides along concurrently. When only Telegram is
-    configured, Telegram's outcome governs. Monitoring alerts stay silent.
+    Each configured channel's outcome is tracked separately via
+    ``_OUTBOX_CHANNEL_CONTEXT`` (or ``event["_channel_statuses"]``) so retries
+    only dispatch unfinished channels without duplicating or dropping either.
+    Monitoring alerts stay silenced.
     """
     kind = event.get("type") or event.get("update_type")
     if kind in {"MONITORING_UNAVAILABLE", "MONITORING_RESTORED"}:
@@ -950,6 +955,13 @@ async def send_option_lifecycle_event(event: dict) -> str:
     telegram_configured = _telegram_configured()
     if not discord_configured and not telegram_configured:
         return "FAILED"
+
+    ctx = _OUTBOX_CHANNEL_CONTEXT.get()
+    prior = {}
+    if isinstance(ctx, dict) and isinstance(ctx.get("prior"), dict):
+        prior = ctx["prior"]
+    elif isinstance(event.get("_channel_statuses"), dict):
+        prior = event["_channel_statuses"]
 
     async def _discord_leg() -> str:
         payload = render_option_lifecycle_event(event)
@@ -963,17 +975,36 @@ async def send_option_lifecycle_event(event: dict) -> str:
         except (httpx.TimeoutException, httpx.TransportError):
             return "AMBIGUOUS"
 
+    channels_to_run = []
+    outcomes = {}
     if discord_configured:
-        discord_task = _discord_leg()
-        telegram_task = send_telegram_lifecycle_event(event) if telegram_configured else None
+        if prior.get("discord") in {"DELIVERED", "AMBIGUOUS"}:
+            outcomes["discord"] = prior["discord"]
+        else:
+            channels_to_run.append(("discord", _discord_leg()))
+    if telegram_configured:
+        if prior.get("telegram") in {"DELIVERED", "AMBIGUOUS"}:
+            outcomes["telegram"] = prior["telegram"]
+        else:
+            channels_to_run.append(("telegram", send_telegram_lifecycle_event(event)))
+
+    if channels_to_run:
         results = await asyncio.gather(
-            *[t for t in (discord_task, telegram_task) if t is not None],
+            *(coro for _, coro in channels_to_run),
             return_exceptions=True,
         )
-        discord_result = results[0]
-        return discord_result if not isinstance(discord_result, BaseException) else "AMBIGUOUS"
+        for (channel, _), result in zip(channels_to_run, results):
+            outcomes[channel] = result if not isinstance(result, BaseException) else "AMBIGUOUS"
 
-    return await send_telegram_lifecycle_event(event)
+    if isinstance(ctx, dict):
+        ctx["outcomes"] = outcomes
+
+    statuses = list(outcomes.values())
+    if any(state == "FAILED" for state in statuses):
+        return "FAILED"
+    if any(state == "AMBIGUOUS" for state in statuses):
+        return "AMBIGUOUS"
+    return "DELIVERED"
 
 
 async def _send_trade_update_discord_raw(trade: dict, spot: float, update_type: str) -> None:

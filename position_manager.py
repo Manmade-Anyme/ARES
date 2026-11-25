@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -3447,14 +3448,31 @@ class PositionManager:
                 self._option_warning_sent.discard(trade_id)
             await self._deliver_option_outbox(trade)
 
-    def _ack_option_alert(self, trade_id, event_id, status):
+    @staticmethod
+    def _parse_channel_outcomes(detail):
+        if not isinstance(detail, str) or not detail.strip().startswith("{"):
+            return {}
+        try:
+            parsed = json.loads(detail)
+        except (TypeError, ValueError):
+            return {}
+        channels = parsed.get("channels") if isinstance(parsed, dict) else None
+        return dict(channels) if isinstance(channels, dict) else {}
+
+    def _ack_option_alert(self, trade_id, event_id, status, detail=None):
         # Execution telemetry still replaces context under this same process lock.
         # Claims and final acknowledgements must not race that read/merge/write.
         with self._context_locks.setdefault(str(trade_id), threading.Lock()):
+            if detail is not None:
+                return self.analytics.acknowledge_option_lifecycle_alert(
+                    trade_id, event_id, status, detail,
+                )
             return self.analytics.acknowledge_option_lifecycle_alert(trade_id, event_id, status)
 
     async def _deliver_option_outbox(self, trade):
         """Persist intent before transport; uncertain submissions are never blindly retried."""
+        from alerts import _OUTBOX_CHANNEL_CONTEXT
+
         opt = trade["market_context"]["option_trailing"]
         alerts = opt.get("alert_events") or {}
         loop = asyncio.get_running_loop()
@@ -3471,19 +3489,35 @@ class PositionManager:
                          and (snapshot.get("option_trailing") or {}).get("phase") != "POST_T2"))
             try:
                 status = "SUPPRESSED" if stale else "SENDING"
-                claim = await loop.run_in_executor(None, lambda: self._ack_option_alert(trade["id"], event_id, status))
+                prior_detail = event.get("detail")
+                claim = await loop.run_in_executor(
+                    None, lambda s=status, d=prior_detail: self._ack_option_alert(trade["id"], event_id, s, d)
+                )
                 if not stale and claim.get("claimed") is not True:
                     event["status"] = "AMBIGUOUS"
                     continue
                 event["status"] = status
                 if stale:
                     continue
+                prior_channels = self._parse_channel_outcomes(prior_detail)
+                channel_ctx = {"prior": prior_channels}
+                token = _OUTBOX_CHANNEL_CONTEXT.set(channel_ctx)
                 try:
                     result = await send_option_lifecycle_event(deepcopy(snapshot))
                 except Exception:
                     result = "AMBIGUOUS"
+                finally:
+                    _OUTBOX_CHANNEL_CONTEXT.reset(token)
+                outcomes = channel_ctx.get("outcomes")
+                if outcomes:
+                    next_detail = json.dumps({"channels": outcomes}, sort_keys=True)
+                    event["detail"] = next_detail
+                else:
+                    next_detail = prior_detail
                 event["status"] = result if result in {"DELIVERED", "FAILED", "AMBIGUOUS"} else "AMBIGUOUS"
-                await loop.run_in_executor(None, lambda: self._ack_option_alert(trade["id"], event_id, event["status"]))
+                await loop.run_in_executor(
+                    None, lambda s=event["status"], d=next_detail: self._ack_option_alert(trade["id"], event_id, s, d)
+                )
             except Exception:
                 # SENDING remains durable if the final acknowledgement is lost.
                 continue

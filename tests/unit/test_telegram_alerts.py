@@ -942,6 +942,210 @@ class TestConfigGating:
             assert await telegram_alerts.send_telegram_startup(24200.5, 23980.2) is False
             client_cls.assert_not_called()
 
+    def test_truncate_html_closes_open_tags_and_strips_partial_tokens(self):
+        long_err = "Err <bad> & " + ("x" * 4500)
+        formatted = telegram_alerts.format_telegram_error(long_err, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
+        req = telegram_alerts._build_send_request("tok", "chat", formatted)
+        assert req is not None
+        text = req[1]["text"]
+        assert len(text) <= telegram_alerts.MAX_MESSAGE_LENGTH
+        assert text.endswith("</pre>" + telegram_alerts.TRUNCATION_TAIL)
+        assert text.count("<pre>") == text.count("</pre>")
+
+        assert telegram_alerts._open_html_tags("orphan</b>") == []
+        assert telegram_alerts._open_html_tags("<b>orphan</pre>") == ["b"]
+        cut_tag = telegram_alerts._truncate_html("<b>hello<br>world</b>", max_len=13, tail="...")
+        assert len(cut_tag) <= 13
+        assert cut_tag.endswith("...")
+        assert not cut_tag.endswith("<...")
+        partial_amp = telegram_alerts._truncate_html("hello &amp; world", max_len=12, tail="...")
+        assert "&" not in partial_amp
+
+    def test_format_signal_option_policy_uses_signal_timestamp(self):
+        naive_ts = datetime(2026, 11, 25, 9, 45, 12)
+        sig = make_signal(timestamp=naive_ts)
+        sig.market_context = {"option_trailing": {"policy_version": "option_premium_protection_v2"}}
+        text = telegram_alerts.format_telegram_signal(sig, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
+        assert "25-Nov-2026 09:45:12 IST" in text
+        assert "14:00:00" not in text
+
+        aware_ts = datetime(2026, 11, 25, 4, 20, 0, tzinfo=timezone.utc)
+        sig_aware = make_signal(timestamp=aware_ts)
+        sig_aware.market_context = {"option_trailing": {"policy_version": "option_atr_v1"}}
+        text_aware = telegram_alerts.format_telegram_signal(sig_aware, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
+        assert "25-Nov-2026 09:50:00 IST" in text_aware
+
+    @pytest.mark.asyncio
+    async def test_outbox_channel_independence_retries_only_failed_channel(self):
+        import json as std_json
+        from position_manager import PositionManager
+
+        assert PositionManager._parse_channel_outcomes("timeout") == {}
+        assert PositionManager._parse_channel_outcomes("{bad") == {}
+
+        class DetailLedger:
+            def __init__(self):
+                self.acks = []
+                self.rows = []
+
+            def acknowledge_option_lifecycle_alert(self, trade_id, event_id, status, detail=None):
+                self.acks.append((status, detail))
+                return {"success": True, "claimed": status == "SENDING"}
+
+        pm = object.__new__(PositionManager)
+        pm._context_locks = {}
+        pm.analytics = DetailLedger()
+
+        trade = {
+            "id": "t-indep",
+            "direction": "BEARISH",
+            "entry_price": 25896.95,
+            "stop_loss": 25896.95,
+            "state": "CLOSED",
+            "market_context": {
+                "option_trailing": {
+                    "phase": "CLOSED",
+                    "alert_events": {
+                        "ev-1": {
+                            "status": "PENDING",
+                            "snapshot": {
+                                "update_type": "ATR_SL_HIT",
+                                "event_time": "2026-11-25T13:30:57+05:30",
+                                "index_price": 25727.4,
+                                "trade": {"direction": "BEARISH", "entry_price": 25896.95, "stop_loss": 25896.95, "state": "CLOSED"},
+                                "option_trailing": {"phase": "CLOSED"},
+                            },
+                        }
+                    },
+                }
+            },
+        }
+
+        discord_posts = []
+        tg_results = ["FAILED", "DELIVERED"]
+        tg_calls = []
+
+        async def fake_post(url, json=None, **kwargs):
+            discord_posts.append(url)
+            resp = MagicMock()
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        async def fake_tg(event):
+            tg_calls.append(event.get("update_type"))
+            return tg_results.pop(0)
+
+        with patch("alerts._telegram_configured", return_value=True), \
+             patch("alerts.settings") as mock_settings, \
+             patch("telegram_alerts.send_telegram_lifecycle_event", side_effect=fake_tg), \
+             patch("alerts.httpx.AsyncClient") as client_cls:
+            mock_settings.discord_webhook_url = "http://discord.invalid/hook"
+            client = AsyncMock()
+            client.post = AsyncMock(side_effect=fake_post)
+            client_cls.return_value.__aenter__.return_value = client
+
+            await pm._deliver_option_outbox(trade)
+            ev = trade["market_context"]["option_trailing"]["alert_events"]["ev-1"]
+            assert ev["status"] == "FAILED"
+            assert std_json.loads(ev["detail"]) == {"channels": {"discord": "DELIVERED", "telegram": "FAILED"}}
+            assert len(discord_posts) == 1
+            assert len(tg_calls) == 1
+
+            # Retry must skip already-DELIVERED Discord and retry ONLY Telegram.
+            await pm._deliver_option_outbox(trade)
+            assert ev["status"] == "DELIVERED"
+            assert std_json.loads(ev["detail"]) == {"channels": {"discord": "DELIVERED", "telegram": "DELIVERED"}}
+            assert len(discord_posts) == 1
+            assert len(tg_calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_outbox_channel_independence_skips_telegram_when_discord_retries_and_preserves_ambiguous(self):
+        import json as std_json
+        from position_manager import PositionManager
+
+        class DetailLedger:
+            def acknowledge_option_lifecycle_alert(self, trade_id, event_id, status, detail=None):
+                return {"success": True, "claimed": status == "SENDING"}
+
+        pm = object.__new__(PositionManager)
+        pm._context_locks = {}
+        pm.analytics = DetailLedger()
+        trade = {
+            "id": "t-indep-2",
+            "direction": "BEARISH",
+            "entry_price": 25896.95,
+            "stop_loss": 25896.95,
+            "state": "CLOSED",
+            "market_context": {
+                "option_trailing": {
+                    "phase": "CLOSED",
+                    "alert_events": {
+                        "ev-2": {
+                            "status": "PENDING",
+                            "snapshot": {
+                                "update_type": "ATR_SL_HIT",
+                                "trade": {"direction": "BEARISH", "entry_price": 25896.95, "stop_loss": 25896.95, "state": "CLOSED"},
+                                "option_trailing": {"phase": "CLOSED"},
+                            },
+                        }
+                    },
+                }
+            },
+        }
+
+        discord_results = [
+            httpx.HTTPStatusError("500", request=MagicMock(), response=MagicMock()),
+            httpx.ReadTimeout("timeout"),
+        ]
+        tg_calls = []
+
+        async def fake_post(url, json=None, **kwargs):
+            outcome = discord_results.pop(0)
+            resp = MagicMock()
+            if isinstance(outcome, Exception) and isinstance(outcome, httpx.ReadTimeout):
+                raise outcome
+            resp.raise_for_status = MagicMock(side_effect=outcome)
+            return resp
+
+        async def fake_tg(event):
+            tg_calls.append(1)
+            return "DELIVERED"
+
+        with patch("alerts._telegram_configured", return_value=True), \
+             patch("alerts.settings") as mock_settings, \
+             patch("telegram_alerts.send_telegram_lifecycle_event", side_effect=fake_tg), \
+             patch("alerts.httpx.AsyncClient") as client_cls:
+            mock_settings.discord_webhook_url = "http://discord.invalid/hook"
+            client = AsyncMock()
+            client.post = AsyncMock(side_effect=fake_post)
+            client_cls.return_value.__aenter__.return_value = client
+
+            await pm._deliver_option_outbox(trade)
+            ev = trade["market_context"]["option_trailing"]["alert_events"]["ev-2"]
+            assert ev["status"] == "FAILED"
+            assert len(tg_calls) == 1
+
+            # Retry Discord -> AMBIGUOUS; Telegram stays delivered without duplicate send.
+            await pm._deliver_option_outbox(trade)
+            assert ev["status"] == "AMBIGUOUS"
+            assert std_json.loads(ev["detail"]) == {"channels": {"discord": "AMBIGUOUS", "telegram": "DELIVERED"}}
+            assert len(tg_calls) == 1
+
+        # Direct call honoring explicit _channel_statuses skips already-AMBIGUOUS leg.
+        with patch("alerts._telegram_configured", return_value=True), \
+             patch("alerts.settings") as mock_settings, \
+             patch("telegram_alerts.send_telegram_lifecycle_event", new=AsyncMock(return_value="DELIVERED")) as mock_tg, \
+             patch("alerts.httpx.AsyncClient") as client_cls:
+            mock_settings.discord_webhook_url = "http://discord.invalid/hook"
+            res = await alerts.send_option_lifecycle_event({
+                "type": "SL_HIT",
+                "trade": {},
+                "_channel_statuses": {"discord": "AMBIGUOUS", "telegram": "FAILED"},
+            })
+            assert res == "AMBIGUOUS"
+            client_cls.assert_not_called()
+            mock_tg.assert_awaited_once()
+
 
 if __name__ == "__main__":
     import sys
