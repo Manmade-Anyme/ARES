@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-25 · Option ATR Seed & Contiguity Recovery Across Prior-Session Illiquid Gaps (TASK-20261125)
+
+Investigated live Trade `#667` (`#9433`, `25950 PE`, `security_id=47894`, `expiry=2026-12-01`, entered `12:28 IST` at `237.30`, T1 `250.55` hit `12:30:15 IST`):
+- Despite the `12:30–12:35` completed 5m candle producing Formula 1 `raw_line = 242.61` (`> 237.30` break-even), ARES kept `locked_option_sl = 237.30` (`BREAK_EVEN_COST`), `atr_eligible = False`, `raw_line = None`, and `monitoring_status = "UNAVAILABLE"` (`OPTION_HISTORY`).
+- Root cause: `register_trade` requests 10 days of candles (`2026-11-15..2026-11-25`). Dhan returned 439 bars starting `2026-11-16 12:10` with 4 illiquid session-open gaps between `2026-11-16` and `2026-11-20 09:20` (and 193+ fully contiguous bars from `2026-11-20 09:20` through `2026-11-25`). `contiguous_option_candles` broke at the oldest gap (`2026-11-16 15:40`), and `_prepare_option_history` pinned `indicator_seed_start = "2026-11-16T12:10:00+05:30"`, discarding all `2026-11-25` bars on every poll.
+- Secondary effect: `PriceFetcher.fetch_option_candles` skipped caching whenever `len(contiguous_option_candles(bars)) != len(bars)`, causing uncached Dhan refetches every 2-second tick cycle.
+
+**Decisions & Changes**
+- Added `_select_option_seed_segment` in `position_manager.py` and updated `_prepare_option_history` so initial seeding and stale pre-trade seed recovery select the contiguous segment covering the trade's timeline (`last_processed_option_bar_end` / `last_valid_option_bar_end` or `entry_timestamp` / `activated_at` / `t1_at`), while preserving strict blocking for post-entry, post-watermark, and truncated-prefix gaps.
+- Updated `PriceFetcher.fetch_option_candles` in `fetchers/price_fetcher.py` to cache once the active session (`expected_end.date()`) is contiguous through `expected_end`, while keeping intraday gaps uncached.
+- Verified with unit tests in `tests/unit/test_option_indicator_seed.py` and `tests/unit/test_option_runtime_ingestion.py`, plus read-only simulation against Trade `#667`'s live snapshot and Dhan feed.
+
 ## 2026-11-20 · Option ATR Trailing Session Reset & Rolling Window Isolation (TASK-20261120)
 
 Investigated live Trade #1640 (2026-11-20 09:40:31 IST, 25450 CE):

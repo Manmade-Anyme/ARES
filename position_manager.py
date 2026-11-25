@@ -64,6 +64,47 @@ def _has_option_policy(opt):
     return isinstance(opt, dict) and opt.get("policy_version") in _OPTION_POLICY_VERSIONS
 
 
+def _select_option_seed_segment(normalized, trade, opt):
+    """Select the contiguous option-candle segment covering the trade's timeline.
+
+    Prior-session illiquid gaps (e.g. a far-dated strike missing market-open bars
+    days earlier) must not truncate today's contiguous candles, while post-entry
+    or post-watermark gaps remain blocked until backfilled.
+    """
+    segments = []
+    remaining = list(normalized)
+    while remaining:
+        run = contiguous_option_candles(remaining)
+        segments.append(run)
+        remaining = remaining[len(run):]
+    if len(segments) <= 1:
+        return segments[0] if segments else []
+
+    processed_end = opt.get("last_processed_option_bar_end") or opt.get("last_valid_option_bar_end")
+    if processed_end:
+        cutoff = parse_candle_timestamp(processed_end)
+        for segment in segments:
+            if segment[-1].end_time >= cutoff:
+                return segment
+        return segments[-1]
+
+    anchor_raw = trade.get("entry_timestamp") or opt.get("activated_at") or opt.get("t1_at")
+    if not anchor_raw:
+        return segments[-1]
+    anchor_at = parse_candle_timestamp(anchor_raw)
+    eligible = [segment for segment in segments if segment[0].start_time <= anchor_at]
+    if eligible:
+        chosen = eligible[-1]
+        # Advance to the entry-day segment if the prior segment ended earlier and
+        # today's opening bar was illiquid (e.g. first trade at 09:20 instead of 09:15).
+        if chosen[-1].end_time.date() < anchor_at.date():
+            same_day = [segment for segment in segments if segment[0].start_time.date() == anchor_at.date()]
+            if same_day:
+                return same_day[0]
+        return chosen
+    return segments[0]
+
+
 def _is_option_instrument(trade):
     context = trade.get("market_context") or {}
     opt = context.get("option_trailing") or {}
@@ -3560,11 +3601,22 @@ class PositionManager:
                 seed_at = parse_candle_timestamp(seed_start)
                 # Wilder smoothing depends on the original warmup prefix, even
                 # when a shortened response still includes the durable watermark.
-                normalized = [bar for bar in normalized if bar.start_time >= seed_at]
-                if not normalized or normalized[0].start_time != seed_at:
+                from_seed = [bar for bar in normalized if bar.start_time >= seed_at]
+                if not from_seed or from_seed[0].start_time != seed_at:
                     result[trade["id"]] = []
                     continue
-            contiguous = contiguous_option_candles(normalized)
+                contiguous = contiguous_option_candles(from_seed)
+                # Recover a persisted or cached seed pinned to a pre-trade gap
+                # before any bar was ever validated or processed for the trade.
+                if (not opt.get("last_processed_option_bar_end")
+                        and not opt.get("last_valid_option_bar_end")):
+                    anchor_raw = trade.get("entry_timestamp") or opt.get("activated_at") or opt.get("t1_at")
+                    if anchor_raw and contiguous[-1].end_time < parse_candle_timestamp(anchor_raw):
+                        reanchored = _select_option_seed_segment(normalized, trade, opt)
+                        if reanchored and reanchored[0].start_time > seed_at:
+                            contiguous = reanchored
+            else:
+                contiguous = _select_option_seed_segment(normalized, trade, opt)
             bars = calculate_option_atr_bars(contiguous, reset_on_session=True)
             # Validate against this trade's durable progress before publishing
             # availability or caching history used to release index observations.

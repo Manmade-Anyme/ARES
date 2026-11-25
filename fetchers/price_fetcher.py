@@ -298,10 +298,12 @@ class PriceFetcher:
         # The response has no per-row identity: bind it to this exact request,
         # never to a strike lookup or the nearest expiry from an option chain.
         bars = load_option_candles(rows, expected_security_id=security_id, observed_at=now)
-        # Cache only healthy, current histories. Gaps/empty/late responses retry
-        # on the next tick; advancing an indicator over missing data is unsafe.
-        if (bars and len(contiguous_option_candles(bars)) == len(bars)
-                and expected_end is not None and bars[-1].end_time >= expected_end):
+        # Cache only healthy, current histories. Prior-session illiquid gaps must not
+        # prevent caching once the active session is contiguous through expected_end.
+        session_bars = ([bar for bar in bars if bar.start_time.date() == expected_end.date()]
+                        if expected_end is not None else [])
+        if (session_bars and len(contiguous_option_candles(session_bars)) == len(session_bars)
+                and bars[-1].end_time >= expected_end):
             # Bound retention to the latest request per pinned contract.
             cache = {key: value for key, value in cache.items() if key[0] != security_id}
             cache[cache_key] = bars

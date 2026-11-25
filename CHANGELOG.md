@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Option ATR Seed & Contiguity Recovery Across Prior-Session Illiquid Gaps (`TASK-20261125`):**
+  - **Root cause fixed**:
+    - On live Trade `#667` (`25950 PE`, `security_id=47894`, `2026-11-25`), `register_trade` requested 10 days of option candles (`indicator_history_from = "2026-11-15"`). Because that far-dated strike had illiquid market opens 6–9 days earlier (`2026-11-16 → 2026-11-17` through `2026-11-20`), `contiguous_option_candles` halted at the oldest gap (`2026-11-16 15:40`), discarding all 391 newer bars (including all of `2026-11-25`). `_prepare_option_history` then pinned `indicator_seed_start` to `"2026-11-16T12:10:00+05:30"`, keeping `monitoring_status = "UNAVAILABLE"` (`OPTION_HISTORY`) and freezing the stop at break-even `237.30` even after `12:30–12:35` closed with `raw_line = 242.61`.
+    - `PriceFetcher.fetch_option_candles` also checked whole-series contiguity before caching, bypassing its 5-minute cache on every 2-second poll whenever a prior session had an illiquid gap.
+  - **Fixes**:
+    - Added `_select_option_seed_segment` in `position_manager.py` and updated `_prepare_option_history` to select the contiguous bar segment covering the trade's active timeline (anchored by `last_processed_option_bar_end` / `last_valid_option_bar_end` or `entry_timestamp` / `activated_at` / `t1_at`) and re-anchor stale pre-trade `indicator_seed_start` prefixes that never validated/processed a bar. Post-entry and post-watermark gaps remain blocked until backfilled.
+    - Updated `PriceFetcher.fetch_option_candles` in `fetchers/price_fetcher.py` to cache when the active session (`expected_end.date()`) is contiguous through `expected_end`, while keeping intraday gaps uncached.
+  - **Tests & Docs**: Added directive `directives/TASK-20261125_option-atr-seed-gap-recovery.md`, updated `docs/Ares Build Log.md`, and added unit regressions in `tests/unit/test_option_indicator_seed.py` and `tests/unit/test_option_runtime_ingestion.py`.
+
 - **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**
   - **Root cause fixed**:
     - Premium/index exits were deferred while candle ordering was ambiguous, then waited forever on certified tick history. For reference-only setups (`lots = 0`, `REFERENCE_TRIGGERED_NO_BROKER_FILL`) that history may never arrive, so Signal #1139 (NIFTY 25600 PE, 23 Nov 2026) recorded `STOPPED_OUT_AT_BE` at 11:08 but stayed `T1_HIT` / `OPEN` in `active_trades` and `trade_analytics`.

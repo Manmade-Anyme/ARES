@@ -62,6 +62,49 @@ async def test_fetch_pinned_native_history_uses_multiday_and_filters_forming():
 
 
 @pytest.mark.asyncio
+async def test_fetch_option_candles_caches_when_prior_session_has_gap_but_today_is_contiguous():
+    fetcher = PriceFetcher.__new__(PriceFetcher)
+    seen = []
+    payload_rows = {
+        "timestamp": [
+            "2026-11-16T15:35:00+05:30",
+            "2026-11-17T10:10:00+05:30",
+            "2026-11-25T09:15:00+05:30",
+            "2026-11-25T09:20:00+05:30",
+        ],
+        "open": [100] * 4, "high": [110] * 4, "low": [95] * 4, "close": [105] * 4, "volume": [1] * 4,
+    }
+
+    def provider(*_args, **_kwargs):
+        seen.append(1)
+        return {"status": "success", "data": payload_rows}
+
+    fetcher.dhan = SimpleNamespace(intraday_minute_data=provider)
+    now = datetime(2026, 11, 25, 9, 26, tzinfo=IST)
+    contract = dict(security_id="47894", exchange="NSE_FNO", expiry="2026-12-01", strike=25950,
+                    option_type="PE", history_from="2026-11-15")
+    bars = await fetcher.fetch_option_candles(contract, observed_at=now)
+    assert len(bars) == 4
+    assert await fetcher.fetch_option_candles(contract, observed_at=now + timedelta(seconds=10)) == bars
+    assert len(seen) == 1
+
+    # Intraday gap on the active session must NOT be cached.
+    payload_rows["timestamp"] = [
+        "2026-11-25T09:15:00+05:30",
+        "2026-11-25T09:25:00+05:30",
+    ]
+    payload_rows["open"] = [100] * 2
+    payload_rows["high"] = [110] * 2
+    payload_rows["low"] = [95] * 2
+    payload_rows["close"] = [105] * 2
+    payload_rows["volume"] = [1] * 2
+    later = datetime(2026, 11, 25, 9, 31, tzinfo=IST)
+    await fetcher.fetch_option_candles(contract, observed_at=later)
+    await fetcher.fetch_option_candles(contract, observed_at=later + timedelta(seconds=10))
+    assert len(seen) == 3
+
+
+@pytest.mark.asyncio
 async def test_application_monitor_fetches_options_when_index_history_empty_and_isolates_failure():
     import main
     now = datetime(2026, 10, 23, 10, 0, tzinfo=IST)
