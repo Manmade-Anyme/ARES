@@ -1147,6 +1147,38 @@ class TestConfigGating:
             mock_tg.assert_awaited_once()
 
 
+class TestHealthChatOnlyErrorAlerts:
+    @pytest.mark.asyncio
+    async def test_send_error_alert_works_with_health_chat_id_only(self):
+        with patch("alerts.settings") as a_settings, \
+             patch("telegram_alerts.settings") as t_settings, \
+             patch("telegram_alerts.httpx.AsyncClient") as client_cls:
+            for s in (a_settings, t_settings):
+                s.discord_webhook_url = ""
+                s.discord_health_webhook_url = ""
+                s.telegram_alerts_enabled = True
+                s.telegram_bot_token = "bot-tok"
+                s.telegram_chat_id = ""
+                s.telegram_health_chat_id = "-100health"
+
+            assert telegram_alerts.telegram_configured() is False
+            assert telegram_alerts.telegram_configured(health=True) is True
+
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            client = AsyncMock()
+            client.post = AsyncMock(return_value=resp)
+            client_cls.return_value.__aenter__.return_value = client
+
+            await alerts.send_error_alert("feed stalled")
+
+            client.post.assert_awaited_once()
+            _, kwargs = client.post.call_args
+            assert kwargs["json"]["chat_id"] == "-100health"
+            assert "feed stalled" in kwargs["json"]["text"]
+
+
 if __name__ == "__main__":
     import sys
 

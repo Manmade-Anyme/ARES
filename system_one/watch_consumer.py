@@ -136,6 +136,35 @@ def _telegram_target(bot_token: str | None = None, chat_id: str | None = None) -
     return (token, chat) if token and chat else ("", "")
 
 
+def _md_bold_html(value: Any) -> str:
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(str(value)))
+
+
+def _strip_partial_html_tail(snippet: str) -> str:
+    last_lt = snippet.rfind("<")
+    if last_lt > snippet.rfind(">"):
+        snippet = snippet[:last_lt]
+    last_amp = snippet.rfind("&")
+    if last_amp > snippet.rfind(";") and len(snippet) - last_amp <= 10:
+        snippet = snippet[:last_amp]
+    return snippet
+
+
+def _truncate_watch_html(text: str, max_len: int = 4000, tail: str = "\n...[truncated]") -> str:
+    if len(text) <= max_len:
+        return text
+    head = _strip_partial_html_tail(text[:max_len - len(tail)])
+    if "\n" in head:
+        head = head.rsplit("\n", 1)[0]
+    unclosed = max(0, head.count("<b>") - head.count("</b>"))
+    closing = ("</b>" * unclosed) + tail
+    if len(head) + len(closing) > max_len:
+        head = _strip_partial_html_tail(head[:max_len - len(closing)])
+        unclosed = max(0, head.count("<b>") - head.count("</b>"))
+        closing = ("</b>" * unclosed) + tail
+    return head + closing
+
+
 def _embed_to_telegram_html(payload: dict) -> str:
     embeds = payload.get("embeds") or []
     if not embeds:
@@ -145,15 +174,13 @@ def _embed_to_telegram_html(payload: dict) -> str:
         lines = []
         if embed.get("title"):
             lines.append(f"<b>{html.escape(str(embed['title']))}</b>")
+        if embed.get("description"):
+            lines.append(_md_bold_html(embed["description"]))
         for field in embed.get("fields") or []:
             name = html.escape(str(field.get("name", "")))
-            val = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(str(field.get("value", ""))))
+            val = _md_bold_html(field.get("value", ""))
             lines.append(f"<b>{name}:</b> {val}" if name else val)
-    text = "\n".join(lines)
-    if len(text) > 4000:
-        cut = text[:3980].rsplit("\n", 1)[0]
-        text = cut + "\n...[truncated]"
-    return text
+    return _truncate_watch_html("\n".join(lines))
 
 
 def _post_telegram_watch(http: httpx.Client, token: str, chat_id: str, payload: dict) -> tuple[str, float]:
@@ -223,13 +250,22 @@ def deliver_watch(
             if not url:
                 status, retry_after = _post_telegram_watch(http, tg_token, tg_chat, payload)
                 return status if _finish_delivery(client, row["event_id"], token, status, cancellation, retry_after) else "UNKNOWN"
+            response: httpx.Response | None = None
+            discord_error: Exception | None = None
+            try:
+                response = http.post(url, params={"wait": "true"}, json=payload,
+                                     headers={"Content-Type": "application/json"})
+            except Exception as exc:
+                discord_error = exc
             if tg_token:
                 try:
+                    http.timeout = httpx.Timeout(5.0)
                     _post_telegram_watch(http, tg_token, tg_chat, payload)
                 except Exception:
                     logger.warning("Telegram watch delivery failed for %s", row["event_id"])
-            response = http.post(url, params={"wait": "true"}, json=payload,
-                                 headers={"Content-Type": "application/json"})
+            if response is None:
+                assert discord_error is not None
+                raise discord_error
         status, retry_after = "UNKNOWN", 0.0
         if response.status_code in (200, 201) and response.json().get("id"):
             status = "SENT"

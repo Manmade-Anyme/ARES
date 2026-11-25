@@ -67,12 +67,12 @@ def _markdown_bold_to_html(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
 
 
-def telegram_configured() -> bool:
+def telegram_configured(health: bool = False) -> bool:
     """True only when Telegram delivery is enabled and minimally configured."""
     return bool(
         getattr(settings, "telegram_alerts_enabled", True)
         and getattr(settings, "telegram_bot_token", "")
-        and getattr(settings, "telegram_chat_id", "")
+        and _chat_id(health=health)
     )
 
 
@@ -539,7 +539,7 @@ async def send_telegram_startup(
 
 
 async def send_telegram_error(error_msg: str) -> bool:
-    if not telegram_configured():
+    if not telegram_configured(health=True):
         return False
     text = format_telegram_error(error_msg)
     return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(health=True), text)

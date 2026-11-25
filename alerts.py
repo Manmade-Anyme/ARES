@@ -36,12 +36,17 @@ async def _fan_out(*tasks) -> bool:
     return any(r is True for r in results if not isinstance(r, BaseException))
 
 
-def _telegram_configured() -> bool:
+def _telegram_configured(health: bool = False) -> bool:
     """True when Telegram delivery is enabled and minimally configured."""
+    chat_id = (
+        getattr(settings, "telegram_health_chat_id", "") or getattr(settings, "telegram_chat_id", "")
+        if health
+        else getattr(settings, "telegram_chat_id", "")
+    )
     return bool(
         getattr(settings, "telegram_alerts_enabled", True)
         and getattr(settings, "telegram_bot_token", "")
-        and getattr(settings, "telegram_chat_id", "")
+        and chat_id
     )
 
 
@@ -608,7 +613,7 @@ async def send_error_alert(error_msg: str) -> None:
         if (settings.discord_health_webhook_url or settings.discord_webhook_url)
         else None
     )
-    telegram_task = send_telegram_error(error_msg) if _telegram_configured() else None
+    telegram_task = send_telegram_error(error_msg) if _telegram_configured(health=True) else None
     await _fan_out(discord_task, telegram_task)
 
 def trade_update_action_text(update_type: str, trade: dict) -> str:

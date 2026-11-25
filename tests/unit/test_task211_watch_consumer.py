@@ -435,4 +435,116 @@ def test_telegram_watch_invalid_retry_after_and_dual_channel_isolation(monkeypat
         telegram_chat_id="-100123",
     )
     assert res == "SENT"
-    assert calls == ["https://api.telegram.org/botbot-tok/sendMessage", "https://discord.invalid/hook"]
+    assert calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+
+
+def test_discord_failure_and_slow_telegram_do_not_block_each_other(monkeypatch, formatter):
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": []}]})
+
+    # 1. Discord failure (ReadTimeout) must NOT skip Telegram delivery.
+    seen_calls = []
+
+    class DiscordTimeoutHTTP:
+        def __init__(self):
+            self.timeout = None
+            self.timeouts = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            seen_calls.append(url)
+            self.timeouts.append(self.timeout)
+            if "discord.invalid" in url:
+                raise httpx.ReadTimeout("discord down")
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+    http1 = DiscordTimeoutHTTP()
+    db1 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http1)
+    res1 = worker.deliver_watch(
+        db1, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res1 == "UNKNOWN"
+    assert seen_calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+
+    # 2. Discord gets the DB-deadline timeout first without Telegram stealing it; Telegram resets to 5.0s.
+    seen_calls.clear()
+    clock = [100.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    class SlowDiscordHTTP:
+        def __init__(self):
+            self.timeout = None
+            self.timeouts = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            seen_calls.append(url)
+            self.timeouts.append(getattr(self.timeout, "read", self.timeout))
+            if "discord.invalid" in url:
+                clock[0] += 4.2
+                return httpx.Response(200, json={"id": "msg-ok"})
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
+
+    http2 = SlowDiscordHTTP()
+    db2 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http2)
+    res2 = worker.deliver_watch(
+        db2, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res2 == "SENT"
+    assert seen_calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+    assert http2.timeouts == [5.0, 5.0]
+
+
+def test_embed_to_telegram_html_description_and_single_long_line_truncation():
+    desc_out = worker._embed_to_telegram_html({
+        "embeds": [{"title": "OI", "description": "Line <1> **strong**", "fields": []}],
+    })
+    assert desc_out == "<b>OI</b>\nLine &lt;1&gt; <b>strong</b>"
+
+    # Single unbroken line >4000 chars with bold tags and entities must truncate cleanly <= 4000.
+    raw_value = "**bold** & " + ("z" * 3985) + " **tail**"
+    long_single = worker._embed_to_telegram_html({
+        "embeds": [{"fields": [{"name": "", "value": raw_value}]}],
+    })
+    assert len(long_single) <= 4000
+    assert long_single.endswith("\n...[truncated]")
+    assert long_single.count("<b>") == long_single.count("</b>")
+
+    # Dangling partial tag/entity near cut boundary is stripped cleanly.
+    prefix = ("a" * 3965) + "**" + ("b" * 30) + "**"
+    balanced = worker._embed_to_telegram_html({
+        "embeds": [{"fields": [{"name": "", "value": prefix}]}],
+    })
+    assert len(balanced) <= 4000
+    assert balanced.count("<b>") == balanced.count("</b>")
+    assert balanced.endswith("</b>\n...[truncated]")
+
+    entity_near_edge = ("x" * 3982) + "&" + ("y" * 40)
+    ent_out = worker._embed_to_telegram_html({"content": entity_near_edge})
+    assert len(ent_out) <= 4000
+    assert ent_out.endswith("x\n...[truncated]")
+
+    torn_tag_edge = ("a" * 3984) + "**bold**" + ("c" * 20)
+    tag_out = worker._embed_to_telegram_html({"embeds": [{"fields": [{"name": "", "value": torn_tag_edge}]}]})
+    assert len(tag_out) <= 4000
+    assert tag_out == ("a" * 3984) + "\n...[truncated]"
