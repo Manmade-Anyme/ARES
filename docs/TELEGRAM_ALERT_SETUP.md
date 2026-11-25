@@ -170,9 +170,6 @@ Add the following keys to your local `.env` file:
 TELEGRAM_BOT_TOKEN="7123456789:AAHk1234567890abcdefghijklmnopqrstuv"
 TELEGRAM_CHAT_ID="-1002145897632"
 
-# Optional: Separate channel for system health/errors (defaults to TELEGRAM_CHAT_ID if unset)
-TELEGRAM_HEALTH_CHAT_ID="-1002145897632"
-
 # Master toggle (defaults to true if credentials are provided)
 TELEGRAM_ALERTS_ENABLED=true
 ```
@@ -243,4 +240,3 @@ And your Telegram channel will receive the startup banner:
 
 1. **Never commit `.env` or bot tokens to Git**: `TELEGRAM_BOT_TOKEN` grants full control over your bot. Ensure `.env` is listed in `.gitignore`.
 2. **Channel Privacy**: Keep signal channels **Private**. Use invite links with administrator approval if managing client subscriptions.
-3. **Dedicated Health Channel**: For enterprise operations, route system errors (`TELEGRAM_HEALTH_CHAT_ID`) to an internal admin channel to prevent operational noise in client-facing signal channels.

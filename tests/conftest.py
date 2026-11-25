@@ -36,5 +36,4 @@ def pytest_sessionstart(session):
     settings.discord_health_webhook_url = None
     settings.telegram_bot_token = ""
     settings.telegram_chat_id = ""
-    settings.telegram_health_chat_id = ""
     settings.telegram_alerts_enabled = False

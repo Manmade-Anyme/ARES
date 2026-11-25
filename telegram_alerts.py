@@ -67,19 +67,13 @@ def _markdown_bold_to_html(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
 
 
-def telegram_configured(health: bool = False) -> bool:
+def telegram_configured() -> bool:
     """True only when Telegram delivery is enabled and minimally configured."""
     return bool(
         getattr(settings, "telegram_alerts_enabled", True)
         and getattr(settings, "telegram_bot_token", "")
-        and _chat_id(health=health)
+        and getattr(settings, "telegram_chat_id", "")
     )
-
-
-def _chat_id(health: bool = False) -> str:
-    if health:
-        return getattr(settings, "telegram_health_chat_id", "") or getattr(settings, "telegram_chat_id", "")
-    return getattr(settings, "telegram_chat_id", "")
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +492,7 @@ async def send_telegram_signal(signal, spot: float) -> bool:
     if not telegram_configured():
         return False
     text = format_telegram_signal(signal, spot)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_trade_update(
@@ -507,21 +501,21 @@ async def send_telegram_trade_update(
     if not telegram_configured():
         return False
     text = format_telegram_trade_update(trade, spot, update_type, event_time=event_time)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_watchlist(bias, spot: float, observed_at=None) -> bool:
     if not telegram_configured():
         return False
     text = format_telegram_watchlist(bias, spot, observed_at)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_cancellation(event) -> bool:
     if not telegram_configured():
         return False
     text = format_telegram_cancellation(event)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_startup(
@@ -535,14 +529,14 @@ async def send_telegram_startup(
     if not telegram_configured():
         return False
     text = format_telegram_startup(pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_error(error_msg: str) -> bool:
-    if not telegram_configured(health=True):
+    if not telegram_configured():
         return False
     text = format_telegram_error(error_msg)
-    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(health=True), text)
+    return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)
 
 
 async def send_telegram_lifecycle_event(event: dict) -> str:
@@ -554,4 +548,4 @@ async def send_telegram_lifecycle_event(event: dict) -> str:
     spot = event.get("index_price")
     event_time = event.get("event_time") or ((event.get("option_trailing") or {}).get("exit") or {}).get("event_at")
     text = format_telegram_trade_update(trade, spot, kind, event_time=event_time)
-    return await send_telegram_raw_status(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
+    return await send_telegram_raw_status(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)

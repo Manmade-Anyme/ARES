@@ -418,26 +418,12 @@ class TestSenders:
             assert "SIGNAL DETECTED" in mock_raw.call_args.args[2]
 
     @pytest.mark.asyncio
-    async def test_send_error_uses_health_chat_id(self):
+    async def test_send_error_uses_default_chat(self):
         with patch("telegram_alerts.settings") as mock_settings, \
              patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
              patch("telegram_alerts.telegram_configured", return_value=True):
             mock_settings.telegram_bot_token = "tok"
             mock_settings.telegram_chat_id = "chat"
-            mock_settings.telegram_health_chat_id = "health"
-            mock_raw.return_value = True
-
-            await telegram_alerts.send_telegram_error("boom")
-            assert mock_raw.call_args.args[1] == "health"
-
-    @pytest.mark.asyncio
-    async def test_send_error_falls_back_to_default_chat(self):
-        with patch("telegram_alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
-             patch("telegram_alerts.telegram_configured", return_value=True):
-            mock_settings.telegram_bot_token = "tok"
-            mock_settings.telegram_chat_id = "chat"
-            mock_settings.telegram_health_chat_id = ""
             mock_raw.return_value = True
 
             await telegram_alerts.send_telegram_error("boom")
@@ -1147,9 +1133,9 @@ class TestConfigGating:
             mock_tg.assert_awaited_once()
 
 
-class TestHealthChatOnlyErrorAlerts:
+class TestTelegramErrorAlertRouting:
     @pytest.mark.asyncio
-    async def test_send_error_alert_works_with_health_chat_id_only(self):
+    async def test_send_error_alert_routes_to_telegram_chat_id(self):
         with patch("alerts.settings") as a_settings, \
              patch("telegram_alerts.settings") as t_settings, \
              patch("telegram_alerts.httpx.AsyncClient") as client_cls:
@@ -1158,11 +1144,9 @@ class TestHealthChatOnlyErrorAlerts:
                 s.discord_health_webhook_url = ""
                 s.telegram_alerts_enabled = True
                 s.telegram_bot_token = "bot-tok"
-                s.telegram_chat_id = ""
-                s.telegram_health_chat_id = "-100health"
+                s.telegram_chat_id = "-100chat"
 
-            assert telegram_alerts.telegram_configured() is False
-            assert telegram_alerts.telegram_configured(health=True) is True
+            assert telegram_alerts.telegram_configured() is True
 
             resp = MagicMock()
             resp.status_code = 200
@@ -1175,7 +1159,7 @@ class TestHealthChatOnlyErrorAlerts:
 
             client.post.assert_awaited_once()
             _, kwargs = client.post.call_args
-            assert kwargs["json"]["chat_id"] == "-100health"
+            assert kwargs["json"]["chat_id"] == "-100chat"
             assert "feed stalled" in kwargs["json"]["text"]
 
 

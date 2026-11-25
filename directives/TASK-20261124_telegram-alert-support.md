@@ -56,7 +56,7 @@ Every alert emitted by ARES must have an equivalent Telegram representation:
 | **Watchlist Cancellation** | `alerts.py:send_watchlist_cancellation` | Red Embed (Wall, Watch Armed time, Cancelled time, Spot, Reason, Guidance) | HTML Formatted Cancellation Notice with exact reason and timing. |
 | **Trade Lifecycle Update** | `alerts.py:send_trade_update` / `render_option_lifecycle_event` | Color-coded Embed (`T1_HIT`, `T2_TOUCHED`, `SL_HIT`, `ATR_SL_UPDATED`, `STOPPED_OUT_AT_BE`) | HTML Formatted Trade Action with spot, entry, new SL, trigger source, and estimated P&L. |
 | **Startup Banner** | `alerts.py:send_startup_alert` | Markdown Diff Block (Active detectors, session, PDH/PDL, ML status) | Monospace / Preformatted HTML Block mirroring the startup banner. |
-| **System Error Alert** | `alerts.py:send_error_alert` | Red Diff Alert (Error message, timestamp IST, action required) | Monospace / Bold Alert dispatched to `TELEGRAM_HEALTH_CHAT_ID` (or default chat). |
+| **System Error Alert** | `alerts.py:send_error_alert` | Red Diff Alert (Error message, timestamp IST, action required) | Monospace / Bold Alert dispatched to `TELEGRAM_CHAT_ID`. |
 | **ML Predictions** | `ml_signal/discord.py` | Diff block (T1 probability, tier, model version) | Formatted prediction alert to configured channel. |
 | **JEV Follow-up** | `system_one/discord.py` | Rich embed (T1/T2/SL probabilities, regime, trap risk) | Formatted JEV prediction follow-up message. |
 | **Performance Reports** | `scripts/send_weekly_report.py` | Performance embed (Trades, win rate, PnL, Sharpe) | HTML summary of weekly/monthly performance metrics. |
@@ -76,7 +76,6 @@ Add to `config.py` (`Secrets` and `Settings`):
 ```python
 telegram_bot_token: Optional[str] = ""
 telegram_chat_id: Optional[str] = ""
-telegram_health_chat_id: Optional[str] = ""
 telegram_alerts_enabled: bool = True
 ```
 - Default values must be empty strings (`""`) to maintain headless and offline compatibility.

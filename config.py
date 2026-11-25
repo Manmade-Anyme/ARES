@@ -16,7 +16,6 @@ class Secrets(BaseSettings):
     # Telegram Bot API credentials (empty defaults keep headless/CI runs offline).
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    telegram_health_chat_id: str = ""
     # Master switch for Telegram alert broadcasting (env: TELEGRAM_ALERTS_ENABLED).
     telegram_alerts_enabled: bool = True
 

@@ -93,19 +93,16 @@ class Secrets(BaseSettings):
     ...
     telegram_bot_token: Optional[str] = ""
     telegram_chat_id: Optional[str] = ""
-    telegram_health_chat_id: Optional[str] = ""
 
 class Settings(BaseSettings):
     ...
     telegram_bot_token: Optional[str] = None
     telegram_chat_id: Optional[str] = None
-    telegram_health_chat_id: Optional[str] = None
     telegram_alerts_enabled: bool = True
 ```
 
 * Rules:
   - If `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` is empty, Telegram dispatch is bypassed cleanly.
-  - `TELEGRAM_HEALTH_CHAT_ID` falls back to `TELEGRAM_CHAT_ID` if unset.
 
 ### 4.2. Formatting Dialect Specification (HTML)
 
