@@ -609,7 +609,7 @@ class TestLifecycleOutbox:
             assert await alerts.send_option_lifecycle_event({"type": "T1_HIT"}) == "FAILED"
 
     @pytest.mark.asyncio
-    async def test_lifecycle_discord_governs_over_telegram(self):
+    async def test_lifecycle_fails_when_discord_fails_and_telegram_delivers(self):
         with patch("alerts._telegram_configured", return_value=True), \
              patch("alerts.settings") as mock_settings, \
              patch("telegram_alerts.send_telegram_lifecycle_event", new_callable=AsyncMock) as mock_telegram, \
@@ -1161,6 +1161,68 @@ class TestTelegramErrorAlertRouting:
             _, kwargs = client.post.call_args
             assert kwargs["json"]["chat_id"] == "-100chat"
             assert "feed stalled" in kwargs["json"]["text"]
+
+    @pytest.mark.asyncio
+    async def test_send_telegram_lifecycle_event_merges_trailing_and_previous_stop(self):
+        from copy import deepcopy
+
+        event = {
+            "type": "ATR_SL_UPDATED",
+            "index_price": 25120.0,
+            "previous_stop": 237.3,
+            "option_trailing": {
+                "policy_version": "option_atr_v1",
+                "locked_option_sl": 244.5,
+                "contract": {"strike": 25100, "option_type": "CE"},
+            },
+            "trade": {
+                "signal_id": 667,
+                "direction": "BULLISH",
+                "entry_price": 25050.0,
+                "stop_loss": 25000.0,
+                "state": "OPEN",
+                "market_context": {"option_trailing": {"policy_version": "option_atr_v1", "locked_option_sl": 200.0}},
+            },
+        }
+        snapshot_before = deepcopy(event)
+        with patch("telegram_alerts.telegram_configured", return_value=True), \
+             patch("telegram_alerts.send_telegram_raw_status", new_callable=AsyncMock, return_value="DELIVERED") as mock_raw:
+            res = await telegram_alerts.send_telegram_lifecycle_event(event)
+        assert res == "DELIVERED"
+        assert event == snapshot_before
+        prepared_trade, _, _, _ = alerts._prepare_option_lifecycle_inputs(event)
+        assert prepared_trade["market_context"]["option_trailing"]["previous_locked_option_sl"] == 237.3
+        sent_text = mock_raw.call_args.args[2]
+        assert "244.50" in sent_text
+        assert "200.00" not in sent_text
+
+    def test_format_signal_escapes_non_numeric_sl_and_bold_bracket_names(self):
+        sig = make_signal(stop_loss="<bad & sl>", bracket=make_bracket())
+        text = telegram_alerts.format_telegram_signal(sig, 24150.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        assert "&lt;bad &amp; sl&gt;" in text
+        assert "<bad & sl>" not in text
+        assert "<b>📄 Contract:</b>" in text
+
+    def test_format_watchlist_includes_strike_choice_and_jev_fallback(self):
+        with patch("telegram_alerts.settings") as mock_s:
+            mock_s.oi_watch_jev_enabled = True
+            mock_s.oi_watch_jev_minimum_move_points = 25.0
+            text = telegram_alerts.format_telegram_watchlist(
+                make_bias(), 24135.5, observed_at=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
+            )
+        assert "Strike chosen on confirmed signal." in text
+        assert "🧠 <b>JEV Prediction:</b>" in text
+        assert "Chance of closing above 24160.50: unavailable" in text
+
+    @pytest.mark.asyncio
+    async def test_magicmock_settings_isolated_and_unconfigured_startup_logs(self, capsys):
+        with patch("alerts.settings") as mock_s, \
+             patch("telegram_alerts.send_telegram_startup", new_callable=AsyncMock) as mock_tg:
+            mock_s.discord_webhook_url = ""
+            assert alerts._telegram_configured() is False
+            await alerts.send_startup_alert(24200.0, 23980.0)
+        mock_tg.assert_not_awaited()
+        assert "unconfigured" in capsys.readouterr().out.lower()
 
 
 if __name__ == "__main__":

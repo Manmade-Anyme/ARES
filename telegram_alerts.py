@@ -39,6 +39,8 @@ from alerts import (
     trade_update_action_text,
     _lifecycle_event_time,
     _option_lifecycle_estimate,
+    _prepare_option_lifecycle_inputs,
+    is_telegram_configured,
 )
 
 logger = logging.getLogger("telegram_alerts")
@@ -69,11 +71,7 @@ def _markdown_bold_to_html(text: str) -> str:
 
 def telegram_configured() -> bool:
     """True only when Telegram delivery is enabled and minimally configured."""
-    return bool(
-        getattr(settings, "telegram_alerts_enabled", True)
-        and getattr(settings, "telegram_bot_token", "")
-        and getattr(settings, "telegram_chat_id", "")
-    )
+    return is_telegram_configured(settings)
 
 
 # ---------------------------------------------------------------------------
@@ -215,12 +213,13 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
         time_str = _lifecycle_event_time(signal_time)
 
     sl_val = getattr(signal, "stop_loss", 0.0)
-    sl_line = f"<b>{sl_val:.2f}</b> (Spot Ref)" if isinstance(sl_val, (int, float)) else f"<b>{sl_val}</b> (Spot Ref)"
+    is_num_sl = isinstance(sl_val, (int, float)) and not isinstance(sl_val, bool)
+    sl_line = f"<b>{sl_val:.2f}</b> (Spot Ref)" if is_num_sl else f"<b>{_esc(sl_val)}</b> (Spot Ref)"
     oi_ctx = getattr(signal, "oi_wall_context", None)
     if (
         isinstance(oi_ctx, dict)
         and isinstance(oi_ctx.get("wall_strike"), (int, float))
-        and isinstance(sl_val, (int, float))
+        and is_num_sl
     ):
         w_strike = float(oi_ctx["wall_strike"])
         sl_diff = abs(sl_val - w_strike)
@@ -275,7 +274,7 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     if bracket_fields:
         lines.append("")
         for field in bracket_fields:
-            lines.append(f"{field['name']}: {_esc(field['value'])}")
+            lines.append(f"<b>{_esc(field['name'])}:</b> {_esc(field['value'])}")
     elif getattr(signal, "suggested_lots", None) is not None:
         lines.append("")
         lines.append(f"📐 <b>Option Sizing Calculator (Risk: {_esc(_number(signal.risk_pct, '.1f'))}%)</b>")
@@ -402,11 +401,29 @@ def format_telegram_watchlist(bias, spot: float, observed_at=None) -> str:
         (
             f"🛡️ <b>Wall Barrier:</b> <b>{_esc(wall)}</b> — {_esc(_wall_role(bias))}. "
             f"{_esc(bias.direction.value)} setup -&gt; trade side <b>{_esc(bias.trade_option_type)}</b>. "
-            f"OI {wall_oi_lakhs:.1f}L, {bias.wall_oi_change_pct:+.1f}%/evaluation."
+            f"OI {wall_oi_lakhs:.1f}L, {bias.wall_oi_change_pct:+.1f}%/evaluation. "
+            "Strike chosen on confirmed signal."
         ),
         f"⏱️ <b>Persistence:</b> {bias.persistence_snapshots} evaluations ({bias.persistence_duration_seconds:.0f}s duration)",
         f"💡 <b>Trader Guidance:</b> {_esc(_watch_guidance(bias))}",
     ]
+    jev_enabled = getattr(settings, "oi_watch_jev_enabled", False)
+    minimum = getattr(settings, "oi_watch_jev_minimum_move_points", None)
+    if (
+        isinstance(jev_enabled, bool)
+        and jev_enabled
+        and isinstance(minimum, (int, float))
+        and not isinstance(minimum, bool)
+    ):
+        threshold = spot - minimum if bias.direction.value == "BEARISH" else spot + minimum
+        comparison = "below" if bias.direction.value == "BEARISH" else "above"
+        lines.append(
+            f"🧠 <b>JEV Prediction:</b> Chance of closing {comparison} {_esc(_number(threshold))}: unavailable\n"
+            f"{minimum:g}+ points beyond watch price.\n"
+            "Outlook: Unavailable\nSupporting evidence: Assessment unavailable\n"
+            f"Assessment time: {now_ist} IST\n"
+            "Experimental model estimate."
+        )
     return "\n".join(lines)
 
 
@@ -543,9 +560,6 @@ async def send_telegram_lifecycle_event(event: dict) -> str:
     """Telegram leg of the durable option lifecycle outbox (tri-state)."""
     if not telegram_configured():
         return "FAILED"
-    trade = event.get("trade") or {}
-    kind = event.get("type") or event.get("update_type") or "TRADE_UPDATE"
-    spot = event.get("index_price")
-    event_time = event.get("event_time") or ((event.get("option_trailing") or {}).get("exit") or {}).get("event_at")
+    trade, spot, kind, event_time = _prepare_option_lifecycle_inputs(event)
     text = format_telegram_trade_update(trade, spot, kind, event_time=event_time)
     return await send_telegram_raw_status(getattr(settings, "telegram_bot_token", ""), getattr(settings, "telegram_chat_id", ""), text)

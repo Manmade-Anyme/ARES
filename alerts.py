@@ -5,6 +5,7 @@ import math
 import re
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
+from typing import Any
 from models import AresSignal, OIWallBias, OIWallWatchCancellation
 from config import settings, detector_names, SESSION_DISPLAY
 
@@ -36,13 +37,24 @@ async def _fan_out(*tasks) -> bool:
     return any(r is True for r in results if not isinstance(r, BaseException))
 
 
+def is_telegram_configured(cfg) -> bool:
+    """True when Telegram delivery is enabled and configured with string credentials."""
+    enabled = getattr(cfg, "telegram_alerts_enabled", True)
+    token = getattr(cfg, "telegram_bot_token", "")
+    chat_id = getattr(cfg, "telegram_chat_id", "")
+    return (
+        isinstance(enabled, bool)
+        and enabled
+        and isinstance(token, str)
+        and bool(token)
+        and isinstance(chat_id, str)
+        and bool(chat_id)
+    )
+
+
 def _telegram_configured() -> bool:
     """True when Telegram delivery is enabled and minimally configured."""
-    return bool(
-        getattr(settings, "telegram_alerts_enabled", True)
-        and getattr(settings, "telegram_bot_token", "")
-        and getattr(settings, "telegram_chat_id", "")
-    )
+    return is_telegram_configured(settings)
 
 
 def _option_bracket_fields(signal, *, for_discord=False):
@@ -567,6 +579,9 @@ async def send_startup_alert(
         if _telegram_configured()
         else None
     )
+    if discord_task is None and telegram_task is None:
+        print("[*] Alerts: Discord and Telegram unconfigured; skipping startup banner.")
+        return
     await _fan_out(discord_task, telegram_task)
 
 
@@ -919,8 +934,8 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
     }
 
 
-def render_option_lifecycle_event(event: dict) -> dict:
-    """Render an immutable, committed lifecycle snapshot in clean standard trade update format."""
+def _prepare_option_lifecycle_inputs(event: dict) -> tuple[dict, Any, str, Any]:
+    """Merge top-level lifecycle overrides onto an immutable trade snapshot copy."""
     trade = deepcopy(event.get("trade") or {})
     context = deepcopy(event.get("option_trailing") or (trade.get("market_context") or {}).get("option_trailing") or {})
     kind = event.get("type") or event.get("update_type") or "TRADE_UPDATE"
@@ -932,7 +947,12 @@ def render_option_lifecycle_event(event: dict) -> dict:
 
     spot = event.get("index_price")
     event_time = event.get("event_time") or (context.get("exit") or {}).get("event_at")
+    return trade, spot, kind, event_time
 
+
+def render_option_lifecycle_event(event: dict) -> dict:
+    """Render an immutable, committed lifecycle snapshot in clean standard trade update format."""
+    trade, spot, kind, event_time = _prepare_option_lifecycle_inputs(event)
     return format_trade_update_payload(trade, spot, kind, event_time)
 
 

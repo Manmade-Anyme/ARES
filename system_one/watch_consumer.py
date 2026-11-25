@@ -127,12 +127,11 @@ def _telegram_target(bot_token: str | None = None, chat_id: str | None = None) -
     if bot_token is not None or chat_id is not None:
         token, chat = bot_token or "", chat_id or ""
         return (token, chat) if token and chat else ("", "")
-    from config import settings
-
-    if not getattr(settings, "telegram_alerts_enabled", True):
+    # Read environment variables directly so worker loops never import `config.settings` / `.env`.
+    if os.environ.get("TELEGRAM_ALERTS_ENABLED", "true").strip().lower() in {"0", "false", "no", "off"}:
         return "", ""
-    token = getattr(settings, "telegram_bot_token", "") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
-    chat = getattr(settings, "telegram_chat_id", "") or os.environ.get("TELEGRAM_CHAT_ID", "")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "")
     return (token, chat) if token and chat else ("", "")
 
 
@@ -258,11 +257,14 @@ def deliver_watch(
             except Exception as exc:
                 discord_error = exc
             if tg_token:
-                try:
-                    http.timeout = httpx.Timeout(5.0)
-                    _post_telegram_watch(http, tg_token, tg_chat, payload)
-                except Exception:
-                    logger.warning("Telegram watch delivery failed for %s", row["event_id"])
+                # Keep combined Discord + Telegram runtime strictly under PostgreSQL's 10s SENDING reaper.
+                tg_budget = (started + 8.0) - time.monotonic()
+                if tg_budget > 0:
+                    try:
+                        http.timeout = httpx.Timeout(min(5.0, tg_budget))
+                        _post_telegram_watch(http, tg_token, tg_chat, payload)
+                    except Exception:
+                        logger.warning("Telegram watch delivery failed for %s", row["event_id"])
             if response is None:
                 assert discord_error is not None
                 raise discord_error
