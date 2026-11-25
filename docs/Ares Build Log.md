@@ -10,8 +10,9 @@ Investigated live Trade `#667` (`#9433`, `25950 PE`, `security_id=47894`, `expir
 - Secondary effect: `PriceFetcher.fetch_option_candles` skipped caching whenever `len(contiguous_option_candles(bars)) != len(bars)`, causing uncached Dhan refetches every 2-second tick cycle.
 
 **Decisions & Changes**
-- Added `_select_option_seed_segment` in `position_manager.py` and updated `_prepare_option_history` so initial seeding and stale pre-trade seed recovery select the contiguous segment covering the trade's timeline (`last_processed_option_bar_end` / `last_valid_option_bar_end` or `entry_timestamp` / `activated_at` / `t1_at`), while preserving strict blocking for post-entry, post-watermark, and truncated-prefix gaps.
-- Updated `PriceFetcher.fetch_option_candles` in `fetchers/price_fetcher.py` to cache once the active session (`expected_end.date()`) is contiguous through `expected_end`, while keeping intraday gaps uncached.
+- Extracted `contiguous_option_segments` in `options_candles.py` (reused by `contiguous_option_candles`) to partition sorted option candles in one pass without duplicating session-boundary checks.
+- Added `_select_option_seed_segment` in `position_manager.py` and updated `_prepare_option_history` so initial seeding and stale pre-trade seed recovery select the contiguous segment covering the trade's timeline (`last_processed_option_bar_end` / `last_valid_option_bar_end` or `entry_timestamp` / `activated_at` / `t1_at`), while preserving strict blocking for post-entry, pre-`09:20` opening, post-watermark, and truncated-prefix gaps.
+- Updated `PriceFetcher.fetch_option_candles` in `fetchers/price_fetcher.py` to cache once the active session (`expected_end.date()`) opens at `09:15` and is contiguous with the immediately preceding session (when present) through `expected_end`, while keeping opening/prior-close/intraday gaps uncached.
 - Verified with unit tests in `tests/unit/test_option_indicator_seed.py` and `tests/unit/test_option_runtime_ingestion.py`, plus read-only simulation against Trade `#667`'s live snapshot and Dhan feed.
 
 ## 2026-11-20 · Option ATR Trailing Session Reset & Rolling Window Isolation (TASK-20261120)

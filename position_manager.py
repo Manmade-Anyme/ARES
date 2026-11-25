@@ -16,7 +16,8 @@ from config import settings
 from alerts import send_trade_update, send_option_lifecycle_event
 from atr_trailing import completed_atr_bars, completed_spot_minutes, calculate_option_atr_bars, ratchet_option_stop
 from options_candles import (load_option_candles, contiguous_option_candles,
-                             expected_completed_option_bar_end, parse_option_candle, IST)
+                             contiguous_option_segments, expected_completed_option_bar_end,
+                             parse_option_candle, IST)
 from oi_watch_context import parse_candle_timestamp
 import storage as _storage
 from storage import AnalyticsLogger
@@ -64,19 +65,14 @@ def _has_option_policy(opt):
     return isinstance(opt, dict) and opt.get("policy_version") in _OPTION_POLICY_VERSIONS
 
 
-def _select_option_seed_segment(normalized, trade, opt):
+def _select_option_seed_segment(normalized, opt, *, anchor_raw=None):
     """Select the contiguous option-candle segment covering the trade's timeline.
 
     Prior-session illiquid gaps (e.g. a far-dated strike missing market-open bars
     days earlier) must not truncate today's contiguous candles, while post-entry
     or post-watermark gaps remain blocked until backfilled.
     """
-    segments = []
-    remaining = list(normalized)
-    while remaining:
-        run = contiguous_option_candles(remaining)
-        segments.append(run)
-        remaining = remaining[len(run):]
+    segments = contiguous_option_segments(normalized)
     if len(segments) <= 1:
         return segments[0] if segments else []
 
@@ -88,21 +84,11 @@ def _select_option_seed_segment(normalized, trade, opt):
                 return segment
         return segments[-1]
 
-    anchor_raw = trade.get("entry_timestamp") or opt.get("activated_at") or opt.get("t1_at")
     if not anchor_raw:
         return segments[-1]
     anchor_at = parse_candle_timestamp(anchor_raw)
     eligible = [segment for segment in segments if segment[0].start_time <= anchor_at]
-    if eligible:
-        chosen = eligible[-1]
-        # Advance to the entry-day segment if the prior segment ended earlier and
-        # today's opening bar was illiquid (e.g. first trade at 09:20 instead of 09:15).
-        if chosen[-1].end_time.date() < anchor_at.date():
-            same_day = [segment for segment in segments if segment[0].start_time.date() == anchor_at.date()]
-            if same_day:
-                return same_day[0]
-        return chosen
-    return segments[0]
+    return eligible[-1] if eligible else segments[0]
 
 
 def _is_option_instrument(trade):
@@ -3595,6 +3581,7 @@ class PositionManager:
             if history_from:
                 normalized = [bar for bar in normalized if bar.start_time.date().isoformat() >= history_from]
             cached = self._option_history.get(trade["id"], [])
+            anchor_raw = trade.get("entry_timestamp") or opt.get("activated_at") or opt.get("t1_at")
             seed_start = opt.get("indicator_seed_start") or (cached[0].start_time if cached else None)
             if seed_start:
                 opt["indicator_seed_start"] = seed_start
@@ -3610,13 +3597,12 @@ class PositionManager:
                 # before any bar was ever validated or processed for the trade.
                 if (not opt.get("last_processed_option_bar_end")
                         and not opt.get("last_valid_option_bar_end")):
-                    anchor_raw = trade.get("entry_timestamp") or opt.get("activated_at") or opt.get("t1_at")
                     if anchor_raw and contiguous[-1].end_time < parse_candle_timestamp(anchor_raw):
-                        reanchored = _select_option_seed_segment(normalized, trade, opt)
+                        reanchored = _select_option_seed_segment(normalized, opt, anchor_raw=anchor_raw)
                         if reanchored and reanchored[0].start_time > seed_at:
                             contiguous = reanchored
             else:
-                contiguous = _select_option_seed_segment(normalized, trade, opt)
+                contiguous = _select_option_seed_segment(normalized, opt, anchor_raw=anchor_raw)
             bars = calculate_option_atr_bars(contiguous, reset_on_session=True)
             # Validate against this trade's durable progress before publishing
             # availability or caching history used to release index observations.

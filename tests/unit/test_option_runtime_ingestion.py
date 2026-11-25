@@ -62,17 +62,18 @@ async def test_fetch_pinned_native_history_uses_multiday_and_filters_forming():
 
 
 @pytest.mark.asyncio
-async def test_fetch_option_candles_caches_when_prior_session_has_gap_but_today_is_contiguous():
+async def test_fetch_option_candles_caches_when_prior_session_has_gap_but_recent_sessions_are_contiguous():
     fetcher = PriceFetcher.__new__(PriceFetcher)
     seen = []
     payload_rows = {
         "timestamp": [
             "2026-11-16T15:35:00+05:30",
             "2026-11-17T10:10:00+05:30",
+            "2026-11-23T15:35:00+05:30",
             "2026-11-25T09:15:00+05:30",
             "2026-11-25T09:20:00+05:30",
         ],
-        "open": [100] * 4, "high": [110] * 4, "low": [95] * 4, "close": [105] * 4, "volume": [1] * 4,
+        "open": [100] * 5, "high": [110] * 5, "low": [95] * 5, "close": [105] * 5, "volume": [1] * 5,
     }
 
     def provider(*_args, **_kwargs):
@@ -84,24 +85,35 @@ async def test_fetch_option_candles_caches_when_prior_session_has_gap_but_today_
     contract = dict(security_id="47894", exchange="NSE_FNO", expiry="2026-12-01", strike=25950,
                     option_type="PE", history_from="2026-11-15")
     bars = await fetcher.fetch_option_candles(contract, observed_at=now)
-    assert len(bars) == 4
+    assert len(bars) == 5
     assert await fetcher.fetch_option_candles(contract, observed_at=now + timedelta(seconds=10)) == bars
     assert len(seen) == 1
 
-    # Intraday gap on the active session must NOT be cached.
-    payload_rows["timestamp"] = [
-        "2026-11-25T09:15:00+05:30",
-        "2026-11-25T09:25:00+05:30",
-    ]
+    # Missing 09:15 opening bar on active session must NOT be cached.
+    payload_rows["timestamp"] = ["2026-11-25T09:20:00+05:30", "2026-11-25T09:25:00+05:30"]
     payload_rows["open"] = [100] * 2
     payload_rows["high"] = [110] * 2
     payload_rows["low"] = [95] * 2
     payload_rows["close"] = [105] * 2
     payload_rows["volume"] = [1] * 2
-    later = datetime(2026, 11, 25, 9, 31, tzinfo=IST)
-    await fetcher.fetch_option_candles(contract, observed_at=later)
-    await fetcher.fetch_option_candles(contract, observed_at=later + timedelta(seconds=10))
+    at_0931 = datetime(2026, 11, 25, 9, 31, tzinfo=IST)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0931)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0931 + timedelta(seconds=10))
     assert len(seen) == 3
+
+    # Missing closing bar on immediately preceding session must NOT be cached.
+    payload_rows["timestamp"] = ["2026-11-23T15:20:00+05:30", "2026-11-25T09:15:00+05:30"]
+    at_0921 = datetime(2026, 11, 25, 9, 21, tzinfo=IST)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0921)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0921 + timedelta(seconds=10))
+    assert len(seen) == 5
+
+    # Intraday gap on the active session must NOT be cached.
+    payload_rows["timestamp"] = ["2026-11-25T09:15:00+05:30", "2026-11-25T09:25:00+05:30"]
+    at_0936 = datetime(2026, 11, 25, 9, 36, tzinfo=IST)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0936)
+    await fetcher.fetch_option_candles(contract, observed_at=at_0936 + timedelta(seconds=10))
+    assert len(seen) == 7
 
 
 @pytest.mark.asyncio

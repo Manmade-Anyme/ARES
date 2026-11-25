@@ -270,12 +270,40 @@ async def test_post_entry_gap_still_blocks_advancement_when_prior_sessions_have_
 
 
 @pytest.mark.asyncio
-async def test_same_day_late_illiquid_open_advances_when_prior_session_ended_earlier_day(monkeypatch):
-    pm, trade, _ = make_pm(monkeypatch)
+async def test_opening_0915_gap_blocks_pre_0920_entry_while_later_entry_uses_0920_segment(monkeypatch):
     day_prev = datetime(2026, 11, 23, tzinfo=IST).date()
     today = datetime(2026, 11, 25, tzinfo=IST).date()
+    prev_bars = _contiguous_session(day_prev, (9, 20), (15, 40), base_price=350.0)
+    today_bars = _contiguous_session(
+        today, (9, 20), (10, 40), base_price=240.0, high_override={'10:30': 302.3, '10:35': 315.0}
+    )
 
-    entry_at = datetime(2026, 11, 25, 9, 18, tzinfo=IST)
+    # Entry during 09:15-09:20 must NOT jump over a potentially missing 09:15 bar.
+    pm_early, trade_early, _ = make_pm(monkeypatch)
+    early_at = datetime(2026, 11, 25, 9, 18, tzinfo=IST)
+    trade_early.update(state='T1_HIT', entry_timestamp=early_at.isoformat())
+    opt_early = trade_early['market_context']['option_trailing']
+    opt_early.update(
+        policy_version='option_premium_protection_v2',
+        contract={'security_id': '47894', 'exchange_segment': 'NSE_FNO',
+                  'expiry': '2026-12-01', 'strike': 25950, 'option_type': 'PE'},
+        phase='POST_T1', highest_milestone=1, booked_fraction=0.5, remaining_fraction=0.5,
+        t1_at=datetime(2026, 11, 25, 10, 31, tzinfo=IST).isoformat(),
+        activated_at=early_at.isoformat(),
+        original_option_entry=237.3, original_option_sl=229.85, locked_option_sl=237.3,
+        protection_mode='BREAK_EVEN_COST', premium_stop_source='BREAK_EVEN_COST',
+        atr_enabled=True, atr_eligible=False, indicator_history_from='2026-11-15',
+    )
+    pm_early._option_confirmed_sessions = {today}
+    await pm_early.update_option_atr_trailing(
+        {'47894': prev_bars + today_bars}, current_time=today_bars[-1].end + timedelta(seconds=61)
+    )
+    assert opt_early['indicator_seed_start'] == prev_bars[0].start.isoformat()
+    assert opt_early['monitoring_status'] == 'UNAVAILABLE'
+
+    # Entry at/after 09:20 cleanly selects today's contiguous 09:20 segment.
+    pm, trade, _ = make_pm(monkeypatch)
+    entry_at = datetime(2026, 11, 25, 9, 25, tzinfo=IST)
     t1_at = datetime(2026, 11, 25, 10, 31, tzinfo=IST)
     trade.update(state='T1_HIT', entry_timestamp=entry_at.isoformat())
     opt = trade['market_context']['option_trailing']
@@ -283,29 +311,13 @@ async def test_same_day_late_illiquid_open_advances_when_prior_session_ended_ear
         policy_version='option_premium_protection_v2',
         contract={'security_id': '47894', 'exchange_segment': 'NSE_FNO',
                   'expiry': '2026-12-01', 'strike': 25950, 'option_type': 'PE'},
-        phase='POST_T1',
-        highest_milestone=1,
-        booked_fraction=0.5,
-        remaining_fraction=0.5,
-        t1_at=t1_at.isoformat(),
-        activated_at=entry_at.isoformat(),
-        original_option_entry=237.3,
-        original_option_sl=229.85,
-        locked_option_sl=237.3,
-        protection_mode='BREAK_EVEN_COST',
-        premium_stop_source='BREAK_EVEN_COST',
-        atr_enabled=True,
-        atr_eligible=False,
-        indicator_history_from='2026-11-15',
+        phase='POST_T1', highest_milestone=1, booked_fraction=0.5, remaining_fraction=0.5,
+        t1_at=t1_at.isoformat(), activated_at=entry_at.isoformat(),
+        original_option_entry=237.3, original_option_sl=229.85, locked_option_sl=237.3,
+        protection_mode='BREAK_EVEN_COST', premium_stop_source='BREAK_EVEN_COST',
+        atr_enabled=True, atr_eligible=False, indicator_history_from='2026-11-15',
     )
-
-    prev_bars = _contiguous_session(day_prev, (9, 20), (15, 40), base_price=350.0)
-    today_bars = _contiguous_session(
-        today, (9, 20), (10, 40), base_price=240.0, high_override={'10:30': 302.3, '10:35': 315.0}
-    )
-
     await pm.update_option_atr_trailing({'47894': prev_bars + today_bars}, current_time=today_bars[-1].end)
-
     assert opt['indicator_seed_start'] == today_bars[0].start.isoformat()
     assert opt['protection_mode'] == 'ATR'
     assert opt['locked_option_sl'] > 237.3
@@ -321,24 +333,14 @@ def test_select_option_seed_segment_edge_branches():
     today_bars = _contiguous_session(today, (9, 15), (9, 30))
     multi = old_bars + today_bars
 
-    assert _select_option_seed_segment([], {}, {}) == []
-    # Processed watermark matches later segment when prior session had a gap.
+    assert _select_option_seed_segment([], {}) == []
     assert _select_option_seed_segment(
-        multi, {}, {'last_processed_option_bar_end': today_bars[0].end.isoformat()}
+        multi, {'last_processed_option_bar_end': today_bars[0].end.isoformat()}
     ) == today_bars
-    # Processed watermark beyond all returned segments falls back to latest segment.
     assert _select_option_seed_segment(
-        multi, {}, {'last_processed_option_bar_end': '2026-11-26T09:20:00+05:30'}
+        multi, {'last_processed_option_bar_end': '2026-11-26T09:20:00+05:30'}
     ) == today_bars
-    # No anchor timestamps falls back to latest contiguous segment.
-    assert _select_option_seed_segment(multi, {}, {}) == today_bars
-    # Anchor strictly before every returned bar falls back to earliest segment.
+    assert _select_option_seed_segment(multi, {}) == today_bars
     assert _select_option_seed_segment(
-        multi, {'entry_timestamp': '2026-11-16T09:15:00+05:30'}, {}
+        multi, {}, anchor_raw='2026-11-16T09:15:00+05:30'
     ) == old_bars
-    # Prior segment ended earlier day and no same-day bars exist yet keeps prior segment.
-    assert _select_option_seed_segment(
-        old_bars + _contiguous_session(datetime(2026, 11, 17, tzinfo=IST).date(), (10, 10), (10, 25)),
-        {'entry_timestamp': '2026-11-25T09:18:00+05:30'},
-        {},
-    )[-1].start_time.date() == datetime(2026, 11, 17, tzinfo=IST).date()

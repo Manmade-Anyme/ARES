@@ -18,12 +18,14 @@ During live trading on 2026-11-25, Trade `#667` (`#9433`, `25950 PE`, `security_
 
 ## Solution
 
-1. **Trade-Anchored Contiguous Segment Selection & Stale Pre-Trade Seed Recovery** (`position_manager.py`):
-   - Added `_select_option_seed_segment(normalized, trade, opt)` to select the contiguous segment covering `last_processed_option_bar_end` / `last_valid_option_bar_end`, or (when unseeded) the latest contiguous segment covering `entry_timestamp` / `activated_at` / `t1_at` (advancing to the entry-day segment when today's open bar was illiquid).
+1. **Single-Pass Contiguous Segment Partitioning** (`options_candles.py`):
+   - Added `contiguous_option_segments(candles)` and reused it from `contiguous_option_candles(candles)` to partition sorted option candles in one pass.
+2. **Trade-Anchored Contiguous Segment Selection & Stale Pre-Trade Seed Recovery** (`position_manager.py`):
+   - Added `_select_option_seed_segment(normalized, opt, anchor_raw=...)` to select the contiguous segment covering `last_processed_option_bar_end` / `last_valid_option_bar_end`, or (when unseeded) the latest contiguous segment starting at or before `entry_timestamp` / `activated_at` / `t1_at`.
    - Updated `_prepare_option_history` to re-anchor a persisted or cached `indicator_seed_start` only when zero bars have been validated or processed (`last_processed_option_bar_end` and `last_valid_option_bar_end` are both unset) and the seed's contiguous run ended strictly before the trade's anchor timestamp.
-   - Preserved strict rejection for truncated warmup prefixes (`test_truncated_seed_*`), post-watermark gaps, and post-entry gaps.
-2. **Active-Session Cache Eligibility** (`fetchers/price_fetcher.py`):
-   - Updated `fetch_option_candles` to cache once `session_bars` on `expected_end.date()` are contiguous through `expected_end`, while keeping intraday gaps uncached for immediate retry.
+   - Preserved strict rejection for truncated warmup prefixes (`test_truncated_seed_*`), post-watermark gaps, pre-`09:20` open gaps, and post-entry gaps.
+3. **Active-Session Cache Eligibility** (`fetchers/price_fetcher.py`):
+   - Updated `fetch_option_candles` to cache once `session_bars` on `expected_end.date()` open at `09:15` and stay contiguous with the immediately preceding session (when present) through `expected_end`, keeping opening, prior-close, and intraday gaps uncached for immediate retry.
 
 ## Verification
 
