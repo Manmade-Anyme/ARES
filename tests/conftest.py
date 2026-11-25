@@ -32,3 +32,9 @@ def pytest_sessionstart(session):
     settings.supabase_service_role_key = "test-service-role-key"
     settings.dhan_client_id = "test-client-id"
     settings.dhan_access_token = "test-access-token"
+    settings.discord_webhook_url = ""
+    settings.discord_health_webhook_url = None
+    settings.telegram_bot_token = ""
+    settings.telegram_chat_id = ""
+    settings.telegram_health_chat_id = ""
+    settings.telegram_alerts_enabled = False

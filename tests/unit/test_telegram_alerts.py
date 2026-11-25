@@ -9,6 +9,7 @@ Covers the ADR-20261124 implementation contract:
 """
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -29,8 +30,8 @@ from models import (
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def make_signal(**overrides) -> AresSignal:
-    base = dict(
+def make_signal(**overrides: Any) -> AresSignal:
+    base: dict[str, Any] = dict(
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BULLISH,
         trigger_price=24150.25,
@@ -49,7 +50,7 @@ def make_signal(**overrides) -> AresSignal:
     ml_prediction = base.pop("ml_prediction", None)
     signal = AresSignal(**base)
     if ml_prediction is not None:
-        signal.ml_prediction = ml_prediction
+        setattr(signal, "ml_prediction", ml_prediction)
     return signal
 
 
@@ -576,6 +577,33 @@ class TestDualDispatch:
             mock_discord.assert_awaited_once()
             mock_telegram.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_send_startup_alert_isolates_telegram_failure(self):
+        with patch("alerts._telegram_configured", return_value=True), \
+             patch("alerts.settings") as mock_settings, \
+             patch("telegram_alerts.send_telegram_startup", new_callable=AsyncMock) as mock_telegram, \
+             patch("alerts._send_startup_discord_raw", new_callable=AsyncMock) as mock_discord:
+            mock_settings.discord_webhook_url = "http://discord.invalid/hook"
+            mock_telegram.side_effect = httpx.ConnectError("telegram down")
+
+            await alerts.send_startup_alert(24200.0, 23980.0)
+            mock_discord.assert_awaited_once()
+            mock_telegram.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_send_error_alert_isolates_telegram_failure(self):
+        with patch("alerts._telegram_configured", return_value=True), \
+             patch("alerts.settings") as mock_settings, \
+             patch("telegram_alerts.send_telegram_error", new_callable=AsyncMock) as mock_telegram, \
+             patch("alerts._send_error_discord_raw", new_callable=AsyncMock) as mock_discord:
+            mock_settings.discord_health_webhook_url = "http://discord.invalid/health"
+            mock_settings.discord_webhook_url = ""
+            mock_telegram.side_effect = httpx.ConnectError("telegram down")
+
+            await alerts.send_error_alert("boom")
+            mock_discord.assert_awaited_once()
+            mock_telegram.assert_awaited_once()
+
 
 # ---------------------------------------------------------------------------
 # Durable option lifecycle outbox contract
@@ -634,6 +662,20 @@ class TestLifecycleOutbox:
 
             result = await alerts.send_option_lifecycle_event({"type": "SL_HIT", "trade": {}, "index_price": 24000.0})
             assert result == "AMBIGUOUS"
+
+    def test_format_trade_update_none_spot_and_escaped_display_id(self):
+        trade = {
+            "display_id": "<9433&>",
+            "direction": "BEARISH",
+            "entry_price": 25896.95,
+            "stop_loss": 25896.95,
+            "state": "CLOSED",
+        }
+        text = telegram_alerts.format_telegram_trade_update(
+            trade, None, "ATR_SL_HIT", now=datetime(2026, 11, 25, 13, 31, tzinfo=IST)
+        )
+        assert "#&lt;9433&amp;&gt; TRADE UPDATE" in text
+        assert "📍 <b>Spot:</b> <b>unavailable</b>" in text
 
 
 class TestAdditionalBranches:

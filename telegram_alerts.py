@@ -189,8 +189,9 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
         sl_diff = abs(sl_val - w_strike)
         sl_line = f"<b>{sl_val:.2f}</b> (Spot Ref, {sl_diff:.1f} pts from wall {w_strike:.0f})"
 
+    sig_id = _esc(getattr(signal, "signal_id", "0000"))
     lines = [
-        f"{emoji} <b>#{getattr(signal, 'signal_id', '0000')} SIGNAL DETECTED: {_esc(signal.setup_type.value)} ({_esc(signal.direction.value)})</b>",
+        f"{emoji} <b>#{sig_id} SIGNAL DETECTED: {_esc(signal.setup_type.value)} ({_esc(signal.direction.value)})</b>",
         "",
         f"🕒 <b>Time:</b> {when} IST",
         f"📍 <b>Spot:</b> <b>{_esc(_number(spot))}</b>",
@@ -261,7 +262,13 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     return "\n".join(lines)
 
 
-def format_telegram_trade_update(trade: dict, spot: float, update_type: str, event_time=None, now: Optional[datetime] = None) -> str:
+def format_telegram_trade_update(
+    trade: dict,
+    spot: Optional[float],
+    update_type: str,
+    event_time=None,
+    now: Optional[datetime] = None,
+) -> str:
     """HTML trade lifecycle update mirroring `alerts.format_trade_update_payload`."""
     is_bullish = trade.get("direction") == "BULLISH"
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
@@ -284,7 +291,7 @@ def format_telegram_trade_update(trade: dict, spot: float, update_type: str, eve
     entry_val = _number(trade.get("entry_price"))
     sl_val = _number(trade.get("stop_loss"))
 
-    display_id = trade.get("display_id") or trade.get("signal_id", "0000")
+    display_id = _esc(trade.get("display_id") or trade.get("signal_id", "0000"))
     setup_type = trade.get("setup_type", "TRADE")
     direction = trade.get("direction", "NEUTRAL")
 
@@ -319,7 +326,8 @@ def format_telegram_trade_update(trade: dict, spot: float, update_type: str, eve
         marker = ((trade.get("market_context") or {}).get("target_milestones") or {}).get("t2") or {}
         touched_at = marker.get("touched_at")
         try:
-            touch_time = datetime.fromisoformat(touched_at.replace("Z", "+00:00")).astimezone(IST).strftime("%d-%b-%Y %H:%M:%S IST")
+            touched_str = touched_at.replace("Z", "+00:00") if isinstance(touched_at, str) else ""
+            touch_time = datetime.fromisoformat(touched_str).astimezone(IST).strftime("%d-%b-%Y %H:%M:%S IST")
         except (AttributeError, TypeError, ValueError):
             touch_time = "unavailable"
         if marker.get("time_basis") == "candle_start":
@@ -371,9 +379,15 @@ def format_telegram_cancellation(event) -> str:
         value = value.replace(tzinfo=IST) if value.tzinfo is None else value.astimezone(IST)
         return value.strftime("%d-%b-%Y %H:%M:%S IST")
 
-    guidance = "No entry from this watch. Await a fresh setup watch and confirmed signal. This cancels the watch, not an existing trade."
+    guidance = (
+        "No entry from this watch. Await a fresh setup watch and confirmed signal. "
+        "This cancels the watch, not an existing trade."
+    )
     if event.reason.startswith("Final signal"):
-        guidance = "Final signal alert was not delivered. Check recorded signals and any existing trade. This cancels the watch and does not close a trade."
+        guidance = (
+            "Final signal alert was not delivered. Check recorded signals and any existing trade. "
+            "This cancels the watch and does not close a trade."
+        )
 
     bias = event.bias
     wall = f"{bias.wall_option_type} {bias.wall_strike:.0f}"
@@ -381,7 +395,10 @@ def format_telegram_cancellation(event) -> str:
     lines = [
         f"🛑 <b>WATCH CANCELLED — {_esc(bias.direction.value)} | BUY {_esc(bias.trade_option_type)} | {_esc(wall)} WALL</b>",
         "",
-        f"<b>Wall:</b> {_esc(wall)} — {_esc(_wall_role(bias))} • {_esc(bias.direction.value)} setup -&gt; trade side {_esc(bias.trade_option_type)}",
+        (
+            f"<b>Wall:</b> {_esc(wall)} — {_esc(_wall_role(bias))} • "
+            f"{_esc(bias.direction.value)} setup -&gt; trade side {_esc(bias.trade_option_type)}"
+        ),
         f"<b>Watch armed:</b> {_esc(event_time(event.watch_timestamp))}",
         f"<b>Cancelled at:</b> {_esc(event_time(event.timestamp))}",
         f"<b>Spot at cancellation:</b> {_esc(_number(event.spot))}",
@@ -441,7 +458,9 @@ async def send_telegram_signal(signal, spot: float) -> bool:
     return await send_telegram_raw(getattr(settings, "telegram_bot_token", ""), _chat_id(), text)
 
 
-async def send_telegram_trade_update(trade: dict, spot: float, update_type: str, event_time=None) -> bool:
+async def send_telegram_trade_update(
+    trade: dict, spot: Optional[float], update_type: str, event_time=None
+) -> bool:
     if not telegram_configured():
         return False
     text = format_telegram_trade_update(trade, spot, update_type, event_time=event_time)

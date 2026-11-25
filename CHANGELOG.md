@@ -23,8 +23,8 @@ All notable changes to the ARES trading system will be documented in this file.
   - **Implementation**:
     - Added `telegram_alerts.py`: HTML-escaped formatters for signals, trade lifecycle updates, watchlists, cancellations, startup banner and system errors, plus a 4000-char-truncating Bot API transport (`send_telegram_raw` / `send_telegram_raw_status`) that never raises.
     - `alerts.py` now fans out every alert to Discord and Telegram concurrently with per-channel fault isolation; Discord remains the governing channel for the durable option lifecycle outbox, Telegram governs when Discord is unconfigured.
-    - Added `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_HEALTH_CHAT_ID` and `TELEGRAM_ALERTS_ENABLED` to `config.py` and `.env.example` (empty defaults keep headless/CI runs offline).
-    - Added `tests/unit/test_telegram_alerts.py` (64 tests, 100% branch coverage of `telegram_alerts.py`).
+    - Added `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_HEALTH_CHAT_ID` and `TELEGRAM_ALERTS_ENABLED` to `config.py` and `.env.example` (empty defaults keep headless/CI runs offline), and isolated `tests/conftest.py` alert settings from local `.env` credentials.
+    - Added `tests/unit/test_telegram_alerts.py` (67 tests, 100% branch coverage of `telegram_alerts.py`).
 
 
 - **Trade Lifecycle Decoupled from Broker Execution (`TASK-20261123`):**

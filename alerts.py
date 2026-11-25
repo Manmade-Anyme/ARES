@@ -26,11 +26,11 @@ async def _fan_out(*tasks) -> bool:
     are dispatched together so neither blocks the other, and exceptions are
     contained so one channel's failure never surfaces to the caller.
     """
-    tasks = [t for t in tasks if t is not None]
-    if not tasks:
+    pending = [t for t in tasks if t is not None]
+    if not pending:
         return False
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    return any(r is True for r in results if not isinstance(r, Exception))
+    results = await asyncio.gather(*pending, return_exceptions=True)
+    return any(r is True for r in results if not isinstance(r, BaseException))
 
 
 def _telegram_configured() -> bool:
@@ -549,13 +549,21 @@ async def send_startup_alert(
     """Broadcast the startup banner to Discord and Telegram concurrently."""
     from telegram_alerts import send_telegram_startup
 
-    tasks = []
-    if settings.discord_webhook_url:
-        tasks.append(_send_startup_discord_raw(pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name))
-    if _telegram_configured():
-        tasks.append(send_telegram_startup(pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name))
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+    discord_task = (
+        _send_startup_discord_raw(
+            pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name
+        )
+        if settings.discord_webhook_url
+        else None
+    )
+    telegram_task = (
+        send_telegram_startup(
+            pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name
+        )
+        if _telegram_configured()
+        else None
+    )
+    await _fan_out(discord_task, telegram_task)
 
 
 async def _send_error_discord_raw(error_msg: str) -> None:
@@ -591,13 +599,13 @@ async def send_error_alert(error_msg: str) -> None:
     """Broadcast a system error alert to Discord and Telegram concurrently."""
     from telegram_alerts import send_telegram_error
 
-    tasks = []
-    if settings.discord_health_webhook_url or settings.discord_webhook_url:
-        tasks.append(_send_error_discord_raw(error_msg))
-    if _telegram_configured():
-        tasks.append(send_telegram_error(error_msg))
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+    discord_task = (
+        _send_error_discord_raw(error_msg)
+        if (settings.discord_health_webhook_url or settings.discord_webhook_url)
+        else None
+    )
+    telegram_task = send_telegram_error(error_msg) if _telegram_configured() else None
+    await _fan_out(discord_task, telegram_task)
 
 def trade_update_action_text(update_type: str, trade: dict) -> str:
     """The human sentence describing one trade state change.
@@ -871,7 +879,7 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
             quote_price = ((opt_trailing or {}).get("last_option_quote") or {}).get("price")
             description += f"\n🎯 **Trigger Source**: Option Premium Quote (₹ {_number(quote_price)})"
         else:
-            description += f"\n🎯 **Trigger Source**: Spot Index Touch"
+            description += "\n🎯 **Trigger Source**: Spot Index Touch"
 
     if update_type == "T2_TOUCHED":
         marker = ((trade.get("market_context") or {}).get("target_milestones") or {}).get("t2") or {}
@@ -963,10 +971,9 @@ async def send_option_lifecycle_event(event: dict) -> str:
             return_exceptions=True,
         )
         discord_result = results[0]
-        return discord_result if not isinstance(discord_result, Exception) else "AMBIGUOUS"
+        return discord_result if not isinstance(discord_result, BaseException) else "AMBIGUOUS"
 
-    telegram_result = await send_telegram_lifecycle_event(event)
-    return telegram_result if not isinstance(telegram_result, Exception) else "AMBIGUOUS"
+    return await send_telegram_lifecycle_event(event)
 
 
 async def _send_trade_update_discord_raw(trade: dict, spot: float, update_type: str) -> None:
@@ -988,13 +995,17 @@ async def send_trade_update(trade: dict, spot: float, update_type: str) -> None:
     """Broadcast a trade lifecycle update to Discord and Telegram concurrently."""
     from telegram_alerts import send_telegram_trade_update
 
-    tasks = []
-    if settings.discord_webhook_url:
-        tasks.append(_send_trade_update_discord_raw(trade, spot, update_type))
-    if _telegram_configured():
-        tasks.append(send_telegram_trade_update(trade, spot, update_type))
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+    discord_task = (
+        _send_trade_update_discord_raw(trade, spot, update_type)
+        if settings.discord_webhook_url
+        else None
+    )
+    telegram_task = (
+        send_telegram_trade_update(trade, spot, update_type)
+        if _telegram_configured()
+        else None
+    )
+    await _fan_out(discord_task, telegram_task)
 
 
 async def send_monitoring_alert(trade: dict, spot: float, status: str, detail: str = "") -> None:

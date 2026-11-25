@@ -16,8 +16,8 @@ We have adopted a layered architecture to separate concerns and ensure maintaina
     - Supabase (PostgreSQL).
     - Decisions: Execute DB calls in an executor to prevent blocking the main event loop.
 - **Layer 5: Broadcasting (Alerts)**
-    - Discord and Console.
-    - Decisions: Pre-format messages into rich Markdown for readability on mobile/desktop.
+    - Discord, Telegram, and Console.
+    - Decisions: Pre-format messages into rich Markdown (Discord) and escaped HTML (Telegram) for readability on mobile/desktop.
 - **Layer 6: Position Management (Tracking)**
     - Managed by `PositionManager`.
     - Decisions: Persistent state tracking using Supabase. Real-time evaluation of trailing stops to entry (T1 logic) to minimize risk.
