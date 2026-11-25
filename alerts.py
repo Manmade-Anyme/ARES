@@ -405,14 +405,10 @@ async def _send_watchlist_discord_raw(bias: OIWallBias, spot: float) -> bool:
 
 
 async def send_watchlist_alert(bias: OIWallBias, spot: float) -> bool:
-    """Broadcast a watchlist observation to Discord and Telegram concurrently."""
-    from telegram_alerts import send_telegram_watchlist
-
-    if not settings.oi_wall_enable_watchlist_alert:
+    """Direct fallback: deliver the watch observation to Discord."""
+    if not settings.oi_wall_enable_watchlist_alert or not settings.discord_webhook_url:
         return False
-    discord_task = _send_watchlist_discord_raw(bias, spot) if settings.discord_webhook_url else None
-    telegram_task = send_telegram_watchlist(bias, spot) if _telegram_configured() else None
-    return await _fan_out(discord_task, telegram_task)
+    return await _send_watchlist_discord_raw(bias, spot)
 
 def build_cancellation_payload(event: OIWallWatchCancellation) -> dict:
     """Freeze the existing watch cancellation format for either delivery path."""
@@ -464,12 +460,10 @@ async def _send_watchlist_cancellation_discord_raw(event: OIWallWatchCancellatio
 
 
 async def send_watchlist_cancellation(event: OIWallWatchCancellation) -> bool:
-    """Broadcast a watch cancellation to Discord and Telegram concurrently."""
-    from telegram_alerts import send_telegram_cancellation
-
-    discord_task = _send_watchlist_cancellation_discord_raw(event) if settings.discord_webhook_url else None
-    telegram_task = send_telegram_cancellation(event) if _telegram_configured() else None
-    return await _fan_out(discord_task, telegram_task)
+    """Close a delivered watch on Discord even if new watch alerts have since been disabled."""
+    if not settings.discord_webhook_url:
+        return False
+    return await _send_watchlist_cancellation_discord_raw(event)
 
 
 async def dispatch_oi_wall_watch_alerts(entry_filter, spot: float, *, outbox=None, **market) -> None:
@@ -482,7 +476,7 @@ async def dispatch_oi_wall_watch_alerts(entry_filter, spot: float, *, outbox=Non
                 entry_filter.acknowledge_watch_lifecycle(event)
             observation = entry_filter.latest_watch_observation
             if (observation is not None and settings.oi_wall_enable_watchlist_alert
-                    and (settings.discord_webhook_url or _telegram_configured())):
+                    and settings.discord_webhook_url):
                 payload = build_watchlist_payload(observation.bias, observation.spot, observation.timestamp)
                 restart = OIWallWatchCancellation(
                     bias=observation.bias, watch_timestamp=observation.timestamp,
@@ -562,27 +556,13 @@ async def send_startup_alert(
     predictor_active: bool = False,
     predictor_model_name: str = "v1.joblib",
 ) -> None:
-    """Broadcast the startup banner to Discord and Telegram concurrently."""
-    from telegram_alerts import send_telegram_startup
-
-    discord_task = (
-        _send_startup_discord_raw(
-            pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name
-        )
-        if settings.discord_webhook_url
-        else None
-    )
-    telegram_task = (
-        send_telegram_startup(
-            pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name
-        )
-        if _telegram_configured()
-        else None
-    )
-    if discord_task is None and telegram_task is None:
-        print("[*] Alerts: Discord and Telegram unconfigured; skipping startup banner.")
+    """Send the startup banner to Discord (Telegram startup banner disabled)."""
+    if not settings.discord_webhook_url:
+        print("[*] Alerts: Discord unconfigured; skipping startup banner.")
         return
-    await _fan_out(discord_task, telegram_task)
+    await _send_startup_discord_raw(
+        pdh, pdl, profile_name, ml_active, predictor_active, predictor_model_name
+    )
 
 
 async def _send_error_discord_raw(error_msg: str) -> None:
@@ -615,16 +595,10 @@ async def _send_error_discord_raw(error_msg: str) -> None:
 
 
 async def send_error_alert(error_msg: str) -> None:
-    """Broadcast a system error alert to Discord and Telegram concurrently."""
-    from telegram_alerts import send_telegram_error
-
-    discord_task = (
-        _send_error_discord_raw(error_msg)
-        if (settings.discord_health_webhook_url or settings.discord_webhook_url)
-        else None
-    )
-    telegram_task = send_telegram_error(error_msg) if _telegram_configured() else None
-    await _fan_out(discord_task, telegram_task)
+    """Send a system error alert to Discord (Telegram error alerts disabled)."""
+    if not (settings.discord_health_webhook_url or settings.discord_webhook_url):
+        return
+    await _send_error_discord_raw(error_msg)
 
 def trade_update_action_text(update_type: str, trade: dict) -> str:
     """The human sentence describing one trade state change.
