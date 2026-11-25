@@ -119,24 +119,13 @@ class TestFormatters:
             ml_prediction={"probability": 0.784, "model_version": "v1"},
         )
         text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "SIGNAL DETECTED: FAILED_BREAKOUT (BULLISH)" in text
-        assert "#1140 SIGNAL DETECTED" in text
-        assert "📍 <b>Spot:</b> <b>24150.25</b>" in text
-        assert "⚡ <b>Trade:</b> <b>24150 CE</b>" in text
-        assert "⭐ <b>Confidence:</b> <b>HIGH</b>" in text
-        assert "🛑 <b>SL:</b> <b>24120.00</b> (Spot Ref, 20.0 pts from wall 24100)" in text
-        assert "🛡️ <b>Wall Context:</b>" in text
-        assert "142.0L contracts" in text
-        assert "🔁 <b>Retest Confirmation:</b>" in text
-        assert "Favourable excursion: <b>15.25 pts</b>" in text
-        assert "📊 Option Greeks" in text
-        assert "Δ +0.512" in text
-        assert "📐 Sizing" in text
-        assert "4 Lots (260 qty)" in text
-        assert "💰 Risk Budget" in text
-        assert "🤖 <b>ML Prediction:</b> 78% (proxy model, v1)" in text
-        assert "📝 <b>Reasons:</b>" in text
-        assert "Clean rejection at wall" in text
+        assert text == (
+            "🚨 🐂 🟢 <b>#1140 SIGNAL DETECTED</b>\n"
+            "🕒 <b>Time:</b> 24-Nov-2026 10:15:00 IST 📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
+            "✅ <b>Entry:</b> <b>24145.00 - 24155.00</b>\n"
+            "🛑 <b>SL:</b> <b>24120.00</b>\n"
+            "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>"
+        )
 
     def test_format_signal_bearish_minimal(self):
         signal = make_signal(
@@ -147,17 +136,14 @@ class TestFormatters:
             bracket=None,
         )
         text = telegram_alerts.format_telegram_signal(signal, 23950.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "🚨 🐻 🔴" in text
-        assert "SIGNAL DETECTED: FAILED_BREAKOUT (BEARISH)" in text
-        assert "🛑 <b>SL:</b> <b>24120.00</b> (Spot Ref)" in text
-        assert "Option Greeks" not in text
-        assert "ML Prediction" not in text
-        assert "Reasons" not in text
+        assert "🚨 🐻 🔴 <b>#1140 SIGNAL DETECTED</b>" in text
+        assert "⚡ <b>Trade:</b> <b>24150 PE</b>" in text
+        assert "🛑 <b>SL:</b> <b>24120.00</b>" in text
 
     def test_format_signal_escapes_html(self):
-        signal = make_signal(reasons=["Price < 24000 & > 23900 broke out"])
+        signal = make_signal(option_type="CE<1&2>")
         text = telegram_alerts.format_telegram_signal(signal, 24000.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "Price &lt; 24000 &amp; &gt; 23900 broke out" in text
+        assert "24150 CE&lt;1&amp;2&gt;" in text
 
     def test_format_trade_update_t1_hit(self):
         trade = {
@@ -169,11 +155,11 @@ class TestFormatters:
             "state": "T1_HIT",
         }
         text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "🎯 🟢" in text
-        assert "TRADE UPDATE: FAILED_BREAKOUT (BULLISH)" in text
+        assert "🎯 🟢 <b>#1140 TRADE UPDATE:</b>" in text
         assert "Target 1 Reached" in text
         assert "⭐ <b>Status:</b> <b>T1_HIT</b>" in text
         assert "🎯 <b>Trigger Source:</b> Spot Index Touch" in text
+        assert "Estimated Option Exit" not in text
 
     def test_format_trade_update_sl_hit(self):
         trade = {"direction": "BEARISH", "entry_price": 24000.0, "stop_loss": 24025.0, "state": "CLOSED"}
@@ -202,64 +188,13 @@ class TestFormatters:
             },
         }
         text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "Target 2 touched! ATR runner remains active." in text
-        assert "🎯 <b>Spot T2:</b> 24220.00" in text
-        assert "(candle start; exact touch time unknown)" in text
-        assert "🏃 <b>Runner:</b> Active under ATR" in text
-        assert "📈 <b>Spot move to T2:</b> +69.75 points (reference)." in text
-
-    def test_format_watchlist(self):
-        bias = make_bias()
-        text = telegram_alerts.format_telegram_watchlist(bias, 24135.5, observed_at=datetime(2026, 11, 24, 10, 10, tzinfo=IST))
-        assert "SETUP WATCH: OI_WALL_RETEST_READY" in text
-        assert "BUY CE" in text
-        assert "📍 <b>Current Spot:</b> <b>24135.50</b>" in text
-        assert "🛡️ <b>Wall Barrier:</b>" in text
-        assert "142.0L" in text
-        assert "⏱️ <b>Persistence:</b> 3 evaluations (180s duration)" in text
-        assert "💡 <b>Trader Guidance:</b>" in text
-
-    def test_format_cancellation(self):
-        bias = make_bias()
-        event = OIWallWatchCancellation(
-            bias=bias,
-            watch_timestamp=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
-            timestamp=datetime(2026, 11, 24, 10, 25, tzinfo=IST),
-            spot=24088.4,
-            reason="Spot breached below wall boundary without reversal confirmation.",
+        assert text == (
+            "🚨 🐂 🟢 <b>#1140 TRADE UPDATE:</b>\n"
+            "🛑 <b>New SL:</b> <b>24150.25</b>\n"
+            "⭐ <b>Status:</b> <b>POST_T1</b>\n"
+            "🎯 <b>Spot T2:</b> 24220.00\n"
+            "🕒 <b>Time reference:</b> 24-Nov-2026 10:30:00 IST (candle start; exact touch time unknown)"
         )
-        text = telegram_alerts.format_telegram_cancellation(event)
-        assert "WATCH CANCELLED — BULLISH" in text
-        assert "BUY CE" in text
-        assert "<b>Reason:</b> Spot breached below wall boundary without reversal confirmation." in text
-        assert "<b>Spot at cancellation:</b> 24088.40" in text
-        assert "No entry from this watch" in text
-
-    def test_format_cancellation_final_signal_guidance(self):
-        bias = make_bias()
-        event = OIWallWatchCancellation(
-            bias=bias,
-            watch_timestamp=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
-            timestamp=datetime(2026, 11, 24, 10, 25, tzinfo=IST),
-            spot=24088.4,
-            reason="Final signal Discord delivery failed; a trade may already be tracked",
-        )
-        text = telegram_alerts.format_telegram_cancellation(event)
-        assert "Check recorded signals" in text
-        assert "does not close a trade" in text
-
-    def test_format_startup(self):
-        text = telegram_alerts.format_telegram_startup(24200.5, 23980.2, ml_active=True, predictor_active=True)
-        assert "ARES (Adaptive Reversal &amp; Entry Signal) - Initialization" in text
-        assert "<pre>" in text and "</pre>" in text
-        assert "[+] PDH / PDL    : 24200.50 / 23980.20" in text
-        assert "[+] ML Collection: ACTIVE" in text
-
-    def test_format_error(self):
-        text = telegram_alerts.format_telegram_error("Dhan API Authentication failed", now=datetime(2026, 11, 24, 10, 35, 12, tzinfo=IST))
-        assert "SYSTEM ALERT — ACTION REQUIRED" in text
-        assert "❌ Error  : Dhan API Authentication failed" in text
-        assert "🕒 Time   : 10:35:12 IST" in text
 
     def test_markdown_bold_conversion(self):
         assert telegram_alerts._markdown_bold_to_html("**bold** text") == "<b>bold</b> text"
@@ -418,18 +353,6 @@ class TestSenders:
             assert "SIGNAL DETECTED" in mock_raw.call_args.args[2]
 
     @pytest.mark.asyncio
-    async def test_send_error_uses_default_chat(self):
-        with patch("telegram_alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
-             patch("telegram_alerts.telegram_configured", return_value=True):
-            mock_settings.telegram_bot_token = "tok"
-            mock_settings.telegram_chat_id = "chat"
-            mock_raw.return_value = True
-
-            await telegram_alerts.send_telegram_error("boom")
-            assert mock_raw.call_args.args[1] == "chat"
-
-    @pytest.mark.asyncio
     async def test_send_lifecycle_not_configured(self):
         with patch("telegram_alerts.telegram_configured", return_value=False):
             assert await telegram_alerts.send_telegram_lifecycle_event({"type": "T1_HIT", "trade": {}}) == "FAILED"
@@ -516,29 +439,22 @@ class TestDualDispatch:
             assert await alerts.send_discord(make_signal(), 24000.0) is False
 
     @pytest.mark.asyncio
-    async def test_send_watchlist_dual(self):
-        with patch("alerts._telegram_configured", return_value=True), \
-             patch("alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_watchlist", new_callable=AsyncMock) as mock_telegram, \
+    async def test_send_watchlist_discord_only(self):
+        with patch("alerts.settings") as mock_settings, \
              patch("alerts._send_watchlist_discord_raw", new_callable=AsyncMock) as mock_discord:
             mock_settings.oi_wall_enable_watchlist_alert = True
             mock_settings.discord_webhook_url = "http://discord.invalid/hook"
             mock_discord.return_value = True
-            mock_telegram.return_value = True
 
             assert await alerts.send_watchlist_alert(make_bias(), 24075.0) is True
             mock_discord.assert_awaited_once()
-            mock_telegram.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_send_cancellation_dual(self):
-        with patch("alerts._telegram_configured", return_value=True), \
-             patch("alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_cancellation", new_callable=AsyncMock) as mock_telegram, \
+    async def test_send_cancellation_discord_only(self):
+        with patch("alerts.settings") as mock_settings, \
              patch("alerts._send_watchlist_cancellation_discord_raw", new_callable=AsyncMock) as mock_discord:
             mock_settings.discord_webhook_url = "http://discord.invalid/hook"
             mock_discord.return_value = True
-            mock_telegram.return_value = True
 
             event = OIWallWatchCancellation(
                 bias=make_bias(),
@@ -549,7 +465,6 @@ class TestDualDispatch:
             )
             assert await alerts.send_watchlist_cancellation(event) is True
             mock_discord.assert_awaited_once()
-            mock_telegram.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_send_trade_update_dual(self):
@@ -564,31 +479,23 @@ class TestDualDispatch:
             mock_telegram.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_send_startup_alert_isolates_telegram_failure(self):
-        with patch("alerts._telegram_configured", return_value=True), \
-             patch("alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_startup", new_callable=AsyncMock) as mock_telegram, \
+    async def test_send_startup_alert_discord_only(self):
+        with patch("alerts.settings") as mock_settings, \
              patch("alerts._send_startup_discord_raw", new_callable=AsyncMock) as mock_discord:
             mock_settings.discord_webhook_url = "http://discord.invalid/hook"
-            mock_telegram.side_effect = httpx.ConnectError("telegram down")
 
             await alerts.send_startup_alert(24200.0, 23980.0)
             mock_discord.assert_awaited_once()
-            mock_telegram.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_send_error_alert_isolates_telegram_failure(self):
-        with patch("alerts._telegram_configured", return_value=True), \
-             patch("alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_error", new_callable=AsyncMock) as mock_telegram, \
+    async def test_send_error_alert_discord_only(self):
+        with patch("alerts.settings") as mock_settings, \
              patch("alerts._send_error_discord_raw", new_callable=AsyncMock) as mock_discord:
             mock_settings.discord_health_webhook_url = "http://discord.invalid/health"
             mock_settings.discord_webhook_url = ""
-            mock_telegram.side_effect = httpx.ConnectError("telegram down")
 
             await alerts.send_error_alert("boom")
             mock_discord.assert_awaited_once()
-            mock_telegram.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
@@ -666,37 +573,10 @@ class TestLifecycleOutbox:
 
 class TestAdditionalBranches:
 
-    def test_format_signal_suggested_lots_fallback(self):
-        signal = make_signal(
-            suggested_lots=4,
-            option_premium=112.5,
-            option_delta=0.512,
-            option_sl=89.0,
-            option_target=138.0,
-            risk_pct=1.4,
-        )
-        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "Option Sizing Calculator (Risk: 1.4%)" in text
-        assert "🔢 Lots: <b>4</b> (Nifty Lot Size: 65)" in text
-
     def test_format_signal_non_numeric_stop_loss(self):
         signal = make_signal(stop_loss="24120")
         text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "<b>24120</b> (Spot Ref)" in text
-
-    def test_format_signal_wall_without_retest(self):
-        signal = make_signal(
-            oi_wall_context={
-                "wall_strike": 24100,
-                "wall_option_type": "PE",
-                "wall_oi": 14200000,
-                "wall_oi_change_pct": 12.5,
-                "persistence_snapshots": 3,
-            }
-        )
-        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "🛡️ <b>Wall Context:</b>" in text
-        assert "Retest Confirmation" not in text
+        assert "🛑 <b>SL:</b> <b>24120</b>" in text
 
     def test_format_trade_update_persistence_failure(self):
         trade = {"direction": "BULLISH", "entry_price": 24000.0, "stop_loss": 24000.0, "state": "OPEN"}
@@ -776,9 +656,9 @@ class TestAdditionalBranches:
                 "options_sizing": {"lot_size": 65, "target_1": 138.0},
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24080.10, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
         assert "<b>Estimated Option Exit</b>" in text
-        assert "<b>SL Status</b>" in text
+        assert "Option figures are model estimates" in text
 
     @pytest.mark.asyncio
     async def test_send_raw_429_json_error(self):
@@ -820,56 +700,6 @@ class TestAdditionalBranches:
             assert await telegram_alerts.send_telegram_trade_update(trade, 24000.0, "T1_HIT") is True
             assert "TRADE UPDATE" in mock_raw.call_args.args[2]
 
-    @pytest.mark.asyncio
-    async def test_send_watchlist_configured(self):
-        with patch("telegram_alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
-             patch("telegram_alerts.telegram_configured", return_value=True):
-            mock_settings.telegram_bot_token = "tok"
-            mock_settings.telegram_chat_id = "chat"
-            mock_raw.return_value = True
-
-            assert await telegram_alerts.send_telegram_watchlist(make_bias(), 24135.5) is True
-            assert "SETUP WATCH" in mock_raw.call_args.args[2]
-
-    @pytest.mark.asyncio
-    async def test_send_cancellation_configured(self):
-        with patch("telegram_alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
-             patch("telegram_alerts.telegram_configured", return_value=True):
-            mock_settings.telegram_bot_token = "tok"
-            mock_settings.telegram_chat_id = "chat"
-            mock_raw.return_value = True
-
-            event = OIWallWatchCancellation(
-                bias=make_bias(),
-                watch_timestamp=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
-                timestamp=datetime(2026, 11, 24, 10, 25, tzinfo=IST),
-                spot=24088.4,
-                reason="Session ended",
-            )
-            assert await telegram_alerts.send_telegram_cancellation(event) is True
-            assert "WATCH CANCELLED" in mock_raw.call_args.args[2]
-
-    @pytest.mark.asyncio
-    async def test_send_startup_configured(self):
-        with patch("telegram_alerts.settings") as mock_settings, \
-             patch("telegram_alerts.send_telegram_raw", new_callable=AsyncMock) as mock_raw, \
-             patch("telegram_alerts.telegram_configured", return_value=True):
-            mock_settings.telegram_bot_token = "tok"
-            mock_settings.telegram_chat_id = "chat"
-            mock_raw.return_value = True
-
-            assert await telegram_alerts.send_telegram_startup(24200.5, 23980.2) is True
-            assert "Initialization" in mock_raw.call_args.args[2]
-
-    @pytest.mark.asyncio
-    async def test_send_error_not_configured(self):
-        with patch("telegram_alerts.telegram_configured", return_value=False), \
-             patch("telegram_alerts.httpx.AsyncClient") as client_cls:
-            assert await telegram_alerts.send_telegram_error("boom") is False
-            client_cls.assert_not_called()
-
 
 class TestConfigGating:
 
@@ -894,43 +724,16 @@ class TestConfigGating:
             mock_settings.telegram_chat_id = "chat"
             assert telegram_alerts.telegram_configured() is True
 
-    def test_format_signal_retest_without_extras(self):
-        signal = make_signal(
-            oi_wall_context={
-                "wall_strike": 24100,
-                "wall_option_type": "PE",
-                "wall_oi": 14200000,
-                "wall_oi_change_pct": 12.5,
-                "persistence_snapshots": 3,
-                "retest_timestamp": "2026-11-24T04:44:00+00:00",
-            }
-        )
-        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
-        assert "🔁 <b>Retest Confirmation:</b>" in text
-        assert "Initial wall interaction" not in text
-        assert "Favourable excursion" not in text
-
     @pytest.mark.asyncio
     async def test_senders_not_configured_return_false(self):
         with patch("telegram_alerts.telegram_configured", return_value=False), \
              patch("telegram_alerts.httpx.AsyncClient") as client_cls:
             trade = {"direction": "BULLISH", "entry_price": 24000.0, "stop_loss": 23975.0, "state": "OPEN"}
-            event = OIWallWatchCancellation(
-                bias=make_bias(),
-                watch_timestamp=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
-                timestamp=datetime(2026, 11, 24, 10, 25, tzinfo=IST),
-                spot=24088.4,
-                reason="Session ended",
-            )
             assert await telegram_alerts.send_telegram_trade_update(trade, 24000.0, "T1_HIT") is False
-            assert await telegram_alerts.send_telegram_watchlist(make_bias(), 24135.5) is False
-            assert await telegram_alerts.send_telegram_cancellation(event) is False
-            assert await telegram_alerts.send_telegram_startup(24200.5, 23980.2) is False
             client_cls.assert_not_called()
 
     def test_truncate_html_closes_open_tags_and_strips_partial_tokens(self):
-        long_err = "Err <bad> & " + ("x" * 4500)
-        formatted = telegram_alerts.format_telegram_error(long_err, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
+        formatted = "<pre>Err &lt;bad&gt; &amp; " + ("x" * 4500) + "</pre>"
         req = telegram_alerts._build_send_request("tok", "chat", formatted)
         assert req is not None
         text = req[1]["text"]
@@ -1135,7 +938,7 @@ class TestConfigGating:
 
 class TestTelegramErrorAlertRouting:
     @pytest.mark.asyncio
-    async def test_send_error_alert_routes_to_telegram_chat_id(self):
+    async def test_send_error_alert_does_not_route_to_telegram(self):
         with patch("alerts.settings") as a_settings, \
              patch("telegram_alerts.settings") as t_settings, \
              patch("telegram_alerts.httpx.AsyncClient") as client_cls:
@@ -1147,20 +950,8 @@ class TestTelegramErrorAlertRouting:
                 s.telegram_chat_id = "-100chat"
 
             assert telegram_alerts.telegram_configured() is True
-
-            resp = MagicMock()
-            resp.status_code = 200
-            resp.raise_for_status = MagicMock()
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            client_cls.return_value.__aenter__.return_value = client
-
             await alerts.send_error_alert("feed stalled")
-
-            client.post.assert_awaited_once()
-            _, kwargs = client.post.call_args
-            assert kwargs["json"]["chat_id"] == "-100chat"
-            assert "feed stalled" in kwargs["json"]["text"]
+            client_cls.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_send_telegram_lifecycle_event_merges_trailing_and_previous_stop(self):
@@ -1196,32 +987,18 @@ class TestTelegramErrorAlertRouting:
         assert "244.50" in sent_text
         assert "200.00" not in sent_text
 
-    def test_format_signal_escapes_non_numeric_sl_and_bold_bracket_names(self):
+    def test_format_signal_escapes_non_numeric_sl(self):
         sig = make_signal(stop_loss="<bad & sl>", bracket=make_bracket())
         text = telegram_alerts.format_telegram_signal(sig, 24150.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
         assert "&lt;bad &amp; sl&gt;" in text
         assert "<bad & sl>" not in text
-        assert "<b>📄 Contract:</b>" in text
-
-    def test_format_watchlist_includes_strike_choice_and_jev_fallback(self):
-        with patch("telegram_alerts.settings") as mock_s:
-            mock_s.oi_watch_jev_enabled = True
-            mock_s.oi_watch_jev_minimum_move_points = 25.0
-            text = telegram_alerts.format_telegram_watchlist(
-                make_bias(), 24135.5, observed_at=datetime(2026, 11, 24, 10, 10, tzinfo=IST),
-            )
-        assert "Strike chosen on confirmed signal." in text
-        assert "🧠 <b>JEV Prediction:</b>" in text
-        assert "Chance of closing above 24160.50: unavailable" in text
 
     @pytest.mark.asyncio
     async def test_magicmock_settings_isolated_and_unconfigured_startup_logs(self, capsys):
-        with patch("alerts.settings") as mock_s, \
-             patch("telegram_alerts.send_telegram_startup", new_callable=AsyncMock) as mock_tg:
+        with patch("alerts.settings") as mock_s:
             mock_s.discord_webhook_url = ""
             assert alerts._telegram_configured() is False
             await alerts.send_startup_alert(24200.0, 23980.0)
-        mock_tg.assert_not_awaited()
         assert "unconfigured" in capsys.readouterr().out.lower()
 
 

@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Compact Telegram Alert Formatting & Channel Filtering (`TASK-20261126`):**
+  - Updated `telegram_alerts.py` (leaving all Discord alerts unchanged):
+    - `format_telegram_signal`: compact 5-line layout (`#<id> SIGNAL DETECTED`, single-line `Time` / `Spot` / `Trade`, `Entry`, numeric `SL`, `Target`), removing confidence, wall context, retest confirmation, option sizing/Greeks, ML prediction, and reasons.
+    - `format_telegram_trade_update`: compact `T1_HIT`/`T2_HIT`/`T2_REACHED` layout (`#<id> TRADE UPDATE:` + core fields + `Trigger Source`, omitting option estimate) and compact `T2_TOUCHED` layout (`#<id> TRADE UPDATE:`, `New SL`, `Status`, `Spot T2`, `Time reference`), while preserving existing `ATR_SL_UPDATED`, `SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`, and `PERSISTENCE_FAILURE` formats.
+  - Updated `alerts.py` and `system_one/watch_consumer.py` so startup banners, system errors, ready-watch armed alerts, and ready-watch cancellations are Discord-only (removed Telegram dispatch and watch-consumer Telegram delivery).
+  - Updated unit tests (`tests/unit/test_telegram_alerts.py`, `tests/unit/test_task211_watch_app.py`, `tests/unit/test_task211_watch_consumer.py`).
+
 - **Immediate Closed-Trade Exit Price & Spot P&L Persistence (`TASK-20261125b`):**
   - **Root cause fixed**:
     - On live Trade `#9433` (`signal_id=667`, `2026-11-25`), closing intra-minute at `13:30:57 IST` (`ATR_SL_HIT` via `dhan_last_trade`) initially persisted `exit_price = None`, `pnl_points = None`, `pnl_points_override = None`, `opt.exit.index_price = None`, and `ml_collection.trade_pnl = None` for ~7 minutes until `run_reference_recovery` backfilled `25727.4` / `+93.325` via `apply_option_accounting_correction`.
