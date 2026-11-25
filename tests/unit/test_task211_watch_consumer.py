@@ -358,3 +358,265 @@ def test_stop_after_poll_does_not_dispatch(monkeypatch):
     threads=worker.start_watch_workers(stop,StoppingDB)
     for thread in threads: thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
+
+
+def test_telegram_target_and_embed_html_rendering(monkeypatch):
+    assert worker._telegram_target("", "") == ("", "")
+    assert worker._telegram_target("tok", "chat") == ("tok", "chat")
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "false")
+    assert worker._telegram_target() == ("", "")
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "true")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-tok")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "env-chat")
+    assert worker._telegram_target() == ("env-tok", "env-chat")
+
+    plain = worker._embed_to_telegram_html({"content": "Alert <ready & safe>"})
+    assert plain == "Alert &lt;ready &amp; safe&gt;"
+    assert worker._embed_to_telegram_html({"embeds": [{"fields": [{"name": "W", "value": "v"}]}]}) == "<b>W:</b> v"
+    long_fields = [{"name": "", "value": "val **b** " + ("x" * 200)} for _ in range(25)]
+    html_out = worker._embed_to_telegram_html({"embeds": [{"title": "T&1", "fields": long_fields}]})
+    assert html_out.startswith("<b>T&amp;1</b>")
+    assert len(html_out) <= 4000
+    assert html_out.endswith("\n...[truncated]")
+
+
+@pytest.mark.parametrize("response,status", [
+    (httpx.Response(200, json={"ok": True, "result": {"message_id": 1}}), "SENT"),
+    (httpx.Response(200, json={"ok": False}), "UNKNOWN"),
+    (httpx.Response(429, json={"parameters": {"retry_after": 3}}), "RETRY"),
+    (httpx.Response(500), "UNKNOWN"),
+])
+def test_telegram_only_watch_delivery_outcomes(monkeypatch, formatter, response, status):
+    monkeypatch.setattr(worker, "WEBHOOK_URL", "")
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": [{"name": "Wall", "value": "**25900 PE**"}]}]})
+    db = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    http = FakeHTTP(response)
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http)
+    result = worker.deliver_watch(db, watch(), telegram_bot_token="bot-tok", telegram_chat_id="-100123")
+    assert result == status
+    assert http.sent[0][0] == "https://api.telegram.org/botbot-tok/sendMessage"
+    assert http.sent[0][1]["json"]["parse_mode"] == "HTML"
+    if status == "RETRY":
+        assert db.calls[-1][1]["p_retry_after_seconds"] == 3.0
+
+
+def test_telegram_watch_invalid_retry_after_and_dual_channel_isolation(monkeypatch, formatter):
+    monkeypatch.setattr(worker, "WEBHOOK_URL", "")
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": []}]})
+    db = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    bad_http = FakeHTTP(httpx.Response(429, json={"parameters": {"retry_after": -1}}))
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: bad_http)
+    assert worker.deliver_watch(db, watch(), telegram_bot_token="bot-tok", telegram_chat_id="-100123") == "UNKNOWN"
+
+    # Both Discord + Telegram: Telegram failure is isolated and Discord still finishes SENT.
+    calls = []
+
+    class DualHTTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            calls.append(url)
+            if "api.telegram.org" in url:
+                raise httpx.ReadTimeout("tg timeout")
+            return httpx.Response(200, json={"id": "discord-msg-1"})
+
+    db2 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: DualHTTP())
+    res = worker.deliver_watch(
+        db2, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res == "SENT"
+    assert calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+
+
+def test_discord_failure_and_slow_telegram_do_not_block_each_other(monkeypatch, formatter):
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": []}]})
+
+    # 1. Discord failure (ReadTimeout) must NOT skip Telegram delivery.
+    seen_calls = []
+
+    class DiscordTimeoutHTTP:
+        def __init__(self):
+            self.timeout = None
+            self.timeouts = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            seen_calls.append(url)
+            self.timeouts.append(self.timeout)
+            if "discord.invalid" in url:
+                raise httpx.ReadTimeout("discord down")
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 42}})
+
+    http1 = DiscordTimeoutHTTP()
+    db1 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http1)
+    res1 = worker.deliver_watch(
+        db1, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res1 == "UNKNOWN"
+    assert seen_calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+
+    # 2. Discord gets the DB-deadline timeout first without Telegram stealing it; Telegram resets to 5.0s.
+    seen_calls.clear()
+    clock = [100.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    class SlowDiscordHTTP:
+        def __init__(self):
+            self.timeout = None
+            self.timeouts = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            seen_calls.append(url)
+            self.timeouts.append(getattr(self.timeout, "read", self.timeout))
+            if "discord.invalid" in url:
+                clock[0] += 4.2
+                return httpx.Response(200, json={"id": "msg-ok"})
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 99}})
+
+    http2 = SlowDiscordHTTP()
+    db2 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http2)
+    res2 = worker.deliver_watch(
+        db2, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res2 == "SENT"
+    assert seen_calls == ["https://discord.invalid/hook", "https://api.telegram.org/botbot-tok/sendMessage"]
+    assert http2.timeouts == [5.0, pytest.approx(3.8)]
+
+
+def test_embed_to_telegram_html_description_and_single_long_line_truncation():
+    desc_out = worker._embed_to_telegram_html({
+        "embeds": [{"title": "OI", "description": "Line <1> **strong**", "fields": []}],
+    })
+    assert desc_out == "<b>OI</b>\nLine &lt;1&gt; <b>strong</b>"
+
+    # Single unbroken line >4000 chars with bold tags and entities must truncate cleanly <= 4000.
+    raw_value = "**bold** & " + ("z" * 3985) + " **tail**"
+    long_single = worker._embed_to_telegram_html({
+        "embeds": [{"fields": [{"name": "", "value": raw_value}]}],
+    })
+    assert len(long_single) <= 4000
+    assert long_single.endswith("\n...[truncated]")
+    assert long_single.count("<b>") == long_single.count("</b>")
+
+    # Dangling partial tag/entity near cut boundary is stripped cleanly.
+    prefix = ("a" * 3965) + "**" + ("b" * 30) + "**"
+    balanced = worker._embed_to_telegram_html({
+        "embeds": [{"fields": [{"name": "", "value": prefix}]}],
+    })
+    assert len(balanced) <= 4000
+    assert balanced.count("<b>") == balanced.count("</b>")
+    assert balanced.endswith("</b>\n...[truncated]")
+
+    entity_near_edge = ("x" * 3982) + "&" + ("y" * 40)
+    ent_out = worker._embed_to_telegram_html({"content": entity_near_edge})
+    assert len(ent_out) <= 4000
+    assert ent_out.endswith("x\n...[truncated]")
+
+    torn_tag_edge = ("a" * 3984) + "**bold**" + ("c" * 20)
+    tag_out = worker._embed_to_telegram_html({"embeds": [{"fields": [{"name": "", "value": torn_tag_edge}]}]})
+    assert len(tag_out) <= 4000
+    assert tag_out == ("a" * 3984) + "\n...[truncated]"
+
+
+def test_telegram_target_reads_env_only_without_config_settings(monkeypatch):
+    monkeypatch.setattr(worker, "__name__", worker.__name__)
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "false")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "env-tok")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "env-chat")
+    assert worker._telegram_target() == ("", "")
+
+    monkeypatch.setenv("TELEGRAM_ALERTS_ENABLED", "true")
+    assert worker._telegram_target() == ("env-tok", "env-chat")
+
+    monkeypatch.delenv("TELEGRAM_ALERTS_ENABLED", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    assert worker._telegram_target() == ("", "")
+
+
+def test_deliver_watch_caps_telegram_timeout_under_10s_reaper_and_skips_exhausted(monkeypatch, formatter):
+    row = watch(delivery_payload={"embeds": [{"title": "Watch", "fields": []}]})
+    clock = [200.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    class BudgetHTTP:
+        def __init__(self, discord_delay):
+            self.timeout = None
+            self.timeouts = []
+            self.calls = []
+            self.discord_delay = discord_delay
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def post(self, url, **kwargs):
+            self.calls.append(url)
+            self.timeouts.append(getattr(self.timeout, "read", self.timeout))
+            if "discord.invalid" in url:
+                clock[0] += self.discord_delay
+                return httpx.Response(200, json={"id": "ok"})
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    # Discord takes 4.2s -> Telegram timeout must stay <= 3.8s (within 8.0s reaper-safe ceiling).
+    http_capped = BudgetHTTP(discord_delay=4.2)
+    db1 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http_capped)
+    res1 = worker.deliver_watch(
+        db1, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res1 == "SENT"
+    assert http_capped.timeouts[0] == 5.0
+    assert http_capped.timeouts[1] == pytest.approx(3.8)
+    assert 4.2 + http_capped.timeouts[1] == pytest.approx(8.0)
+
+    # Discord stalls >= 8.0s -> skip Telegram instead of overrunning 10s DB reaper.
+    clock[0] = 300.0
+    http_exhausted = BudgetHTTP(discord_delay=8.2)
+    db2 = FakeDB({"begin_oi_watch_delivery": [row], "finish_oi_watch_delivery": [{}]})
+    monkeypatch.setattr(worker.httpx, "Client", lambda **kwargs: http_exhausted)
+    res2 = worker.deliver_watch(
+        db2, watch(),
+        webhook_url="https://discord.invalid/hook",
+        telegram_bot_token="bot-tok",
+        telegram_chat_id="-100123",
+    )
+    assert res2 == "SENT"
+    assert http_exhausted.calls == ["https://discord.invalid/hook"]

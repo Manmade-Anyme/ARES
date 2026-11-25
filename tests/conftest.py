@@ -20,10 +20,26 @@ is to point the credentials at unroutable dummies. If a real client is ever
 constructed by accident it now fails loudly instead of writing to production.
 """
 from config import settings
+import pytest
 
 # Unroutable by design — a client built with these cannot reach production.
 _DUMMY_SUPABASE_URL = "http://supabase.invalid"
 _DUMMY_SUPABASE_KEY = "test-key-never-a-real-credential"
+
+_ALERT_ENV_KEYS = (
+    "DISCORD_WEBHOOK_URL",
+    "DISCORD_HEALTH_WEBHOOK_URL",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_ALERTS_ENABLED",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_alert_env(monkeypatch):
+    # Earlier CLI tests invoke `load_dotenv(".env")`; strip leaked alert secrets before each test.
+    for key in _ALERT_ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
 
 
 def pytest_sessionstart(session):
@@ -32,3 +48,8 @@ def pytest_sessionstart(session):
     settings.supabase_service_role_key = "test-service-role-key"
     settings.dhan_client_id = "test-client-id"
     settings.dhan_access_token = "test-access-token"
+    settings.discord_webhook_url = ""
+    settings.discord_health_webhook_url = None
+    settings.telegram_bot_token = ""
+    settings.telegram_chat_id = ""
+    settings.telegram_alerts_enabled = False

@@ -675,3 +675,24 @@ async def test_watch_candle_preparation_failure_does_not_emit_unverified_trading
             await fetcher.fetch_latest_candle()
     assert fetcher.watch_candles == []
     assert factory.return_value.intraday_minute_data.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_watch_outbox_queues_observation_when_only_telegram_configured(monkeypatch):
+    client = FakeClient()
+    outbox = OIWatchOutbox(client_factory=lambda: client)
+    assert await outbox.start()
+    monkeypatch.setattr(settings, "discord_webhook_url", "")
+    monkeypatch.setattr(settings, "telegram_alerts_enabled", True)
+    monkeypatch.setattr(settings, "telegram_bot_token", "tok")
+    monkeypatch.setattr(settings, "telegram_chat_id", "-100123")
+    entry = ready()
+    observed = entry.latest_watch_observation
+    await dispatch_oi_wall_watch_alerts(
+        entry, 24055, outbox=outbox, candles=[candle(), candle(1, close=24055, high=24072)],
+        full_chain=[], levels=[], pdh=None, pdl=None, expiry_date="2026-10-13",
+    )
+    assert await outbox.flush(2)
+    await outbox.close()
+    assert [name for name, _ in client.calls] == ["restart_oi_watches", "enqueue_oi_watch"]
+    assert client.calls[1][1]["p_event_id"] == observed.event_id
