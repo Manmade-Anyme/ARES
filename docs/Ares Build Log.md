@@ -2,6 +2,19 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-25 · Immediate Closed-Trade Exit Price & Spot P&L Persistence (TASK-20261125b)
+
+Investigated Trade `#9433` (`signal_id=667`, `BEARISH`, `2026-11-25`):
+- Exited via `OPTION_PREMIUM` trigger (`dhan_last_trade`, `ATR_SL_HIT`) at `13:30:57 IST` (`detected_at = 13:31:24 IST`). For ~7 minutes after closure (`13:31:24`–`13:37:31 IST`), `active_trades.exit_price`, `active_trades.pnl_points_override`, `trade_analytics.exit_price`, `trade_analytics.pnl_points`, `opt.exit.index_price`, and `ml_collection.trade_pnl` remained `None` until `run_reference_recovery` applied `25727.4` / `+93.325`.
+- Root cause: `PositionManager._reference_price_evidence["spot_minutes"]` was never populated from `price_fetcher.watch_candles` during live runs (despite the `13:30:00` candle already being completed at `13:31:24 IST`), non-batch WS observations / REST LTP / chain spots were not forwarded to `record_reference_spot_quote` before option stop evaluation, and `run_reference_recovery` was throttled for 60s when `("EXIT", "T1")` leg keys did not change while competing with `run_option_reference_capture` on `PriceFetcher._reference_request_lock`.
+
+**Decisions & Changes**
+- Added `PositionManager.record_reference_spot_candles` and `_append_reference_spot_quote` in `position_manager.py`, wired into `update_option_market_events`, `update_atr_trailing`, and `main._monitor_completed_atr` so completed provenance-bearing 1m spot bars are immediately available for exit settlement.
+- Added `main._latest_feed_observation` and `main._record_reference_spot_quote` so non-batch WS observations (`_sleep_with_tick_exits`), REST LTP (`_monitor_rest_without_candle`), and chain fallback spots reach `PositionManager`'s quote evidence before exit checks run.
+- Updated `execution/reference_recovery.py::run_reference_recovery` to fulfill spot minutes from local `fetcher.watch_candles` without unnecessary Dhan API calls and sync committed corrections back into `manager.active_trades`.
+- Updated `main._schedule_reference_recovery` to wake immediately on newly completed `watch_candles` bars and retry incomplete closed trades on a 5s cooldown ahead of `run_option_reference_capture`.
+- Verified: 6 new regressions in `tests/unit/test_immediate_closed_trade_exit_pnl.py`, full suite `2,786 passed` (48 subtests), `system_one` 100.00% coverage (`442 passed`), `ruff`/`mypy` clean.
+
 ## 2026-11-25 · Option ATR Seed & Contiguity Recovery Across Prior-Session Illiquid Gaps (TASK-20261125)
 
 Investigated live Trade `#667` (`#9433`, `25950 PE`, `security_id=47894`, `expiry=2026-12-01`, entered `12:28 IST` at `237.30`, T1 `250.55` hit `12:30:15 IST`):
