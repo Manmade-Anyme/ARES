@@ -274,6 +274,40 @@ async def _replay_spot_atr_with_ticks(candles, position_manager, index_ticks):
     return events
 
 
+def _reference_recovery_signature(position_manager, price_fetcher):
+    """Identify pending reference-accounting work, including closed-bar updates."""
+    from execution.reference_recovery import missing_reference_legs
+
+    watch_candles = getattr(price_fetcher, "watch_candles", None)
+    latest_completed_candle = None
+    if isinstance(watch_candles, (list, tuple)):
+        for row in reversed(watch_candles):
+            if isinstance(row, dict) and row.get("complete") is True and row.get("timestamp") is not None:
+                latest_completed_candle = str(row["timestamp"])
+                break
+    signatures = []
+    has_incomplete_closed = False
+    for trade in getattr(position_manager, "active_trades", ()) or ():
+        option = (trade.get("market_context") or {}).get("option_trailing") or {}
+        if option.get("accounting_formula_version") != "one_lot_reference_v1":
+            continue
+        accounting = option.get("accounting") or {}
+        legs = accounting.get("legs") or {}
+        leg_keys = tuple(sorted(legs))
+        if option.get("phase") == "CLOSED" or trade.get("state") in {"CLOSED", "STOPPED_OUT"}:
+            missing = missing_reference_legs(option, accounting)
+            if (missing or accounting.get("spot_total_points") is None
+                    or accounting.get("option_total_points") is None):
+                has_incomplete_closed = True
+                signatures.append((
+                    str(trade.get("id")), leg_keys, "CLOSED_INCOMPLETE",
+                    missing, latest_completed_candle,
+                ))
+                continue
+        signatures.append((str(trade.get("id")), leg_keys))
+    return tuple(sorted(signatures)), has_incomplete_closed
+
+
 def _schedule_reference_recovery(position_manager, price_fetcher):
     """Run evidence retrieval independently of time-critical protection."""
     if price_fetcher is None:
@@ -281,27 +315,30 @@ def _schedule_reference_recovery(position_manager, price_fetcher):
     analytics = getattr(position_manager, "analytics", None)
     if getattr(analytics, "_option_backend_configured", False) is not True:
         return
-    _schedule_option_reference_capture(position_manager, price_fetcher, analytics)
+    signature, has_incomplete_closed = _reference_recovery_signature(position_manager, price_fetcher)
     task = getattr(position_manager, "_reference_recovery_task", None)
-    if task is not None and not task.done():
-        return
-    signatures = []
-    for trade in position_manager.active_trades:
-        option = (trade.get("market_context") or {}).get("option_trailing") or {}
-        if option.get("accounting_formula_version") == "one_lot_reference_v1":
-            legs = (option.get("accounting") or {}).get("legs") or {}
-            signatures.append((str(trade.get("id")), tuple(sorted(legs))))
-    signature = tuple(sorted(signatures))
-    loop = asyncio.get_running_loop()
-    last = getattr(position_manager, "_reference_recovery_last", 0.0)
-    if signature == getattr(position_manager, "_reference_recovery_signature", None) and loop.time() - last < 60:
-        return
-    from execution.reference_recovery import run_reference_recovery
-    position_manager._reference_recovery_signature = signature
-    position_manager._reference_recovery_last = loop.time()
-    position_manager._reference_recovery_task = loop.create_task(
-        run_reference_recovery(position_manager, price_fetcher, analytics))
-    _schedule_stranded_exit_heal(position_manager)
+    recovery_running = task is not None and not task.done()
+    if not recovery_running:
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        last = getattr(position_manager, "_reference_recovery_last", 0.0)
+        signature_changed = signature != getattr(position_manager, "_reference_recovery_signature", None)
+        if signature_changed and has_incomplete_closed:
+            position_manager._reference_recovery_fast_until = now + 65.0
+        elif not has_incomplete_closed:
+            position_manager._reference_recovery_fast_until = 0.0
+        fast_until = getattr(position_manager, "_reference_recovery_fast_until", 0.0)
+        cooldown = 5 if (has_incomplete_closed and now < fast_until) else 60
+        if signature_changed or now - last >= cooldown:
+            from execution.reference_recovery import run_reference_recovery
+            position_manager._reference_recovery_signature = signature
+            position_manager._reference_recovery_last = now
+            position_manager._reference_recovery_task = loop.create_task(
+                run_reference_recovery(position_manager, price_fetcher, analytics))
+            recovery_running = True
+            _schedule_stranded_exit_heal(position_manager)
+    if not has_incomplete_closed or not recovery_running:
+        _schedule_option_reference_capture(position_manager, price_fetcher, analytics)
 
 
 def _schedule_stranded_exit_heal(position_manager):
@@ -411,6 +448,36 @@ async def _resolve_reference_ambiguities(position_manager, tick_feed):
         print(f"[-] Reference ambiguity resolution deferred: {exc}")
 
 
+def _latest_feed_observation(tick_feed):
+    """Return a validated fresh observation tuple from a tick feed, or None."""
+    from datetime import datetime as real_datetime
+
+    observation_fn = getattr(tick_feed, "get_latest_observation", None)
+    observation = observation_fn(max_age_seconds=5) if callable(observation_fn) else None
+    if (isinstance(observation, tuple) and len(observation) in {2, 3}
+            and isinstance(observation[0], (int, float)) and not isinstance(observation[0], bool)
+            and isfinite(observation[0]) and observation[0] > 0
+            and isinstance(observation[1], real_datetime) and observation[1].tzinfo is not None):
+        market_event_time = (
+            observation[2]
+            if (len(observation) == 3 and isinstance(observation[2], real_datetime)
+                and observation[2].tzinfo is not None)
+            else None
+        )
+        return observation[0], observation[1], market_event_time
+    return None
+
+
+def _record_reference_spot_quote(position_manager, price, observed_at, source):
+    """Forward a validated live spot observation to PositionManager reference cache."""
+    quote_recorder = getattr(position_manager, "record_reference_spot_quote", None)
+    if callable(quote_recorder):
+        try:
+            quote_recorder(price, observed_at, source)
+        except Exception:
+            pass
+
+
 async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, engine, dispatcher=None, *, respect_close=False, price_fetcher=None):
     """
     Sleeps for `total_seconds` (the REST poll interval), but when the
@@ -442,6 +509,13 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
         option_policy = _has_option_policy_trades(position_manager)
         tick_batch, ordered_ticks, receipt_ticks = _read_buffered_spot_ticks(tick_feed, position_manager)
         buffered_ticks = ordered_ticks + receipt_ticks
+        fallback_observation = None if buffered_ticks else _latest_feed_observation(tick_feed)
+        if fallback_observation is not None:
+            obs_price, obs_received_at, obs_market_at = fallback_observation
+            obs_source = "dhan_websocket_tick" if obs_market_at else "dhan_websocket_receipt"
+            _record_reference_spot_quote(
+                position_manager, obs_price, obs_market_at or obs_received_at, obs_source
+            )
         option_ticks_replayed = False
         if buffered_ticks and price_fetcher is None:
             try:
@@ -486,18 +560,11 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                 except Exception:
                     pass
                 continue
-        from datetime import datetime as real_datetime
-        observation_fn = getattr(tick_feed, "get_latest_observation", None)
-        observation = observation_fn(max_age_seconds=5) if callable(observation_fn) else None
-        if (isinstance(observation, tuple) and len(observation) in {2, 3}
-                and isinstance(observation[0], (int, float)) and not isinstance(observation[0], bool)
-                and isfinite(observation[0]) and observation[0] > 0
-                and isinstance(observation[1], real_datetime) and observation[1].tzinfo is not None):
-            price, received_at = observation[:2]
+        if fallback_observation is not None:
+            price, received_at, market_event_time = fallback_observation
             tick_kwargs = {"event_time": received_at}
-            if (len(observation) == 3 and isinstance(observation[2], real_datetime)
-                    and observation[2].tzinfo is not None):
-                tick_kwargs["market_event_time"] = observation[2]
+            if market_event_time is not None:
+                tick_kwargs["market_event_time"] = market_event_time
         else:
             # Keep legacy stop monitoring, but a stale price cannot mark T2.
             tick_kwargs = {"allow_t2_milestone": False}
@@ -716,16 +783,19 @@ async def _monitor_rest_without_candle(price_fetcher, oi_fetcher, position_manag
         await _monitor_completed_atr(price_fetcher.watch_candles, position_manager,
                                      dispatcher, price_fetcher=price_fetcher, engine=engine)
     spot = await price_fetcher.fetch_latest_spot()
+    rest_observed_at = datetime_module.datetime.now(timezone.utc)
+    _record_reference_spot_quote(position_manager, spot, rest_observed_at, "dhan_rest_ltp")
     try:
         from quote_service import get_quote_service
         qs = get_quote_service()
-        qs.record_spot_quote(spot, datetime_module.datetime.now(timezone.utc), source="dhan_rest_ltp")
+        qs.record_spot_quote(spot, rest_observed_at, source="dhan_rest_ltp")
         _schedule_quote_flush(position_manager, qs)
     except Exception:
         pass
     # Risk checks must survive an independent option-chain outage.
     try:
         events = await position_manager.update_trades(spot)
+        _schedule_reference_recovery(position_manager, price_fetcher)
         if engine is not None and any(event == "SL_HIT" for _, event in events):
             engine.clear_cooldown()
     except Exception as exc:
@@ -797,6 +867,9 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
     Option history is contract-pinned and independent of chain availability.
     PositionManager owns source-time ordering across index and premium candles.
     """
+    candle_recorder = getattr(position_manager, "record_reference_spot_candles", None)
+    if callable(candle_recorder):
+        candle_recorder(candles)
     option_ticks_replayed = False
     option_stop_events = []
     option_quotes = []
@@ -1337,8 +1410,8 @@ async def run(shutdown_started=None):
                     qs = get_quote_service()
                     qs.record_spot_quote(
                         spot,
-                        candle.timestamp if candle else datetime_module.datetime.now(timezone.utc),
-                        source="completed_candle" if candle else "dhan_option_chain",
+                        candle.timestamp,
+                        source="completed_candle",
                     )
                     _schedule_quote_flush(position_manager, qs)
                     _schedule_selected_option_quote(

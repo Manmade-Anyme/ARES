@@ -7,7 +7,7 @@ import json
 import logging
 
 from fetchers.price_fetcher import ReferencePriceDeferred
-from execution.reference_prices import is_premium_trigger_exit
+from execution.reference_prices import is_premium_trigger_exit, spot_exit_evidence
 from oi_watch_context import parse_candle_timestamp
 
 log = logging.getLogger(__name__)
@@ -92,6 +92,19 @@ def _merge_minutes(old, new, *, preserve=()):
     return [rows[at] for at in sorted(retained)]
 
 
+def missing_reference_legs(option, accounting=None):
+    """Return missing spot/option price tuples for required closed-trade legs."""
+    legs = (accounting or {}).get("legs") or {}
+    highest = option.get("highest_milestone") or 0
+    required = ["EXIT"] + (["T1"] if highest >= 1 else []) + (["T2"] if highest >= 2 else [])
+    return tuple(
+        (name, leg.get("spot_price") is None, leg.get("option_price") is None)
+        for name in required
+        for leg in [legs.get(name) or {}]
+        if leg.get("spot_price") is None or leg.get("option_price") is None
+    )
+
+
 def _complete_after_correction(row, option, accounting):
     """Mirror the incomplete-scan predicates to adjust for removed rows."""
     if option.get("original_option_entry") is None:
@@ -99,11 +112,32 @@ def _complete_after_correction(row, option, accounting):
     for market, column in (("spot", "pnl_points"), ("option", "option_pnl_points")):
         if row.get(column) is None and accounting.get(market + "_total_points") is None:
             return False
-    legs = accounting.get("legs") or {}
-    highest = option.get("highest_milestone") or 0
-    required = ["EXIT"] + (["T1"] if highest >= 1 else []) + (["T2"] if highest >= 2 else [])
-    return all((legs.get(name) or {}).get(market + "_price") is not None
-               for name in required for market in ("spot", "option"))
+    return not missing_reference_legs(option, accounting)
+
+
+def _sync_corrected_trade(manager, trade_id, accounting, opt, result):
+    """Keep closed in-memory trades aligned with committed reference corrections."""
+    revision = result.get("revision") if isinstance(result, dict) else None
+    if type(revision) is not int:
+        revision = int(opt.get("revision") or 1) + 1
+    revisions = getattr(manager, "_option_revisions", None)
+    if isinstance(revisions, dict):
+        revisions[trade_id] = revision
+    exit_spot = ((accounting.get("legs") or {}).get("EXIT") or {}).get("spot_price")
+    for active in getattr(manager, "active_trades", ()) or ():
+        if not isinstance(active, dict) or str(active.get("id")) != str(trade_id):
+            continue
+        live_opt = (active.get("market_context") or {}).get("option_trailing")
+        if not isinstance(live_opt, dict):
+            continue
+        live_opt["accounting"] = deepcopy(accounting)
+        live_opt["revision"] = revision
+        if (
+            exit_spot is not None
+            and isinstance(live_opt.get("exit"), dict)
+            and live_opt["exit"].get("index_price") is None
+        ):
+            live_opt["exit"]["index_price"] = exit_spot
 
 
 async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offset=None, max_pages=3):
@@ -145,6 +179,11 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
     option_requests, spot_requests, quote_requests = {}, {}, {}
     required_option_minutes, required_spot_minutes = {}, set()
     now = datetime.now(timezone.utc)
+    raw_watch = getattr(fetcher, "watch_candles", None)
+    local_watch_candles = list(raw_watch) if isinstance(raw_watch, (list, tuple)) else []
+    existing = getattr(manager, "_reference_price_evidence", {})
+    local_spot_minutes = _merge_minutes(existing.get("spot_minutes"), local_watch_candles)
+    local_spot_quotes = list(existing.get("spot_quotes") or [])
     for trade in active + [trade for _, trade in closed]:
         opt = _option(trade)
         contract = opt.get("contract") or {}
@@ -169,11 +208,19 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
                     quote_requests[key[:-1]] = contract
             if (name == "EXIT" and leg.get("spot_price") is None
                     and (leg.get("option_source") == "completed_5m_close" or is_premium_trigger_exit(opt, leg))):
-                spot_requests[event.date()] = event
                 minute = (event.replace(second=0, microsecond=0)
                           if is_premium_trigger_exit(opt, leg) and (event.second or event.microsecond)
                           else event - timedelta(minutes=1))
                 required_spot_minutes.add(minute.replace(second=0, microsecond=0))
+                local_evidence = spot_exit_evidence(
+                    leg.get("event_at"),
+                    spot_minutes=local_spot_minutes,
+                    observations=local_spot_quotes,
+                    observed_at=now,
+                    allow_intraminute=is_premium_trigger_exit(opt, leg),
+                )
+                if local_evidence is None:
+                    spot_requests[event.date()] = event
     option_minutes, option_quotes, spot_minutes = {}, {}, []
     for key, contract in quote_requests.items():
         try:
@@ -216,7 +263,7 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
                                                   preserve=required_option_minutes.get(key, ()))
     for key, value in (existing.get("option_quotes") or {}).items():
         option_quotes[key] = (list(value) + option_quotes.get(key, []))[-100:]
-    spot_minutes = _merge_minutes(existing.get("spot_minutes"), spot_minutes,
+    spot_minutes = _merge_minutes(existing.get("spot_minutes"), local_watch_candles + spot_minutes,
                                   preserve=required_spot_minutes)
     manager.set_reference_price_evidence(option_minutes=option_minutes, option_quotes=option_quotes,
                                          spot_minutes=spot_minutes)
@@ -237,12 +284,15 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
                 revision = opt["revision"]
                 payload = json.dumps(accounting, sort_keys=True, separators=(",", ":"), allow_nan=False)
                 identity = hashlib.sha256(f'{trade["id"]}:{revision}:{payload}'.encode()).hexdigest()
-                await asyncio.to_thread(analytics.apply_option_accounting_correction,
-                                        trade["id"], revision, "reference-recovery-" + identity,
-                                        accounting, accounting.get("spot_total_points"),
-                                        accounting.get("option_total_points"))
+                correction_result = await asyncio.to_thread(
+                    analytics.apply_option_accounting_correction,
+                    trade["id"], revision, "reference-recovery-" + identity,
+                    accounting, accounting.get("spot_total_points"),
+                    accounting.get("option_total_points"),
+                )
                 corrected += 1
                 correction_succeeded = True
+                _sync_corrected_trade(manager, trade["id"], accounting, opt, correction_result)
         except Exception:
             log.warning("Closed reference accounting correction deferred", exc_info=True)
         # Label sync is independent: a missed snapshot is retried even when no

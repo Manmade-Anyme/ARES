@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Immediate Closed-Trade Exit Price & Spot P&L Persistence (`TASK-20261125b`):**
+  - **Root cause fixed**:
+    - On live Trade `#9433` (`signal_id=667`, `2026-11-25`), closing intra-minute at `13:30:57 IST` (`ATR_SL_HIT` via `dhan_last_trade`) initially persisted `exit_price = None`, `pnl_points = None`, `pnl_points_override = None`, `opt.exit.index_price = None`, and `ml_collection.trade_pnl = None` for ~7 minutes until `run_reference_recovery` backfilled `25727.4` / `+93.325` via `apply_option_accounting_correction`.
+    - Live execution never populated `PositionManager._reference_price_evidence["spot_minutes"]` from `price_fetcher.watch_candles` (even when the `13:30:00` bar was already completed in memory at `13:31:24 IST`), skipped forwarding non-batch WS observations (`_sleep_with_tick_exits`), REST LTP (`_monitor_rest_without_candle`), and chain fallback quotes to `record_reference_spot_quote`, and throttled `run_reference_recovery` for 60s whenever leg keys stayed identical while contending with `run_option_reference_capture` on `PriceFetcher._reference_request_lock`.
+  - **Fixes**:
+    - Added `PositionManager.record_reference_spot_candles` (reusing `_merge_minutes` with incomplete-leg minute preservation and strict provenance validation) and called it in `update_option_market_events` and `update_atr_trailing` (plus `_append_reference_spot_quote` for validated `index_ticks`), while forwarding `candles` in `main._monitor_completed_atr`.
+    - Added `main._latest_feed_observation` and `main._record_reference_spot_quote` so non-batch WS ticks in `_sleep_with_tick_exits` (before `_monitor_completed_atr`), REST LTP in `_monitor_rest_without_candle`, and non-candle chain spots populate `PositionManager`'s reference spot cache immediately.
+    - Updated `execution/reference_recovery.py::run_reference_recovery` to ingest local `fetcher.watch_candles` before issuing rate-limited `fetch_spot_minutes` calls and to synchronize corrected accounting/revision/exit index price back into `manager.active_trades` in memory.
+    - Updated `main._schedule_reference_recovery` (`_reference_recovery_signature` reusing `execution.reference_recovery.missing_reference_legs`) so completed spot-bar arrivals wake recovery immediately and incomplete closed trades retry inside a bounded 65s fast-retry window (5s cooldown, falling back to 60s thereafter) ahead of `run_option_reference_capture` without changing open-trade 60s throttling.
+  - **Tests & Docs**: Added unit regressions in `tests/unit/test_immediate_closed_trade_exit_pnl.py` (`6 passed`) and synced `docs/Ares Build Log.md`.
+
 - **Option ATR Seed & Contiguity Recovery Across Prior-Session Illiquid Gaps (`TASK-20261125`):**
   - **Root cause fixed**:
     - On live Trade `#667` (`25950 PE`, `security_id=47894`, `2026-11-25`), `register_trade` requested 10 days of option candles (`indicator_history_from = "2026-11-15"`). Because that far-dated strike had illiquid market opens 6–9 days earlier (`2026-11-16 → 2026-11-17` through `2026-11-20`), `contiguous_option_candles` halted at the oldest gap (`2026-11-16 15:40`), discarding all 391 newer bars (including all of `2026-11-25`). `_prepare_option_history` then pinned `indicator_seed_start` to `"2026-11-16T12:10:00+05:30"`, keeping `monitoring_status = "UNAVAILABLE"` (`OPTION_HISTORY`) and freezing the stop at break-even `237.30` even after `12:30–12:35` closed with `raw_line = 242.61`.

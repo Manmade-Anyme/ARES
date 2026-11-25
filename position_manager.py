@@ -1994,6 +1994,7 @@ class PositionManager:
     async def update_atr_trailing(self, candles):
         """Ratchet post-T1 stops and exit at completed five-minute closes only."""
         candles = list(candles or ())
+        self.record_reference_spot_candles(candles)
         bars = completed_atr_bars(candles)
         events = []
         source_minutes = sorted((at, values) for at, values in completed_spot_minutes(candles).items()
@@ -2130,6 +2131,8 @@ class PositionManager:
                            ("spot_minutes", spot_minutes), ("spot_quotes", spot_quotes)):
             if value is not None:
                 cache[key] = deepcopy(value)
+        if spot_minutes is not None:
+            self._reference_spot_candle_fingerprint = None
         self._reference_price_evidence = cache
 
     @staticmethod
@@ -2154,13 +2157,71 @@ class PositionManager:
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return (1, datetime.min.replace(tzinfo=timezone.utc))
 
-    def record_reference_spot_quote(self, price, observed_at, source):
-        """Keep a bounded cache of timestamped live spot quotes for exit recovery."""
+    def _reference_preserve_minutes(self):
+        preserved = set()
+        for trade in getattr(self, "active_trades", ()) or ():
+            opt = ((trade or {}).get("market_context") or {}).get("option_trailing") or {}
+            if opt.get("accounting_formula_version") != "one_lot_reference_v1":
+                continue
+            for leg in ((opt.get("accounting") or {}).get("legs") or {}).values():
+                if not isinstance(leg, dict) or leg.get("spot_price") is not None:
+                    continue
+                stamp = leg.get("source_minute") or leg.get("event_at")
+                if stamp is None:
+                    continue
+                try:
+                    event = parse_candle_timestamp(stamp)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    continue
+                minute = (
+                    event.replace(second=0, microsecond=0)
+                    if (event.second or event.microsecond)
+                    else event - timedelta(minutes=1)
+                )
+                preserved.add(minute.replace(second=0, microsecond=0))
+        return preserved
+
+    def record_reference_spot_candles(self, candles):
+        """Merge provenance-bearing 1m spot candles for immediate reference exit pricing."""
+        if not isinstance(candles, (list, tuple)):
+            return False
+        incoming = [
+            dict(row)
+            for row in candles
+            if isinstance(row, dict)
+            and row.get("timestamp") is not None
+            and row.get("sampled_at") is not None
+        ]
+        if not incoming:
+            return False
+        preserve = self._reference_preserve_minutes()
+        fingerprint = (
+            tuple(
+                (row.get("timestamp"), row.get("sampled_at"), row.get("complete"))
+                for row in incoming
+            ),
+            frozenset(preserve),
+        )
+        if fingerprint == getattr(self, "_reference_spot_candle_fingerprint", None):
+            return False
+        from execution.reference_recovery import _merge_minutes
+
+        cache = dict(getattr(self, "_reference_price_evidence", {}) or {})
+        existing = list(cache.get("spot_minutes") or [])
+        merged = _merge_minutes(existing, incoming, preserve=preserve)
+        self._reference_spot_candle_fingerprint = fingerprint
+        if merged == existing:
+            return False
+        cache["spot_minutes"] = merged
+        self._reference_price_evidence = cache
+        return True
+
+    def _append_reference_spot_quote(self, price, observed_at, source):
         parsed = self._normalize_reference_quote(price, observed_at, source)
         if parsed is None:
-            return False
+            return None
         value, at, clean_source = parsed
-        cache = getattr(self, "_reference_price_evidence", {})
+        cache = dict(getattr(self, "_reference_price_evidence", {}) or {})
         quotes = list(cache.get("spot_quotes") or [])
         quote = {"price": value, "observed_at": at.isoformat(), "source": clean_source}
         if quote not in quotes:
@@ -2168,6 +2229,14 @@ class PositionManager:
         quotes.sort(key=self._safe_quote_sort_key)
         cache["spot_quotes"] = quotes[-1000:]
         self._reference_price_evidence = cache
+        return value, at, clean_source
+
+    def record_reference_spot_quote(self, price, observed_at, source):
+        """Keep a bounded cache of timestamped live spot quotes for exit recovery."""
+        parsed = self._append_reference_spot_quote(price, observed_at, source)
+        if parsed is None:
+            return False
+        value, at, clean_source = parsed
         try:
             from quote_service import get_quote_service
             get_quote_service().record_spot_quote(value, at, source=clean_source)
@@ -4763,6 +4832,7 @@ class PositionManager:
         fetch, so later option-history I/O cannot make a fresh stop observation stale.
         """
         now = current_time or datetime.now(timezone.utc)
+        self.record_reference_spot_candles(index_candles)
         events = []
         quote_reference = now
         if quote_freshness_at is not None:
@@ -4912,6 +4982,11 @@ class PositionManager:
                 # A stale fallback may still protect legacy spot trades, but
                 # cannot advance option-policy lifecycle state.
                 continue
+            self._append_reference_spot_quote(
+                price,
+                event_at,
+                "dhan_websocket_tick" if source_at is not None else "dhan_websocket_receipt",
+            )
             live_ticks.setdefault(event_at, []).append({
                 "price": price, "exchange_at": source_at,
                 "received_at": received_at,
