@@ -209,7 +209,7 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
 
     sl_val = getattr(signal, "stop_loss", 0.0)
     is_num_sl = isinstance(sl_val, (int, float)) and not isinstance(sl_val, bool)
-    sl_text = f"<b>{sl_val:.2f}</b>" if is_num_sl else f"<b>{_esc(sl_val)}</b>"
+    sl_text = f"<b>{_esc(_number(sl_val))}</b>" if is_num_sl else f"<b>{_esc(sl_val)}</b>"
 
     sig_id = _esc(getattr(signal, "signal_id", "0000"))
     lines = [

@@ -199,27 +199,11 @@ If you wish to receive weekly ML performance reports or CI failure notifications
 
 ---
 
-## Step 7: Verification & Live Startup
+## Step 7: Verification & Live Behavior
 
-When ARES starts with Telegram configured, you will observe the following in your logs:
-
-```text
-[+] Telegram alert delivery initialized: Channel -1002145897632
-[+] Broadcasting initialization banner to Discord and Telegram...
-```
-
-And your Telegram channel will receive the startup banner:
-```html
-🤖 ARES (Adaptive Reversal & Entry Signal) - Initialization
-[+] Config       : DEFAULT DAY PROFILE
-[+] Target Asset : ^NSEI (1-minute timeframe)
-[+] Detectors    : FailedBreakout, OIWallRejection, TrendExpansion
-[+] Session      : 09:20 - 15:25 IST
-[+] Cooldown     : 5 minutes between signals
-[+] PDH / PDL    : 24200.50 / 23980.20
-[+] ML Collection: ACTIVE (recording 50+ features per cycle)
-[+] ML Predictor : ACTIVE (v1.joblib)
-```
+- **Startup banner, system errors, and ready-watch alerts** are sent to **Discord only** (not Telegram).
+- **Telegram** receives **confirmed entry signals** and **trade lifecycle updates** (`T1_HIT`, `T2_HIT`, `T2_REACHED`, `T2_TOUCHED`, `ATR_SL_UPDATED`, `SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`, `PERSISTENCE_FAILURE`) once the trading session is active.
+- Verify delivery using the Step 5 `curl` test before market open, or check `telegram_configured()` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `TELEGRAM_ALERTS_ENABLED=true`).
 
 ---
 

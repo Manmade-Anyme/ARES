@@ -577,6 +577,9 @@ class TestAdditionalBranches:
         signal = make_signal(stop_loss="24120")
         text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
         assert "🛑 <b>SL:</b> <b>24120</b>" in text
+        nan_sig = make_signal(stop_loss=float("nan"))
+        nan_text = telegram_alerts.format_telegram_signal(nan_sig, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        assert "🛑 <b>SL:</b> <b>unavailable</b>" in nan_text
 
     def test_format_trade_update_persistence_failure(self):
         trade = {"direction": "BULLISH", "entry_price": 24000.0, "stop_loss": 24000.0, "state": "OPEN"}
@@ -743,6 +746,8 @@ class TestConfigGating:
 
         assert telegram_alerts._open_html_tags("orphan</b>") == []
         assert telegram_alerts._open_html_tags("<b>orphan</pre>") == ["b"]
+        assert telegram_alerts._open_html_tags("<b>hi</b>") == []
+        assert telegram_alerts._open_html_tags("<b><i>hi</b>") == ["b", "i"]
         cut_tag = telegram_alerts._truncate_html("<b>hello<br>world</b>", max_len=13, tail="...")
         assert len(cut_tag) <= 13
         assert cut_tag.endswith("...")
