@@ -9,7 +9,8 @@ Investigated Signal `#669` (`display_id=4326`, `OI_WALL_REJECTION BEARISH`, `202
 - Even after bracket rejection, `attach_options_sizing` overwrote `signal.strike_to_trade = 27950`, and `PositionManager._validated_option_contract` initialized `option_trailing` with `original_option_sl > original_option_entry`.
 
 **Decisions & Changes**
-- Updated `options_math._select_contract` to enforce order-book sanity, reject stale LTP detached from live ask (`> max(10.0, 0.25 * ltp)`), enforce `<= 200` pt strike-to-spot distance, and prioritize `[0.45, 0.55]` absolute delta strikes (keeping `<= 100` pt ATM fallback for expiry-day contracts slightly above `0.55`).
+- Added `options_delta_min = 0.45`, `options_delta_max = 0.55`, and `options_max_atm_strikes = 3` (scaled by `strike_interval`) to `TuningConfig` in `config_profiles.py`.
+- Updated `options_math._select_contract` (plus `find_optimal_strike` and `build_option_bracket`) to enforce non-crossed bid/ask sanity, limit strike-to-spot distance to `options_max_atm_strikes * strike_interval`, and prioritize `[options_delta_min, options_delta_max]` absolute delta strikes closest to `0.50` (with higher-delta ATM fallback inside the same window).
 - Updated `options_math.attach_options_sizing` to avoid overwriting `signal.strike_to_trade` / `signal.option_type` when `options_sizing_status == 'INVALID_DATA'`.
 - Hardened `PositionManager._validated_option_contract` to reject `status == 'INVALID_DATA'`, non-capital `rejection_reason`, and inverted `option_sl >= entry_limit`.
 - Added regressions in `tests/unit/test_options_math.py` and `tests/unit/test_option_lifecycle_commit_boundary.py`.

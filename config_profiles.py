@@ -251,6 +251,9 @@ class TuningConfig:
     options_max_lots_cap: int = 10
     options_slippage_buffer_pts: float = 0.50
     options_holding_horizon_minutes: float = 15.0
+    options_delta_min: float = 0.45
+    options_delta_max: float = 0.55
+    options_max_atm_strikes: int = 3
 
     # Discord diagnostics; option entry, stops, targets and lots remain visible.
     discord_show_option_details: bool = False

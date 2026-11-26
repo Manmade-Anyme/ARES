@@ -178,8 +178,12 @@ def test_iv_velocity_samples_reject_missing_or_stale_comparison_points(history, 
     ) == expected
 
 
-@pytest.mark.parametrize('field,value', [('options_max_lots_cap',-1),('options_max_lots_cap',float('inf')),
-    ('nifty_lot_size',0),('risk_per_trade_pct',float('nan')),('options_slippage_buffer_pts',-1)])
+@pytest.mark.parametrize('field,value', [
+    ('options_max_lots_cap', -1), ('options_max_lots_cap', float('inf')),
+    ('nifty_lot_size', 0), ('risk_per_trade_pct', float('nan')), ('options_slippage_buffer_pts', -1),
+    ('options_delta_min', 0), ('options_delta_max', 0.4),
+    ('options_max_atm_strikes', 0), ('strike_interval', 0),
+])
 def test_invalid_sizing_configuration_is_fail_closed(field,value):
     config = TuningConfig()
     setattr(config,field,value)
@@ -538,23 +542,23 @@ def test_stale_deep_itm_with_detached_ltp_never_beats_atm_045_055_strike():
     assert bracket.catastrophic_opt_sl < bracket.entry_limit < bracket.target_1 < bracket.target_2
 
 
-def test_deep_itm_alone_or_near_atm_with_detached_ltp_is_rejected():
+def test_deep_itm_outside_configured_atm_window_is_rejected():
     deep_itm_stale = make_row(
         strike=27950, delta=.51458, expiry_date='2026-10-15', underlying_spot=25890.45,
         pe_ltp=4864.70, pe_ask=2097.35, pe_bid=2090.0, pe_iv=291.91,
     )
     assert find_optimal_strike('BEARISH', [deep_itm_stale]) == (None, None, None, None, None)
 
-    near_atm_detached = make_row(
-        strike=25900, delta=.50, expiry_date='2026-10-15', underlying_spot=25890.45,
-        pe_ltp=4864.70, pe_ask=2097.35, pe_bid=2090.0,
+    two_strikes_away = make_row(
+        strike=26000, delta=.52, expiry_date='2026-10-15', underlying_spot=25900.0,
+        pe_ltp=240.0, pe_ask=240.5, pe_bid=239.5,
     )
-    healthy_atm = make_row(
-        strike=25950, delta=.53, expiry_date='2026-10-15', underlying_spot=25890.45,
-        pe_ltp=220.0, pe_ask=221.0, pe_bid=219.5,
-    )
-    assert find_optimal_strike('BEARISH', [near_atm_detached]) == (None, None, None, None, None)
-    assert find_optimal_strike('BEARISH', [near_atm_detached, healthy_atm])[0] == 25950
+    assert find_optimal_strike(
+        'BEARISH', [two_strikes_away], config=TuningConfig(options_max_atm_strikes=1, strike_interval=50),
+    ) == (None, None, None, None, None)
+    assert find_optimal_strike(
+        'BEARISH', [two_strikes_away], config=TuningConfig(options_max_atm_strikes=2, strike_interval=50),
+    )[0] == 26000
 
 
 def test_045_055_delta_band_preferred_over_higher_delta_and_expiry_atm_fallback_works():

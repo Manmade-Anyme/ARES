@@ -12,12 +12,6 @@ from models import AresSignal, OptionGreeks, OptionOrderBracket
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CAPITAL_SIZING_REJECTIONS = frozenset({'NO_AVAILABLE_CAPITAL', 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'})
-TARGET_DELTA_MIN = 0.45
-TARGET_DELTA_MAX = 0.55
-MAX_ATM_STRIKE_DISTANCE_PTS = 200.0
-MAX_ATM_FALLBACK_STRIKE_DISTANCE_PTS = 100.0
-MAX_LTP_ASK_DIVERGENCE_PTS = 10.0
-MAX_LTP_ASK_DIVERGENCE_RATIO = 0.25
 
 
 def _finite(value: Any) -> bool:
@@ -118,9 +112,20 @@ def _expiry(row: dict) -> Optional[date]:
 
 
 def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None,
-                     spot: Optional[float] = None):
+                     spot: Optional[float] = None, config: Optional[TuningConfig] = None):
     if direction not in ('BULLISH', 'BEARISH') or not isinstance(full_chain, list):
         return None
+    active_config = config if config is not None else settings
+    delta_min = active_config.options_delta_min
+    delta_max = active_config.options_delta_max
+    max_atm_strikes = active_config.options_max_atm_strikes
+    strike_interval = active_config.strike_interval
+    if (not all(_finite(v) for v in (delta_min, delta_max, max_atm_strikes, strike_interval))
+            or not 0 < delta_min <= delta_max <= 1
+            or max_atm_strikes <= 0 or int(max_atm_strikes) != max_atm_strikes
+            or strike_interval <= 0):
+        return None
+    max_atm_distance = float(max_atm_strikes * strike_interval)
     timestamp = as_of if isinstance(as_of, datetime) else None
     if timestamp is not None:
         timestamp = timestamp.replace(tzinfo=IST) if timestamp.tzinfo is None else timestamp.astimezone(IST)
@@ -135,8 +140,7 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
     if timestamp is not None and timestamp >= datetime.combine(expiry, time(15, 40), tzinfo=IST):
         return None
     side = 'ce' if direction == 'BULLISH' else 'pe'
-    preferred = []
-    fallback = []
+    candidates = []
     for row in rows:
         if _expiry(row) != expiry:
             continue
@@ -154,13 +158,10 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
                 or (bid is not None and (not _finite(bid) or bid <= 0))
                 or (ask is not None and bid is not None and bid > ask)):
             continue
-        # Reject illiquid contracts whose stale LTP has detached from live ask quotes
-        # (e.g., deep-ITM strikes whose stale LTP causes Dhan to invert an ATM-like delta).
-        if ask is not None and abs(ask - premium) > max(
-                MAX_LTP_ASK_DIVERGENCE_PTS, MAX_LTP_ASK_DIVERGENCE_RATIO * premium):
-            continue
         delta, gamma, theta, vega, iv = values
-        if (side == 'ce') != (delta > 0) or gamma < 0 or vega < 0 or iv <= 0:
+        abs_delta = abs(delta)
+        if (not delta_min <= abs_delta <= 1 or (side == 'ce') != (delta > 0)
+                or gamma < 0 or vega < 0 or iv <= 0):
             continue
         row_spot = row.get('underlying_spot')
         ref_spot = row_spot if _finite(row_spot) and row_spot > 0 else (
@@ -168,26 +169,27 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
         )
         if ref_spot is not None:
             strike_distance = abs(float(strike) - float(ref_spot))
-            if strike_distance > MAX_ATM_STRIKE_DISTANCE_PTS:
+            if strike_distance > max_atm_distance:
                 continue
         else:
             strike_distance = 0.0
-        abs_delta = abs(delta)
-        candidate = (abs(abs_delta - .5), strike_distance, int(strike), row, OptionGreeks(*values))
-        if TARGET_DELTA_MIN <= abs_delta <= TARGET_DELTA_MAX:
-            preferred.append(candidate)
-        elif TARGET_DELTA_MAX < abs_delta <= 1 and strike_distance <= MAX_ATM_FALLBACK_STRIKE_DISTANCE_PTS:
-            fallback.append(candidate)
-    pool = preferred or fallback
-    if not pool:
+        candidates.append((
+            0 if abs_delta <= delta_max else 1,
+            abs(abs_delta - .5),
+            strike_distance,
+            int(strike),
+            row,
+            OptionGreeks(*values),
+        ))
+    if not candidates:
         return None
-    _, _, strike, row, greeks = min(pool, key=lambda item: (item[0], item[1], item[2]))
+    _, _, _, strike, row, greeks = min(candidates, key=lambda item: (item[0], item[1], item[2], item[3]))
     return row, strike, side.upper(), float(row[f'{side}_ltp']), greeks, str(row[f'{side}_security_id'])
 
 
-def find_optimal_strike(direction: str, full_chain: list):
+def find_optimal_strike(direction: str, full_chain: list, config: Optional[TuningConfig] = None):
     """Return the complete current-expiry contract nearest absolute delta 0.50."""
-    selected = _select_contract(direction, full_chain)
+    selected = _select_contract(direction, full_chain, config=config)
     return selected[1:] if selected else (None, None, None, None, None)
 
 
@@ -244,11 +246,21 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     cap = config.options_max_lots_cap
     buffer = config.options_slippage_buffer_pts
     horizon = config.options_holding_horizon_minutes
-    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct))
+    delta_min = config.options_delta_min
+    delta_max = config.options_delta_max
+    max_atm_strikes = config.options_max_atm_strikes
+    strike_interval = config.strike_interval
+    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct,
+                                     delta_min, delta_max, max_atm_strikes, strike_interval))
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
-            or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100):
+            or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100
+            or not 0 < delta_min <= delta_max <= 1
+            or max_atm_strikes <= 0 or int(max_atm_strikes) != max_atm_strikes
+            or strike_interval <= 0):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
-    selected = _select_contract(signal.direction.value, full_chain, signal.timestamp, spot=signal.trigger_price)
+    selected = _select_contract(
+        signal.direction.value, full_chain, signal.timestamp, spot=signal.trigger_price, config=config,
+    )
     if selected is None:
         return replace(bracket, rejection_reason='INVALID_DATA')
     row, strike, option_type, premium, greeks, security_id = selected
