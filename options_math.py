@@ -111,21 +111,27 @@ def _expiry(row: dict) -> Optional[date]:
         return None
 
 
-def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None,
-                     spot: Optional[float] = None, config: Optional[TuningConfig] = None):
-    if direction not in ('BULLISH', 'BEARISH') or not isinstance(full_chain, list):
-        return None
-    active_config = config if config is not None else settings
-    delta_min = active_config.options_delta_min
-    delta_max = active_config.options_delta_max
-    max_atm_strikes = active_config.options_max_atm_strikes
-    strike_interval = active_config.strike_interval
+def _validated_strike_window(config: TuningConfig) -> Optional[Tuple[float, float, float]]:
+    delta_min = config.options_delta_min
+    delta_max = config.options_delta_max
+    max_atm_strikes = config.options_max_atm_strikes
+    strike_interval = config.strike_interval
     if (not all(_finite(v) for v in (delta_min, delta_max, max_atm_strikes, strike_interval))
             or not 0 < delta_min <= delta_max <= 1
             or max_atm_strikes <= 0 or int(max_atm_strikes) != max_atm_strikes
             or strike_interval <= 0):
         return None
-    max_atm_distance = float(max_atm_strikes * strike_interval)
+    return float(delta_min), float(delta_max), float(max_atm_strikes * strike_interval)
+
+
+def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None,
+                     spot: Optional[float] = None, config: Optional[TuningConfig] = None):
+    if direction not in ('BULLISH', 'BEARISH') or not isinstance(full_chain, list):
+        return None
+    window = _validated_strike_window(config if config is not None else settings)
+    if window is None:
+        return None
+    delta_min, delta_max, max_atm_distance = window
     timestamp = as_of if isinstance(as_of, datetime) else None
     if timestamp is not None:
         timestamp = timestamp.replace(tzinfo=IST) if timestamp.tzinfo is None else timestamp.astimezone(IST)
@@ -246,17 +252,10 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     cap = config.options_max_lots_cap
     buffer = config.options_slippage_buffer_pts
     horizon = config.options_holding_horizon_minutes
-    delta_min = config.options_delta_min
-    delta_max = config.options_delta_max
-    max_atm_strikes = config.options_max_atm_strikes
-    strike_interval = config.strike_interval
-    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct,
-                                     delta_min, delta_max, max_atm_strikes, strike_interval))
+    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct))
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
             or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100
-            or not 0 < delta_min <= delta_max <= 1
-            or max_atm_strikes <= 0 or int(max_atm_strikes) != max_atm_strikes
-            or strike_interval <= 0):
+            or _validated_strike_window(config) is None):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
     selected = _select_contract(
         signal.direction.value, full_chain, signal.timestamp, spot=signal.trigger_price, config=config,

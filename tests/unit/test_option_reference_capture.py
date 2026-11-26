@@ -193,6 +193,12 @@ def test_option_reference_pin_needs_no_entry_limit_or_option_stop():
     assert PositionManager._validated_option_reference_contract(
         {**sizing, "expiry_date": "2026-10-29"}, "2026-10-30T09:20:00+05:30",
     ) is None
+    assert PositionManager._validated_option_reference_contract(
+        {**sizing, "status": "INVALID_DATA"}, "2026-10-30T09:20:00+05:30",
+    ) is None
+    assert PositionManager._validated_option_reference_contract(
+        {**sizing, "rejection_reason": "INVALID_BRACKET_ORDERING"}, "2026-10-30T09:20:00+05:30",
+    ) is None
 
 
 @pytest.mark.asyncio

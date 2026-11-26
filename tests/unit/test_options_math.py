@@ -181,13 +181,17 @@ def test_iv_velocity_samples_reject_missing_or_stale_comparison_points(history, 
 @pytest.mark.parametrize('field,value', [
     ('options_max_lots_cap', -1), ('options_max_lots_cap', float('inf')),
     ('nifty_lot_size', 0), ('risk_per_trade_pct', float('nan')), ('options_slippage_buffer_pts', -1),
-    ('options_delta_min', 0), ('options_delta_max', 0.4),
-    ('options_max_atm_strikes', 0), ('strike_interval', 0),
+    ('options_delta_min', 0), ('options_delta_max', 0.4), ('options_delta_min', 0.6),
+    ('options_max_atm_strikes', 0), ('options_max_atm_strikes', True), ('strike_interval', 0),
 ])
 def test_invalid_sizing_configuration_is_fail_closed(field,value):
     config = TuningConfig()
     setattr(config,field,value)
-    assert not build_option_bracket(make_signal(),[make_row()],100000,config).is_valid
+    bracket = build_option_bracket(make_signal(),[make_row()],100000,config)
+    assert not bracket.is_valid
+    assert bracket.rejection_reason == 'INVALID_SIZING_CONFIG'
+    if field in ('options_delta_min', 'options_delta_max', 'options_max_atm_strikes', 'strike_interval'):
+        assert find_optimal_strike('BULLISH', [make_row()], config=config) == (None, None, None, None, None)
 
 
 @pytest.mark.asyncio

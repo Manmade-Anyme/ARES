@@ -1572,8 +1572,20 @@ class PositionManager:
         return True
 
     @staticmethod
+    def _has_valid_option_sizing_status(sizing):
+        return (
+            isinstance(sizing, dict)
+            and sizing.get("status") != "INVALID_DATA"
+            and sizing.get("rejection_reason") in (
+                None, "", "NO_AVAILABLE_CAPITAL", "INSUFFICIENT_CAPITAL_OR_RISK_BUDGET",
+            )
+        )
+
+    @staticmethod
     def _validated_option_reference_contract(sizing, entry_timestamp):
         """Validate a one-lot report pin without consulting bracket execution fields."""
+        if not PositionManager._has_valid_option_sizing_status(sizing):
+            return None
         try:
             security_id = str(sizing.get("security_id") or "").strip()
             expiry = datetime.strptime(str(sizing.get("expiry_date") or ""), "%Y-%m-%d").date()
@@ -2098,13 +2110,7 @@ class PositionManager:
     def _validated_option_contract(sizing):
         """Accept instrument identity only from a valid, non-inverted option bracket."""
         from math import isfinite
-        if not isinstance(sizing, dict):
-            return None
-        if sizing.get("status") == "INVALID_DATA":
-            return None
-        if sizing.get("rejection_reason") not in (
-            None, "", "NO_AVAILABLE_CAPITAL", "INSUFFICIENT_CAPITAL_OR_RISK_BUDGET",
-        ):
+        if not PositionManager._has_valid_option_sizing_status(sizing):
             return None
         try:
             security_id = str(sizing.get("security_id") or "").strip()
