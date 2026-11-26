@@ -2096,8 +2096,16 @@ class PositionManager:
 
     @staticmethod
     def _validated_option_contract(sizing):
-        """Accept instrument identity only from the already calculated bracket."""
+        """Accept instrument identity only from a valid, non-inverted option bracket."""
         from math import isfinite
+        if not isinstance(sizing, dict):
+            return None
+        if sizing.get("status") == "INVALID_DATA":
+            return None
+        if sizing.get("rejection_reason") not in (
+            None, "", "NO_AVAILABLE_CAPITAL", "INSUFFICIENT_CAPITAL_OR_RISK_BUDGET",
+        ):
+            return None
         try:
             security_id = str(sizing.get("security_id") or "").strip()
             expiry = str(sizing.get("expiry_date") or "")
@@ -2106,10 +2114,12 @@ class PositionManager:
             option_type = str(sizing.get("option_type") or "").upper()
             if not security_id.isdigit() or not isfinite(strike) or strike <= 0 or option_type not in {"CE", "PE"}:
                 return None
-            for name in ("option_sl", "entry_limit"):
-                value = float(sizing[name])
-                if not isfinite(value) or value <= 0:
-                    return None
+            option_sl = float(sizing["option_sl"])
+            entry_limit = float(sizing["entry_limit"])
+            if not isfinite(option_sl) or option_sl <= 0 or not isfinite(entry_limit) or entry_limit <= 0:
+                return None
+            if option_sl >= entry_limit:
+                return None
             return OptionTrailingContract(security_id, "NSE_FNO", expiry, int(strike), option_type)
         except (KeyError, TypeError, ValueError):
             return None

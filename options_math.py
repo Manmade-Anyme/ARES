@@ -12,6 +12,12 @@ from models import AresSignal, OptionGreeks, OptionOrderBracket
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CAPITAL_SIZING_REJECTIONS = frozenset({'NO_AVAILABLE_CAPITAL', 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'})
+TARGET_DELTA_MIN = 0.45
+TARGET_DELTA_MAX = 0.55
+MAX_ATM_STRIKE_DISTANCE_PTS = 200.0
+MAX_ATM_FALLBACK_STRIKE_DISTANCE_PTS = 100.0
+MAX_LTP_ASK_DIVERGENCE_PTS = 10.0
+MAX_LTP_ASK_DIVERGENCE_RATIO = 0.25
 
 
 def _finite(value: Any) -> bool:
@@ -111,7 +117,8 @@ def _expiry(row: dict) -> Optional[date]:
         return None
 
 
-def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None):
+def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None,
+                     spot: Optional[float] = None):
     if direction not in ('BULLISH', 'BEARISH') or not isinstance(full_chain, list):
         return None
     timestamp = as_of if isinstance(as_of, datetime) else None
@@ -128,7 +135,8 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
     if timestamp is not None and timestamp >= datetime.combine(expiry, time(15, 40), tzinfo=IST):
         return None
     side = 'ce' if direction == 'BULLISH' else 'pe'
-    candidates = []
+    preferred = []
+    fallback = []
     for row in rows:
         if _expiry(row) != expiry:
             continue
@@ -141,14 +149,39 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
                 or not isinstance(security_id, (str, int)) or isinstance(security_id, bool)
                 or not str(security_id).isdigit() or int(security_id) <= 0):
             continue
-        delta, gamma, theta, vega, iv = values
-        if (not .45 <= abs(delta) <= 1 or (side == 'ce') != (delta > 0)
-                or gamma < 0 or vega < 0 or iv <= 0):
+        ask, bid = row.get(f'{side}_ask'), row.get(f'{side}_bid')
+        if ((ask is not None and (not _finite(ask) or ask <= 0))
+                or (bid is not None and (not _finite(bid) or bid <= 0))
+                or (ask is not None and bid is not None and bid > ask)):
             continue
-        candidates.append((abs(abs(delta) - .5), int(strike), row, OptionGreeks(*values)))
-    if not candidates:
+        # Reject illiquid contracts whose stale LTP has detached from live ask quotes
+        # (e.g., deep-ITM strikes whose stale LTP causes Dhan to invert an ATM-like delta).
+        if ask is not None and abs(ask - premium) > max(
+                MAX_LTP_ASK_DIVERGENCE_PTS, MAX_LTP_ASK_DIVERGENCE_RATIO * premium):
+            continue
+        delta, gamma, theta, vega, iv = values
+        if (side == 'ce') != (delta > 0) or gamma < 0 or vega < 0 or iv <= 0:
+            continue
+        row_spot = row.get('underlying_spot')
+        ref_spot = row_spot if _finite(row_spot) and row_spot > 0 else (
+            spot if _finite(spot) and spot > 0 else None
+        )
+        if ref_spot is not None:
+            strike_distance = abs(float(strike) - float(ref_spot))
+            if strike_distance > MAX_ATM_STRIKE_DISTANCE_PTS:
+                continue
+        else:
+            strike_distance = 0.0
+        abs_delta = abs(delta)
+        candidate = (abs(abs_delta - .5), strike_distance, int(strike), row, OptionGreeks(*values))
+        if TARGET_DELTA_MIN <= abs_delta <= TARGET_DELTA_MAX:
+            preferred.append(candidate)
+        elif TARGET_DELTA_MAX < abs_delta <= 1 and strike_distance <= MAX_ATM_FALLBACK_STRIKE_DISTANCE_PTS:
+            fallback.append(candidate)
+    pool = preferred or fallback
+    if not pool:
         return None
-    _, strike, row, greeks = min(candidates, key=lambda item: (item[0], item[1]))
+    _, _, strike, row, greeks = min(pool, key=lambda item: (item[0], item[1], item[2]))
     return row, strike, side.upper(), float(row[f'{side}_ltp']), greeks, str(row[f'{side}_security_id'])
 
 
@@ -215,7 +248,7 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
             or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
-    selected = _select_contract(signal.direction.value, full_chain, signal.timestamp)
+    selected = _select_contract(signal.direction.value, full_chain, signal.timestamp, spot=signal.trigger_price)
     if selected is None:
         return replace(bracket, rejection_reason='INVALID_DATA')
     row, strike, option_type, premium, greeks, security_id = selected
@@ -326,7 +359,7 @@ def attach_options_sizing(signal: AresSignal, bracket: OptionOrderBracket, confi
     signal.option_delta = bracket.greeks.delta if bracket.greeks else None
     signal.option_sl = bracket.catastrophic_opt_sl if bracket.greeks else None
     signal.option_target = bracket.target_1 if bracket.greeks else None
-    if bracket.strike:
+    if bracket.strike and signal.options_sizing_status != 'INVALID_DATA':
         signal.strike_to_trade = bracket.strike
         signal.option_type = bracket.option_type
     signal.market_context['options_sizing'] = option_sizing_context(signal)

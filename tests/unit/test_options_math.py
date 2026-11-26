@@ -512,3 +512,72 @@ def test_ordering_check_does_not_hide_calculated_prices_or_lots(spot_ordering):
     assert signal.bracket.lots == 10
     assert not signal.bracket.is_valid
     assert '10 lots' in option_sizing_summary(signal)
+
+
+def test_stale_deep_itm_with_detached_ltp_never_beats_atm_045_055_strike():
+    """Regression for Signal #669: deep-ITM 27950 PE with stale LTP and inverted ask must be rejected."""
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25890.45, (25885, 25895),
+        25906.45, 25865.45, 25619.0, 'MEDIUM', [],
+        datetime(2026, 11, 26, 12, 53), 25900, 'PE',
+    )
+    deep_itm_stale = make_row(
+        strike=27950, delta=.51458, expiry_date='2026-12-01', underlying_spot=25890.45,
+        pe_ltp=4864.70, pe_ask=2097.35, pe_bid=2090.0, pe_iv=291.91, pe_gamma=.00004,
+    )
+    atm_row = make_row(
+        strike=25900, delta=.52, expiry_date='2026-12-01', underlying_spot=25890.45,
+        pe_ltp=185.0, pe_ask=185.5, pe_bid=184.5, pe_iv=15.0, pe_gamma=.0008,
+    )
+    strike, opt_type, _, _, _ = find_optimal_strike('BEARISH', [deep_itm_stale, atm_row])
+    assert (strike, opt_type) == (25900, 'PE')
+
+    bracket = build_option_bracket(signal, [deep_itm_stale, atm_row], 100000, TuningConfig())
+    assert bracket.is_valid
+    assert bracket.strike == 25900
+    assert bracket.catastrophic_opt_sl < bracket.entry_limit < bracket.target_1 < bracket.target_2
+
+
+def test_deep_itm_alone_or_near_atm_with_detached_ltp_is_rejected():
+    deep_itm_stale = make_row(
+        strike=27950, delta=.51458, expiry_date='2026-10-15', underlying_spot=25890.45,
+        pe_ltp=4864.70, pe_ask=2097.35, pe_bid=2090.0, pe_iv=291.91,
+    )
+    assert find_optimal_strike('BEARISH', [deep_itm_stale]) == (None, None, None, None, None)
+
+    near_atm_detached = make_row(
+        strike=25900, delta=.50, expiry_date='2026-10-15', underlying_spot=25890.45,
+        pe_ltp=4864.70, pe_ask=2097.35, pe_bid=2090.0,
+    )
+    healthy_atm = make_row(
+        strike=25950, delta=.53, expiry_date='2026-10-15', underlying_spot=25890.45,
+        pe_ltp=220.0, pe_ask=221.0, pe_bid=219.5,
+    )
+    assert find_optimal_strike('BEARISH', [near_atm_detached]) == (None, None, None, None, None)
+    assert find_optimal_strike('BEARISH', [near_atm_detached, healthy_atm])[0] == 25950
+
+
+def test_045_055_delta_band_preferred_over_higher_delta_and_expiry_atm_fallback_works():
+    band_row = make_row(strike=25950, delta=.54, underlying_spot=25890.0, pe_ltp=210.0, pe_ask=210.5, pe_bid=209.5)
+    higher_delta = make_row(strike=25900, delta=.58, underlying_spot=25890.0, pe_ltp=190.0, pe_ask=190.5, pe_bid=189.5)
+    # Closer to 0.50 and within 0.45-0.55 beats 0.58 even if 0.58 is closer in strike points.
+    assert find_optimal_strike('BEARISH', [higher_delta, band_row])[0] == 25950
+
+    # Expiry-day ATM strike slightly above 0.55 still falls back cleanly when no [0.45, 0.55] exists.
+    expiry_atm = make_row(strike=25350, delta=.561, underlying_spot=25362.45, ce_ltp=63.35, ce_ask=63.5, ce_bid=63.2)
+    assert find_optimal_strike('BULLISH', [expiry_atm])[0] == 25350
+
+
+def test_attach_options_sizing_preserves_detector_strike_on_invalid_data():
+    from options_math import attach_options_sizing
+    signal = make_signal()
+    signal.strike_to_trade = 24000
+    signal.option_type = 'CE'
+    bad_bracket = build_option_bracket(
+        signal, [make_row(strike=24050, ce_ltp=1, ce_ask=1.05, ce_bid=.95)], 100000, TuningConfig(),
+    )
+    assert bad_bracket.strike == 24050
+    assert bad_bracket.rejection_reason == 'INVALID_BRACKET_ORDERING'
+    attach_options_sizing(signal, bad_bracket, TuningConfig())
+    assert signal.options_sizing_status == 'INVALID_DATA'
+    assert signal.strike_to_trade == 24000
