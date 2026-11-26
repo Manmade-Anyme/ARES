@@ -111,9 +111,27 @@ def _expiry(row: dict) -> Optional[date]:
         return None
 
 
-def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None):
+def _validated_strike_window(config: TuningConfig) -> Optional[Tuple[float, float, float]]:
+    delta_min = config.options_delta_min
+    delta_max = config.options_delta_max
+    max_atm_strikes = config.options_max_atm_strikes
+    strike_interval = config.strike_interval
+    if (not all(_finite(v) for v in (delta_min, delta_max, max_atm_strikes, strike_interval))
+            or not 0 < delta_min <= delta_max <= 1
+            or max_atm_strikes <= 0 or int(max_atm_strikes) != max_atm_strikes
+            or strike_interval <= 0):
+        return None
+    return float(delta_min), float(delta_max), float(max_atm_strikes * strike_interval)
+
+
+def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = None,
+                     spot: Optional[float] = None, config: Optional[TuningConfig] = None):
     if direction not in ('BULLISH', 'BEARISH') or not isinstance(full_chain, list):
         return None
+    window = _validated_strike_window(config if config is not None else settings)
+    if window is None:
+        return None
+    delta_min, delta_max, max_atm_distance = window
     timestamp = as_of if isinstance(as_of, datetime) else None
     if timestamp is not None:
         timestamp = timestamp.replace(tzinfo=IST) if timestamp.tzinfo is None else timestamp.astimezone(IST)
@@ -141,20 +159,43 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
                 or not isinstance(security_id, (str, int)) or isinstance(security_id, bool)
                 or not str(security_id).isdigit() or int(security_id) <= 0):
             continue
+        ask, bid = row.get(f'{side}_ask'), row.get(f'{side}_bid')
+        if ((ask is not None and (not _finite(ask) or ask <= 0))
+                or (bid is not None and (not _finite(bid) or bid <= 0))
+                or (ask is not None and bid is not None and bid > ask)):
+            continue
         delta, gamma, theta, vega, iv = values
-        if (not .45 <= abs(delta) <= 1 or (side == 'ce') != (delta > 0)
+        abs_delta = abs(delta)
+        if (not delta_min <= abs_delta <= 1 or (side == 'ce') != (delta > 0)
                 or gamma < 0 or vega < 0 or iv <= 0):
             continue
-        candidates.append((abs(abs(delta) - .5), int(strike), row, OptionGreeks(*values)))
+        row_spot = row.get('underlying_spot')
+        ref_spot = row_spot if _finite(row_spot) and row_spot > 0 else (
+            spot if _finite(spot) and spot > 0 else None
+        )
+        if ref_spot is not None:
+            strike_distance = abs(float(strike) - float(ref_spot))
+            if strike_distance > max_atm_distance:
+                continue
+        else:
+            strike_distance = 0.0
+        candidates.append((
+            0 if abs_delta <= delta_max else 1,
+            abs(abs_delta - .5),
+            strike_distance,
+            int(strike),
+            row,
+            OptionGreeks(*values),
+        ))
     if not candidates:
         return None
-    _, strike, row, greeks = min(candidates, key=lambda item: (item[0], item[1]))
+    _, _, _, strike, row, greeks = min(candidates, key=lambda item: (item[0], item[1], item[2], item[3]))
     return row, strike, side.upper(), float(row[f'{side}_ltp']), greeks, str(row[f'{side}_security_id'])
 
 
-def find_optimal_strike(direction: str, full_chain: list):
+def find_optimal_strike(direction: str, full_chain: list, config: Optional[TuningConfig] = None):
     """Return the complete current-expiry contract nearest absolute delta 0.50."""
-    selected = _select_contract(direction, full_chain)
+    selected = _select_contract(direction, full_chain, config=config)
     return selected[1:] if selected else (None, None, None, None, None)
 
 
@@ -213,9 +254,12 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     horizon = config.options_holding_horizon_minutes
     if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct))
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
-            or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100):
+            or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100
+            or _validated_strike_window(config) is None):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
-    selected = _select_contract(signal.direction.value, full_chain, signal.timestamp)
+    selected = _select_contract(
+        signal.direction.value, full_chain, signal.timestamp, spot=signal.trigger_price, config=config,
+    )
     if selected is None:
         return replace(bracket, rejection_reason='INVALID_DATA')
     row, strike, option_type, premium, greeks, security_id = selected
@@ -326,7 +370,7 @@ def attach_options_sizing(signal: AresSignal, bracket: OptionOrderBracket, confi
     signal.option_delta = bracket.greeks.delta if bracket.greeks else None
     signal.option_sl = bracket.catastrophic_opt_sl if bracket.greeks else None
     signal.option_target = bracket.target_1 if bracket.greeks else None
-    if bracket.strike:
+    if bracket.strike and signal.options_sizing_status != 'INVALID_DATA':
         signal.strike_to_trade = bracket.strike
         signal.option_type = bracket.option_type
     signal.market_context['options_sizing'] = option_sizing_context(signal)

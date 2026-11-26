@@ -2,6 +2,19 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-26 · ATM Delta Strike Selection & Invalid Bracket Guardrails (TASK-20261126b)
+
+Investigated Signal `#669` (`display_id=4326`, `OI_WALL_REJECTION BEARISH`, `2026-11-26 12:53 IST`, spot `25890.45`):
+- ARES selected deep-ITM `27950 PE` (`2059.55` pts from spot) with stale `pe_ltp = 4864.70`, `pe_ask = 2097.35`, `iv = 291.91%`, and `delta = -0.51458`, resulting in an inverted bracket (`entry_limit = 2097.35`, `option_sl = 4854.95`, `target_1 = 4876.05`) flagged `INVALID_BRACKET_ORDERING`.
+- Even after bracket rejection, `attach_options_sizing` overwrote `signal.strike_to_trade = 27950`, and `PositionManager._validated_option_contract` initialized `option_trailing` with `original_option_sl > original_option_entry`.
+
+**Decisions & Changes**
+- Added `options_delta_min = 0.45`, `options_delta_max = 0.55`, and `options_max_atm_strikes = 3` (scaled by `strike_interval`) to `TuningConfig` in `config_profiles.py`.
+- Updated `options_math._select_contract` (plus `find_optimal_strike` and `build_option_bracket`) to enforce non-crossed bid/ask sanity, limit strike-to-spot distance to `options_max_atm_strikes * strike_interval`, and prioritize `[options_delta_min, options_delta_max]` absolute delta strikes closest to `0.50` (with higher-delta ATM fallback inside the same window).
+- Updated `options_math.attach_options_sizing` to avoid overwriting `signal.strike_to_trade` / `signal.option_type` when `options_sizing_status == 'INVALID_DATA'`.
+- Hardened `PositionManager._validated_option_contract` to reject `status == 'INVALID_DATA'`, non-capital `rejection_reason`, and inverted `option_sl >= entry_limit`.
+- Added regressions in `tests/unit/test_options_math.py` and `tests/unit/test_option_lifecycle_commit_boundary.py`.
+
 ## 2026-11-25 · Immediate Closed-Trade Exit Price & Spot P&L Persistence (TASK-20261125b)
 
 Investigated Trade `#9433` (`signal_id=667`, `BEARISH`, `2026-11-25`):

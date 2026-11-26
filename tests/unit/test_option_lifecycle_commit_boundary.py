@@ -192,6 +192,17 @@ def test_pinned_contract_uses_expiry_date_and_valid_identity():
     assert contract.expiry == '2026-10-27'
     assert contract.security_id == '51333'
 
+@pytest.mark.parametrize('updates', [
+    {'entry_limit': 2097.35, 'option_sl': 4854.95},
+    {'entry_limit': 100.0, 'option_sl': 100.0},
+    {'status': 'INVALID_DATA'},
+    {'rejection_reason': 'INVALID_BRACKET_ORDERING'},
+])
+def test_pinned_contract_rejects_inverted_or_invalid_bracket(updates):
+    sizing = {'security_id':'51333','expiry_date':'2026-12-01','strike':27950,'option_type':'PE','entry_limit':139.25,'option_sl':123.65}
+    sizing.update(updates)
+    assert PositionManager._validated_option_contract(sizing) is None
+
 @pytest.mark.asyncio
 async def test_unkeyed_anonymous_option_history_cannot_raise_or_exit(monkeypatch):
     pm, trade, sender = make_pm(monkeypatch)

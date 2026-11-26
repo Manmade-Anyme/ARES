@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **ATM `[0.45, 0.55]` Delta Strike Selection & Invalid Bracket Guardrails (`TASK-20261126b`):**
+  - **Root cause fixed**:
+    - Live Signal `#669` (`2026-11-26 12:53 IST`, `OI_WALL_REJECTION BEARISH` at spot `25890.45`) selected illiquid deep-ITM `27950 PE` (`2059.55` pts from spot) because its stale `pe_ltp = 4864.70` vs live `pe_ask = 2097.35` caused Dhan's feed to invert `iv = 291.91%` and `delta = -0.51458`, beating ATM `25900 PE` in `options_math._select_contract`.
+    - `attach_options_sizing` also overwrote `signal.strike_to_trade` with `27950` even when `options_sizing_status == 'INVALID_DATA'` (`INVALID_BRACKET_ORDERING`), and `PositionManager._validated_option_contract` accepted inverted levels (`option_sl = 4854.95 >= entry_limit = 2097.35`).
+  - **Fixes**:
+    - Added `options_delta_min = 0.45`, `options_delta_max = 0.55`, and `options_max_atm_strikes = 3` (scaled by `strike_interval`) to `TuningConfig` in `config_profiles.py`.
+    - Updated `options_math._select_contract` (plus `find_optimal_strike` and `build_option_bracket`) to validate non-crossed bid/ask quotes, enforce `strike_distance <= options_max_atm_strikes * strike_interval`, and prefer `[options_delta_min, options_delta_max]` absolute delta strikes closest to `0.50` (falling back to higher-delta ATM strikes within the same window only when no `[options_delta_min, options_delta_max]` candidate exists).
+    - Updated `options_math.attach_options_sizing` to preserve the detector's ATM strike when `options_sizing_status == 'INVALID_DATA'`.
+    - Updated `PositionManager._validated_option_contract` to reject `status == 'INVALID_DATA'`, non-capital `rejection_reason`, and inverted brackets (`option_sl >= entry_limit`).
+  - **Tests & Docs**: Added regressions in `tests/unit/test_options_math.py` and `tests/unit/test_option_lifecycle_commit_boundary.py`, and synced `docs/Ares Build Log.md`.
+
 - **Compact Telegram Alert Formatting & Channel Filtering (`TASK-20261126`):**
   - Updated `telegram_alerts.py` (leaving all Discord alerts unchanged):
     - `format_telegram_signal`: compact 5-line layout (`#<id> SIGNAL DETECTED`, single-line `Time` / `Spot` / `Trade`, `Entry`, numeric `SL`, `Target`), removing confidence, wall context, retest confirmation, option sizing/Greeks, ML prediction, and reasons.
