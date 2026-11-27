@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Real-Time Option WebSocket Tick Feed (`TASK-20261127`):**
+  - **Root cause fixed**: ARES `TickFeed` subscribed only to NIFTY Spot (`IDX_I`, `13`), leaving `option_premium_protection_v2` dependent on 2-second REST `dhan.quote_data()` snapshots that missed sub-2s intrabar wicks (such as Signal `#2034` at `11:38 IST` `L=₹182.85` below BE `₹183.80`) and stalled when REST quotes stopped updating (`11:52:58 IST`).
+  - **Changes**:
+    - Added strict `(exchange_segment, security_id)` demultiplexing, dynamic `sync_option_subscriptions(contracts)` (`subscribe_symbols`/`unsubscribe_symbols` + `start()` re-seeding), buffered `get_option_observations_since(contracts, as_of=...)`, and `has_fresh_option_ticks(security_id, max_age_seconds=5.0)` in `fetchers/tick_feed.py`.
+    - Wired `tick_feed` into `main._monitor_completed_atr` (with callers in `_sleep_with_tick_exits`, `_fetch_candle_with_protection`, and `_monitor_rest_without_candle`) to stream active pinned option contracts in real time, skip redundant REST snapshots when WS ticks are fresh (while retaining REST for paper bid/ask depth and automatic failover), and unsubscribe closed contracts immediately.
+  - **Tests & Docs**: Added unit and runtime tests in `tests/unit/test_tick_feed.py` and `tests/unit/test_option_ws_runtime.py`, plus directive/ADR (`directives/TASK-20261127_option-ws-tick-feed.md`, `directives/adr/TASK-20261127_option-ws-tick-feed.md`).
+
 - **Spot Candles & `live_spot` Stall Recovery (`TASK-20261127`):**
   - **Root cause fixed**:
     - On live Signal `#2034` (`signal_id=675`, `2026-11-27 11:17 IST`, `NIFTY 25750 PE`, and earlier `signal_id=657`), `trade_analytics.market_context.candles` stalled at 2 bars (`11:17`, `11:18 IST`) and `market_context.live_spot` stayed frozen at `25716.95` while `market_context.option_candles` continued updating normally through `11:47 IST` (`31` bars) after `T1` hit via `OPTION_PREMIUM` at `11:20:40 IST`.

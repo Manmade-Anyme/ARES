@@ -30,6 +30,27 @@ class TickFeed:
         self._ticks = deque(maxlen=50000)
         self._tick_sequence = 0
         self._read_sequence = 0
+        self._option_contracts: dict[str, dict] = {}
+        self._option_ticks = deque(maxlen=50000)
+        self._option_tick_sequence = 0
+        self._option_read_sequence = 0
+        self._option_latest: dict[str, tuple[float, datetime, Optional[datetime]]] = {}
+
+    @staticmethod
+    def _is_fno_segment(segment) -> bool:
+        if segment is None or isinstance(segment, bool):
+            return False
+        text = str(segment).strip().upper()
+        return text in {"2", "NSE_FNO"}
+
+    @staticmethod
+    def _is_spot_segment(segment) -> bool:
+        if segment is None:
+            return True
+        if isinstance(segment, bool):
+            return False
+        text = str(segment).strip().upper()
+        return text in {"0", "IDX_I"}
 
     @staticmethod
     def _now_utc():
@@ -75,7 +96,33 @@ class TickFeed:
                     return
                 received_at = self._now_utc()
                 market_at = self._market_time(data.get("LTT"), received_at)
+                raw_sec_id = data.get("security_id")
+                raw_seg = data.get("exchange_segment")
                 with self._lock:
+                    if raw_sec_id is not None and not isinstance(raw_sec_id, bool):
+                        sec_id = str(raw_sec_id).strip()
+                        if sec_id in self._option_contracts and (
+                            raw_seg is None or self._is_fno_segment(raw_seg)
+                        ):
+                            self._option_latest[sec_id] = (price, received_at, market_at)
+                            self._option_tick_sequence += 1
+                            self._option_ticks.append({
+                                "sequence": self._option_tick_sequence,
+                                "security_id": sec_id,
+                                "price": price,
+                                "received_at": received_at,
+                                "exchange_at": market_at,
+                            })
+                            return
+                        if (
+                            self._is_fno_segment(raw_seg)
+                            or not self._is_spot_segment(raw_seg)
+                            or sec_id != str(settings.security_id)
+                        ):
+                            return
+                    elif raw_seg is not None and not self._is_spot_segment(raw_seg):
+                        return
+
                     if self._latest_received_at is not None and received_at <= self._latest_received_at:
                         received_at = self._latest_received_at + timedelta(microseconds=1)
                     self._latest_price = price
@@ -94,13 +141,50 @@ class TickFeed:
     def _on_error(self, feed, error) -> None:
         print(f"[-] TickFeed: WebSocket error: {error}")
 
+    def sync_option_subscriptions(self, contracts: dict[str, dict]) -> None:
+        """Dynamically reconcile NSE_FNO Ticker subscriptions with active pinned trades."""
+        desired: dict[str, dict] = {}
+        for sid, contract in (contracts or {}).items():
+            if not isinstance(contract, dict):
+                continue
+            key = str(contract.get("security_id") or sid or "").strip()
+            if key.isdigit() and contract.get("exchange_segment") == "NSE_FNO":
+                desired[key] = dict(contract)
+        with self._lock:
+            current_ids = set(self._option_contracts)
+            desired_ids = set(desired)
+            to_add = sorted(desired_ids - current_ids)
+            to_remove = sorted(current_ids - desired_ids)
+            self._option_contracts = desired
+            for removed_id in to_remove:
+                self._option_latest.pop(removed_id, None)
+            feed = self._feed
+        if feed is None or (not to_add and not to_remove):
+            return
+        if to_add:
+            try:
+                feed.subscribe_symbols([
+                    (MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_add
+                ])
+            except Exception as exc:
+                print(f"[-] TickFeed: option subscribe failed ({exc}); REST fallback active.")
+        if to_remove:
+            try:
+                feed.unsubscribe_symbols([
+                    (MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_remove
+                ])
+            except Exception as exc:
+                print(f"[-] TickFeed: option unsubscribe failed ({exc}).")
+
     def start(self) -> bool:
-        """Connect and subscribe to the configured spot instrument. Returns
-        True on success, False if the feed could not be started (caller
-        should continue on REST-only exit monitoring in that case)."""
+        """Connect and subscribe to the configured spot and active option instruments.
+        Returns True on success, False if the feed could not be started."""
         try:
             context = DhanContext(settings.dhan_client_id, settings.dhan_access_token)
             instruments = [(MarketFeed.IDX, str(settings.security_id), MarketFeed.Ticker)]
+            with self._lock:
+                for sid in sorted(self._option_contracts):
+                    instruments.append((MarketFeed.NSE_FNO, sid, MarketFeed.Ticker))
             feed = MarketFeed(context, instruments, on_ticks=self._on_ticks, on_error=self._on_error)
             self._feed = feed
             feed.start()
@@ -147,6 +231,51 @@ class TickFeed:
             observations = [dict(item) for item in self._ticks if item["sequence"] > self._read_sequence]
             self._read_sequence = self._tick_sequence
         return observations
+
+    def get_option_observations_since(
+        self, contracts: dict[str, dict], *, max_age_seconds: float = 5.0, as_of: Optional[datetime] = None,
+    ) -> list[dict]:
+        """Drain buffered option WS ticks once in arrival order as PositionManager quote dicts."""
+        contract_map = {str(sid): dict(c) for sid, c in (contracts or {}).items() if isinstance(c, dict)}
+        now = as_of or self._now_utc()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        with self._lock:
+            items = [dict(item) for item in self._option_ticks if item["sequence"] > self._option_read_sequence]
+            self._option_read_sequence = self._option_tick_sequence
+        quotes: list[dict] = []
+        valid_age = (not isinstance(max_age_seconds, bool)
+                     and isfinite(max_age_seconds) and max_age_seconds >= 0)
+        for item in items:
+            contract = contract_map.get(item["security_id"])
+            if contract is None:
+                continue
+            received_at = item["received_at"]
+            if valid_age:
+                age = (now - received_at).total_seconds()
+                if not 0 <= age <= max_age_seconds:
+                    continue
+            observed_at = item["exchange_at"] or received_at
+            quotes.append({
+                "contract": dict(contract),
+                "price": item["price"],
+                "observed_at": observed_at.isoformat(),
+                "received_at": received_at.isoformat(),
+                "source": "dhan_last_trade",
+            })
+        return quotes
+
+    def has_fresh_option_ticks(self, security_id: str, max_age_seconds: float = 5.0) -> bool:
+        """Return True when the WebSocket feed delivered a fresh tick for security_id."""
+        if isinstance(max_age_seconds, bool) or not isfinite(max_age_seconds) or max_age_seconds < 0:
+            return False
+        with self._lock:
+            feed = self._feed
+            latest = self._option_latest.get(str(security_id))
+        if feed is None or latest is None:
+            return False
+        age = (self._now_utc() - latest[1]).total_seconds()
+        return 0 <= age <= max_age_seconds
 
     def get_complete_minute_observations(self, source_minute, *, now=None):
         """Dhan Ticker mode has no sequence watermark to prove a complete minute.
