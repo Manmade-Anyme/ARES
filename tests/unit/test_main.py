@@ -685,3 +685,107 @@ async def test_run_in_session_report_scheduler_exits_after_1540(monkeypatch):
         mock_send.assert_not_called()
         assert report_sent == {"weekly": False, "monthly": False}
 
+
+def test_tick_feed_is_live_false_when_real_feed_stalled():
+    from datetime import datetime, timedelta, timezone
+    from fetchers.tick_feed import TickFeed
+
+    feed = TickFeed()
+    feed._feed = MagicMock()
+    t0 = datetime(2026, 11, 27, 6, 18, 0, tzinfo=timezone.utc)
+    with patch.object(feed, "_now_utc", return_value=t0):
+        feed._on_ticks(MagicMock(), {"LTP": 25716.95})
+    with patch.object(feed, "_now_utc", return_value=t0 + timedelta(seconds=60)):
+        assert main._tick_feed_is_live(feed) is False
+
+    # Legacy mock feeds without a boolean has_fresh_ticks stay compatible.
+    legacy_mock = MagicMock()
+    legacy_mock.is_active = True
+    assert main._tick_feed_is_live(legacy_mock) is True
+
+
+def _patch_run_dependencies(monkeypatch, *, candle_result=None, candle_error=None, feed=None):
+    from datetime import datetime
+    fixed_now = datetime(2026, 11, 27, 11, 30, 0)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now
+
+    monkeypatch.setattr(main, "datetime", FixedDatetime)
+    monkeypatch.setattr(main, "_session_now", lambda: fixed_now)
+    monkeypatch.setattr(main, "load_dhan_credentials_from_supabase", MagicMock())
+    monkeypatch.setattr(main, "is_expiry_day_from_api", AsyncMock(return_value=False))
+    monkeypatch.setattr(main, "send_startup_alert", AsyncMock())
+    monkeypatch.setattr(main, "send_error_alert", AsyncMock())
+    watch_outbox = MagicMock()
+    watch_outbox.close = AsyncMock()
+    monkeypatch.setattr(main, "initialize_oi_watch_outbox", AsyncMock(return_value=watch_outbox))
+    monkeypatch.setattr(main, "AresEngine", MagicMock())
+    monkeypatch.setattr(main, "OIFetcher", MagicMock())
+    monkeypatch.setattr(main, "LevelFetcher", MagicMock())
+    monkeypatch.setattr(main, "Storage", MagicMock())
+    monkeypatch.setattr(main, "MLCollector", MagicMock())
+    monkeypatch.setattr(main, "SignalPredictor", MagicMock())
+    monkeypatch.setattr(main, "PredictionLogger", MagicMock())
+
+    pm = MagicMock()
+    pm.active_trades = [{"id": "t-675", "state": "T1_HIT"}]
+    pm.get_selected_option_contract.return_value = None
+    pm.heal_stranded_option_exits = AsyncMock(return_value=[])
+    pm.retry_option_lifecycle_writes = AsyncMock()
+    pm.retry_reference_registrations = AsyncMock()
+    pm.update_atr_trailing = AsyncMock(return_value=[])
+    pm.update_option_market_events = AsyncMock(return_value=[])
+    pm.flush_pending_trade_updates = AsyncMock(return_value=True)
+    monkeypatch.setattr(main, "PositionManager", MagicMock(return_value=pm))
+
+    pf = MagicMock()
+    pf.watch_candles = []
+    pf.fetch_previous_day_context = AsyncMock(return_value=(25800.0, 25600.0, 25700.0))
+    if candle_error is not None:
+        pf.fetch_latest_candle = AsyncMock(side_effect=candle_error)
+    else:
+        pf.fetch_latest_candle = AsyncMock(return_value=candle_result)
+    monkeypatch.setattr(main, "PriceFetcher", MagicMock(return_value=pf))
+
+    if feed is None:
+        feed = MagicMock()
+        feed.is_active = True
+        feed.has_fresh_ticks.return_value = False
+    feed.start.return_value = True
+    monkeypatch.setattr(main, "TickFeed", MagicMock(return_value=feed))
+
+    rest_mock = AsyncMock()
+    monkeypatch.setattr(main, "_monitor_rest_without_candle", rest_mock)
+    monkeypatch.setattr(main, "_sleep_with_tick_exits", AsyncMock(side_effect=asyncio.CancelledError()))
+    monkeypatch.setattr(main, "_run_in_session_report_scheduler", AsyncMock())
+    return rest_mock, pf, pm
+
+
+@pytest.mark.asyncio
+async def test_main_loop_runs_rest_spot_fallback_when_candle_fetch_raises_and_feed_stalled(monkeypatch):
+    rest_mock, pf, pm = _patch_run_dependencies(
+        monkeypatch, candle_error=ValueError("Malformed intraday OHLCV values for a completed current-session candle."),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await main.run()
+
+    rest_mock.assert_awaited_once()
+    assert rest_mock.await_args.args[0] is pf
+    assert rest_mock.await_args.args[1] is None
+    assert rest_mock.await_args.args[2] is pm
+
+
+@pytest.mark.asyncio
+async def test_main_loop_runs_rest_spot_fallback_when_candle_none_and_feed_stalled(monkeypatch):
+    rest_mock, pf, pm = _patch_run_dependencies(monkeypatch, candle_result=None)
+    with pytest.raises(asyncio.CancelledError):
+        await main.run()
+
+    rest_mock.assert_awaited_once()
+    assert rest_mock.await_args.args[0] is pf
+    assert rest_mock.await_args.args[2] is pm
+
+

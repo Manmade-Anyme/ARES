@@ -468,6 +468,18 @@ def _latest_feed_observation(tick_feed):
     return None
 
 
+def _tick_feed_is_live(tick_feed, max_age_seconds: float = 15.0) -> bool:
+    """Return True when the WebSocket tick feed is active and delivering fresh ticks."""
+    if not getattr(tick_feed, "is_active", False):
+        return False
+    fresh_fn = getattr(tick_feed, "has_fresh_ticks", None)
+    if callable(fresh_fn):
+        fresh = fresh_fn(max_age_seconds=max_age_seconds)
+        if isinstance(fresh, bool):
+            return fresh
+    return True
+
+
 def _record_reference_spot_quote(position_manager, price, observed_at, source):
     """Forward a validated live spot observation to PositionManager reference cache."""
     quote_recorder = getattr(position_manager, "record_reference_spot_quote", None)
@@ -1348,6 +1360,7 @@ async def run(shutdown_started=None):
                 print(f"{G}[{now.strftime('%H:%M:%S')}] ▶️ Session Active. Starting market monitoring...{RESET}")
                 waiting_printed = False
             
+            candle_fetched = False
             try:
                 await _retry_reference_entries(position_manager)
                 # Fetch latest price candle
@@ -1360,6 +1373,7 @@ async def run(shutdown_started=None):
                             or candle.timestamp.time() != time(15, 39)):
                         break
                     # Final wicks protect carried trades before optional chain I/O.
+                    candle_fetched = True
                     final_exit_checked = True
                     try:
                         events = await position_manager.update_trades(
@@ -1375,8 +1389,9 @@ async def run(shutdown_started=None):
                         price_fetcher, position_manager, order_dispatcher, engine=engine,
                         tick_feed=tick_feed,
                     )
+                    candle_fetched = True
                 if candle is None:
-                    if not tick_feed.is_active:
+                    if not _tick_feed_is_live(tick_feed):
                         await _monitor_rest_without_candle(
                             price_fetcher, oi_fetcher, position_manager, engine, order_dispatcher,
                         )
@@ -1698,6 +1713,18 @@ async def run(shutdown_started=None):
                     if last_error_msg != current_error:
                         await send_error_alert(f"Fetch cycle error - {e}")
                         last_error_msg = current_error
+                    if (
+                        not candle_fetched
+                        and not _tick_feed_is_live(tick_feed)
+                        and position_manager.active_trades
+                        and _session_now().time() < time(15, 40)
+                    ):
+                        try:
+                            await _monitor_rest_without_candle(
+                                price_fetcher, None, position_manager, engine, order_dispatcher,
+                            )
+                        except Exception as fallback_err:
+                            logger.warning("Fallback REST spot check after fetch error failed: %s", fallback_err)
             
             if finalizing:
                 break

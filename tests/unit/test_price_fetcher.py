@@ -445,5 +445,34 @@ class TestPriceFetcher(unittest.IsolatedAsyncioTestCase):
             PriceFetcher()
             mock_dhanhq.assert_called_once()
 
+    @patch('fetchers.price_fetcher.settings')
+    def test_fetch_spot_range_retries_once_on_transient_failure(self, mock_settings):
+        mock_settings.security_id = "13"
+        mock_settings.exchange_segment = "IDX_I"
+        mock_settings.instrument_type = "INDEX"
+        self.mock_dhan.intraday_minute_data.side_effect = [
+            {"status": "failure", "remarks": {"error_message": "429"}},
+            {
+                "status": "success",
+                "data": {
+                    "start_Time": ["2026-11-27T11:17:00+05:30"],
+                    "open": [25730.0],
+                    "high": [25735.0],
+                    "low": [25720.0],
+                    "close": [25725.0],
+                    "volume": [100],
+                },
+            },
+        ]
+        with patch.object(self.fetcher, "_throttled_range_request", side_effect=lambda fn: fn()):
+            rows = self.fetcher.fetch_spot_range(
+                "2026-11-27T11:17:00+05:30",
+                "2026-11-27T11:47:00+05:30",
+            )
+        self.assertEqual(self.mock_dhan.intraday_minute_data.call_count, 2)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["close"], 25725.0)
+
+
 if __name__ == '__main__':
     unittest.main()

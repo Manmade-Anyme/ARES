@@ -2,6 +2,22 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-27 · Spot Candles & live_spot Stall Recovery (TASK-20261127)
+
+Investigated open Trade `#2034` (`signal_id=675`, `NIFTY 25750 PE`, triggered `2026-11-27 11:17 IST`, plus earlier `signal_id=657`):
+- `trade_analytics.market_context.candles` froze after 2 bars (`11:17`, `11:18 IST`) and `market_context.live_spot` stayed pinned at `25716.95` while `market_context.option_candles` kept updating through `11:47 IST` (`31` bars) and `T1` hit via `OPTION_PREMIUM` (`dhan_last_trade`) at `11:20:40 IST`.
+- Root causes:
+  1. `PositionManager._candle_payload` only queried `fetch_spot_range()` for terminal or prior-day trades, reading only in-memory `price_fetcher.watch_candles` for active same-day trades even when `watch_candles` stalled behind `option_candles` or the session clock.
+  2. `PositionManager.update_trades` unconditionally overwrote `self._last_spot` even on stale WebSocket fallback checks (`allow_t2_milestone=False` with no timestamps), and `_candle_payload` did not advance `live_spot` from recovered spot bars when `_last_spot_at` was stale.
+  3. `TickFeed.is_active` only checked `self._feed is not None`, suppressing `_monitor_rest_without_candle` when the WebSocket stalled; `main.run()` also bypassed `_monitor_rest_without_candle` when `fetch_latest_candle()` raised a non-auth exception.
+  4. `PriceFetcher.fetch_spot_range()` performed a single attempt with silent `[]` return on transient failures/429s.
+
+**Decisions & Changes**
+- Updated `PositionManager._candle_payload` and `update_trades` in `position_manager.py` to detect stale/lagging `watch_candles`, recover via `fetch_spot_range()`, advance stale `live_spot` from recovered spot bars, and guard `_last_spot` against stale fallback writes via `_last_spot_at`.
+- Added `TickFeed.has_fresh_ticks()` in `fetchers/tick_feed.py` and `main._tick_feed_is_live()` in `main.py`, wiring REST spot fallback on both `candle is None` and `_fetch_candle_with_protection` exceptions when the feed is not live.
+- Added a retry and warning log to `PriceFetcher.fetch_spot_range()` in `fetchers/price_fetcher.py`.
+- Verified with 8 new unit regressions in `tests/unit/test_trade_candles.py`, `tests/unit/test_tick_feed.py`, `tests/unit/test_main.py`, and `tests/unit/test_price_fetcher.py`, and full `tests/unit` pass (`2,863 passed`).
+
 ## 2026-11-26 · ATM Delta Strike Selection & Invalid Bracket Guardrails (TASK-20261126b)
 
 Investigated Signal `#669` (`display_id=4326`, `OI_WALL_REJECTION BEARISH`, `2026-11-26 12:53 IST`, spot `25890.45`):

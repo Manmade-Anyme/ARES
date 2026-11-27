@@ -186,6 +186,25 @@ class TestTickFeedReferenceHistory(unittest.TestCase):
         self.assertIsNone(tick["exchange_at"])
         self.assertEqual(tick["source"], "dhan_websocket_receipt")
 
+    def test_has_fresh_ticks_checks_active_and_age(self):
+        t0 = datetime(2026, 11, 27, 6, 18, 0, tzinfo=timezone.utc)
+        self.assertFalse(self.feed.has_fresh_ticks(15.0))
+        self.feed._feed = MagicMock()
+        self.assertFalse(self.feed.has_fresh_ticks(15.0))
+
+        with patch.object(self.feed, "_now_utc", return_value=t0):
+            self.feed._on_ticks(MagicMock(), {"LTP": 25716.95})
+            self.assertTrue(self.feed.has_fresh_ticks(15.0))
+
+        with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(seconds=10)):
+            self.assertTrue(self.feed.has_fresh_ticks(15.0))
+            self.assertFalse(self.feed.has_fresh_ticks(True))
+            self.assertFalse(self.feed.has_fresh_ticks(-1.0))
+            self.assertFalse(self.feed.has_fresh_ticks(float("nan")))
+
+        with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(seconds=16)):
+            self.assertFalse(self.feed.has_fresh_ticks(15.0))
+
 
 if __name__ == "__main__":
     unittest.main()
