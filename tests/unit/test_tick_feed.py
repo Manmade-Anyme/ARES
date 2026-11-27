@@ -326,6 +326,54 @@ class TestTickFeedOptionWebSocket(unittest.TestCase):
             self.assertFalse(self.feed.has_fresh_option_ticks("99999", 5.0))
         with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(seconds=6)):
             self.assertFalse(self.feed.has_fresh_option_ticks("47838", 5.0))
+        # Explicit as_of overrides wall clock deterministically.
+        self.assertTrue(self.feed.has_fresh_option_ticks("47838", 5.0, as_of=t0 + timedelta(seconds=2)))
+
+    def test_ws_clock_skew_clamps_and_stale_ltt_triggers_rest_fallback(self):
+        t0 = datetime(2026, 11, 27, 6, 8, 10, tzinfo=timezone.utc)
+        self.feed._feed = MagicMock()
+        self.feed.sync_option_subscriptions({"47838": self.contract})
+
+        with patch.object(self.feed, "_now_utc", side_effect=[t0, t0 + timedelta(milliseconds=100)]):
+            # Exchange timestamp 0.5s ahead of local receipt -> clamped to received_at (source_lag == 0)
+            self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "183.50", "LTT": "06:08:10.500000" if False else (t0 + timedelta(milliseconds=500)).isoformat()})
+            # Stale LTT (> 5s older than received_at) -> skipped by drain & not marked fresh
+            self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "182.00", "LTT": (t0 - timedelta(seconds=8)).isoformat()})
+
+        quotes = self.feed.get_option_observations_since({"47838": self.contract}, as_of=t0 + timedelta(seconds=1))
+        self.assertEqual([q["price"] for q in quotes], [183.50])
+        self.assertEqual(quotes[0]["observed_at"], quotes[0]["received_at"])
+        # Because latest tick was stale LTT, latest valid was 183.50 at t0 (still valid within 5s of t0+1s),
+        # while a contract with ONLY a stale LTT tick must return False for has_fresh_option_ticks.
+        feed2 = TickFeed()
+        feed2._feed = MagicMock()
+        feed2.sync_option_subscriptions({"47838": self.contract})
+        with patch.object(feed2, "_now_utc", return_value=t0):
+            feed2._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "182.00", "LTT": (t0 - timedelta(seconds=8)).isoformat()})
+        self.assertEqual(feed2.get_option_observations_since({"47838": self.contract}, as_of=t0 + timedelta(seconds=1)), [])
+        self.assertFalse(feed2.has_fresh_option_ticks("47838", 5.0, as_of=t0 + timedelta(seconds=1)))
+
+    @patch("fetchers.tick_feed.settings")
+    @patch("fetchers.tick_feed.MarketFeed")
+    @patch("fetchers.tick_feed.DhanContext")
+    def test_sync_option_subscriptions_retries_after_transient_subscribe_error(
+        self, mock_context_cls, mock_feed_cls, mock_settings
+    ):
+        mock_settings.dhan_client_id = "cid"
+        mock_settings.dhan_access_token = "tok"
+        mock_settings.security_id = "13"
+        mock_feed_cls.Ticker = 15
+        mock_feed_cls.IDX = 0
+        mock_feed_cls.NSE_FNO = 2
+        mock_feed_instance = MagicMock()
+        mock_feed_instance.subscribe_symbols.side_effect = [RuntimeError("ws busy"), None]
+        mock_feed_cls.return_value = mock_feed_instance
+
+        self.feed.start()
+        self.feed.sync_option_subscriptions({"47838": self.contract})
+        # Second poll must retry subscribe_symbols because the first failed.
+        self.feed.sync_option_subscriptions({"47838": self.contract})
+        self.assertEqual(mock_feed_instance.subscribe_symbols.call_count, 2)
 
 
 if __name__ == "__main__":

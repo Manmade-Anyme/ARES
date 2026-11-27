@@ -958,7 +958,13 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                         }
                         fresh_ws = getattr(tick_feed, "has_fresh_option_ticks", None)
                         for sid in quote_contracts:
-                            if sid in ws_ids or (callable(fresh_ws) and fresh_ws(sid, max_age_seconds=5.0)):
+                            is_fresh = sid in ws_ids
+                            if not is_fresh and callable(fresh_ws):
+                                try:
+                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=5.0, as_of=observed_at))
+                                except TypeError:
+                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=5.0))
+                            if is_fresh:
                                 fresh_ws_ids.add(sid)
 
                     rest_contracts = {

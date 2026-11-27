@@ -53,6 +53,16 @@ class TickFeed:
         return text in {"0", "IDX_I"}
 
     @staticmethod
+    def _normalize_option_observed_at(received_at: datetime, exchange_at: Optional[datetime]) -> Optional[datetime]:
+        """Ensure PositionManager's 0 <= (received_at - observed_at) <= 5s invariant holds."""
+        if exchange_at is None:
+            return received_at
+        lag = (received_at - exchange_at).total_seconds()
+        if lag > 5.0:
+            return None
+        return received_at if lag < 0.0 else exchange_at
+
+    @staticmethod
     def _now_utc():
         return datetime.now(timezone.utc)
 
@@ -104,7 +114,8 @@ class TickFeed:
                         if sec_id in self._option_contracts and (
                             raw_seg is None or self._is_fno_segment(raw_seg)
                         ):
-                            self._option_latest[sec_id] = (price, received_at, market_at)
+                            if self._normalize_option_observed_at(received_at, market_at) is not None:
+                                self._option_latest[sec_id] = (price, received_at, market_at)
                             self._option_tick_sequence += 1
                             self._option_ticks.append({
                                 "sequence": self._option_tick_sequence,
@@ -167,6 +178,11 @@ class TickFeed:
                     (MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_add
                 ])
             except Exception as exc:
+                # Roll back failed additions so the next poll retries automatically.
+                with self._lock:
+                    for sid in to_add:
+                        if self._option_contracts.get(sid) == desired.get(sid):
+                            self._option_contracts.pop(sid, None)
                 print(f"[-] TickFeed: option subscribe failed ({exc}); REST fallback active.")
         if to_remove:
             try:
@@ -241,8 +257,13 @@ class TickFeed:
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         with self._lock:
-            items = [dict(item) for item in self._option_ticks if item["sequence"] > self._option_read_sequence]
+            items = []
+            for item in reversed(self._option_ticks):
+                if item["sequence"] <= self._option_read_sequence:
+                    break
+                items.append(dict(item))
             self._option_read_sequence = self._option_tick_sequence
+        items.reverse()
         quotes: list[dict] = []
         valid_age = (not isinstance(max_age_seconds, bool)
                      and isfinite(max_age_seconds) and max_age_seconds >= 0)
@@ -255,7 +276,9 @@ class TickFeed:
                 age = (now - received_at).total_seconds()
                 if not 0 <= age <= max_age_seconds:
                     continue
-            observed_at = item["exchange_at"] or received_at
+            observed_at = self._normalize_option_observed_at(received_at, item["exchange_at"])
+            if observed_at is None:
+                continue
             quotes.append({
                 "contract": dict(contract),
                 "price": item["price"],
@@ -265,16 +288,21 @@ class TickFeed:
             })
         return quotes
 
-    def has_fresh_option_ticks(self, security_id: str, max_age_seconds: float = 5.0) -> bool:
+    def has_fresh_option_ticks(
+        self, security_id: str, max_age_seconds: float = 5.0, *, as_of: Optional[datetime] = None,
+    ) -> bool:
         """Return True when the WebSocket feed delivered a fresh tick for security_id."""
         if isinstance(max_age_seconds, bool) or not isfinite(max_age_seconds) or max_age_seconds < 0:
             return False
+        now = as_of or self._now_utc()
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
         with self._lock:
             feed = self._feed
             latest = self._option_latest.get(str(security_id))
         if feed is None or latest is None:
             return False
-        age = (self._now_utc() - latest[1]).total_seconds()
+        age = (now - latest[1]).total_seconds()
         return 0 <= age <= max_age_seconds
 
     def get_complete_minute_observations(self, source_minute, *, now=None):
