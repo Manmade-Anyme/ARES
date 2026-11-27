@@ -604,6 +604,16 @@ class PositionManager:
                 if idx_candles:
                     market_context["candles"] = idx_candles
                 market_context["live_spot"] = float(spot)
+                entry_spot = self._valid_spot(spot)
+                if entry_spot is not None:
+                    try:
+                        entry_at = parse_candle_timestamp(entry_timestamp).astimezone(IST)
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        entry_at = datetime.now(IST)
+                    prev_at = getattr(self, "_last_spot_at", None)
+                    if prev_at is None or entry_at >= prev_at:
+                        self._last_spot = entry_spot
+                        self._last_spot_at = entry_at
                 entry_candle_contract = self._candle_option_contract({"market_context": market_context})
             except Exception as exc:
                 logger.info("Index candle capture skipped for trade %s: %s", trade_id, exc)
@@ -943,6 +953,17 @@ class PositionManager:
 
         high = candle_high if candle_high is not None else spot_price
         low = candle_low if candle_low is not None else spot_price
+        observation_time = event_time or candle_timestamp or datetime.now(timezone.utc)
+        base_event_ts = __import__("storage").to_utc_iso(observation_time)
+        if market_event_time is not None:
+            try:
+                source_at = parse_candle_timestamp(market_event_time)
+                receipt_at = (parse_candle_timestamp(event_time) if event_time is not None
+                              else datetime.now(timezone.utc))
+                if source_at > receipt_at + timedelta(seconds=5):
+                    market_event_time = None
+            except (TypeError, ValueError, OverflowError, OSError):
+                market_event_time = None
         valid_spot = self._valid_spot(spot_price)
         is_stale_tick = (
             allow_t2_milestone is False
@@ -974,20 +995,10 @@ class PositionManager:
             if is_stale_tick:
                 if prev_spot is None:
                     self._last_spot = valid_spot
+                    self._last_spot_at = datetime.min.replace(tzinfo=timezone.utc)
             elif prev_at is None or spot_obs_at >= prev_at:
                 self._last_spot = valid_spot
                 self._last_spot_at = spot_obs_at
-        observation_time = event_time or candle_timestamp or datetime.now(timezone.utc)
-        base_event_ts = __import__("storage").to_utc_iso(observation_time)
-        if market_event_time is not None:
-            try:
-                source_at = parse_candle_timestamp(market_event_time)
-                receipt_at = (parse_candle_timestamp(event_time) if event_time is not None
-                              else datetime.now(timezone.utc))
-                if source_at > receipt_at + timedelta(seconds=5):
-                    market_event_time = None
-            except (TypeError, ValueError, OverflowError, OSError):
-                market_event_time = None
 
         for trade in self.active_trades:
             if trade["state"] in ["CLOSED", "STOPPED_OUT"] or (only_trade_id is not None and trade["id"] != only_trade_id):
@@ -1819,7 +1830,7 @@ class PositionManager:
                 latest_cache_ts is None
                 or (latest_option_ts is not None and latest_cache_ts < latest_option_ts)
                 or (
-                    dt_time(9, 15) <= now_ist.time() <= dt_time(15, 45)
+                    dt_time(9, 15) <= now_ist.time() <= dt_time(15, 41)
                     and (now_ist - latest_cache_ts) > timedelta(minutes=2)
                 )
             )
@@ -1830,9 +1841,11 @@ class PositionManager:
                     api_rows = source.fetch_spot_range(entry_ts, end_ts, force=terminal) or []
                 except Exception:
                     api_rows = []
-                # API rows first, cache rows second: build_trade_candles dedups
-                # by minute-start and lets the later (cache) row win for today.
-                rows = [r for r in api_rows if isinstance(r, dict)] + [r for r in cache_rows if isinstance(r, dict)]
+                # When watch_candles is stale, put api_rows second so finalized
+                # range bars overwrite any stalled/partial cached minute.
+                api_list = [r for r in api_rows if isinstance(r, dict)]
+                cache_list = [r for r in cache_rows if isinstance(r, dict)]
+                rows = (cache_list + api_list) if cache_stale else (api_list + cache_list)
             else:
                 rows = cache_rows
             candles = build_trade_candles(
@@ -1845,14 +1858,10 @@ class PositionManager:
                 if latest_close is not None:
                     if live_spot is None:
                         live_spot = latest_close
-                    elif (
-                        last_spot_at is not None
-                        and latest_spot_ts is not None
-                        and (latest_spot_ts + timedelta(minutes=1)) > (last_spot_at + timedelta(seconds=60))
-                    ):
-                        live_spot = latest_close
-                        self._last_spot = latest_close
-                        self._last_spot_at = latest_spot_ts + timedelta(minutes=1)
+                    elif last_spot_at is not None and latest_spot_ts is not None:
+                        latest_bar_at = min(latest_spot_ts + timedelta(minutes=1), now_ist)
+                        if latest_bar_at > last_spot_at + timedelta(seconds=60):
+                            live_spot = latest_close
         except Exception:
             candles = None
             option_candles = None

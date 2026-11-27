@@ -788,10 +788,15 @@ async def _drain_selected_option_quote(position_manager, timeout_seconds=5.0):
         return False
 
 
-async def _monitor_rest_without_candle(price_fetcher, oi_fetcher, position_manager, engine, dispatcher):
+async def _monitor_rest_without_candle(
+    price_fetcher, oi_fetcher, position_manager, engine, dispatcher,
+    *, run_atr_monitor: bool = True,
+):
     """Keep exits and pending orders live without replaying a detector candle."""
-    if (_has_option_policy_trades(position_manager)
-            or _has_pending_option_execution_routes(position_manager)):
+    if run_atr_monitor and (
+        _has_option_policy_trades(position_manager)
+        or _has_pending_option_execution_routes(position_manager)
+    ):
         await _monitor_completed_atr(price_fetcher.watch_candles, position_manager,
                                      dispatcher, price_fetcher=price_fetcher, engine=engine)
     spot = await price_fetcher.fetch_latest_spot()
@@ -1716,12 +1721,12 @@ async def run(shutdown_started=None):
                     if (
                         not candle_fetched
                         and not _tick_feed_is_live(tick_feed)
-                        and position_manager.active_trades
                         and _session_now().time() < time(15, 40)
                     ):
                         try:
                             await _monitor_rest_without_candle(
                                 price_fetcher, None, position_manager, engine, order_dispatcher,
+                                run_atr_monitor=False,
                             )
                         except Exception as fallback_err:
                             logger.warning("Fallback REST spot check after fetch error failed: %s", fallback_err)

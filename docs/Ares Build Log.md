@@ -13,10 +13,10 @@ Investigated open Trade `#2034` (`signal_id=675`, `NIFTY 25750 PE`, triggered `2
   4. `PriceFetcher.fetch_spot_range()` performed a single attempt with silent `[]` return on transient failures/429s.
 
 **Decisions & Changes**
-- Updated `PositionManager._candle_payload` and `update_trades` in `position_manager.py` to detect stale/lagging `watch_candles`, recover via `fetch_spot_range()`, advance stale `live_spot` from recovered spot bars, and guard `_last_spot` against stale fallback writes via `_last_spot_at`.
-- Added `TickFeed.has_fresh_ticks()` in `fetchers/tick_feed.py` and `main._tick_feed_is_live()` in `main.py`, wiring REST spot fallback on both `candle is None` and `_fetch_candle_with_protection` exceptions when the feed is not live.
+- Updated `PositionManager._candle_payload`, `add_trade`, and `update_trades` in `position_manager.py` to detect stale/lagging `watch_candles`, recover via `fetch_spot_range()` (letting API rows overwrite stale/partial cached minutes), compute fresh `live_spot` locally without worker-thread state mutation or future forming-bar timestamps, seed `_last_spot_at` at entry and initial stale ticks, and validate `market_event_time` before updating `_last_spot_at`.
+- Added `TickFeed.has_fresh_ticks()` in `fetchers/tick_feed.py` and `main._tick_feed_is_live()` in `main.py`, wiring REST spot fallback (`run_atr_monitor=False` on fetch errors, covering pending orders) on both `candle is None` and `_fetch_candle_with_protection` exceptions when the feed is not live.
 - Added a retry and warning log to `PriceFetcher.fetch_spot_range()` in `fetchers/price_fetcher.py`.
-- Verified with 8 new unit regressions in `tests/unit/test_trade_candles.py`, `tests/unit/test_tick_feed.py`, `tests/unit/test_main.py`, and `tests/unit/test_price_fetcher.py`, and full `tests/unit` pass (`2,863 passed`).
+- Synced `docs/completed-candle-inputs.md` and added unit regressions in `tests/unit/test_trade_candles.py`, `tests/unit/test_tick_feed.py`, `tests/unit/test_main.py`, and `tests/unit/test_price_fetcher.py`.
 
 ## 2026-11-26 · ATM Delta Strike Selection & Invalid Bracket Guardrails (TASK-20261126b)
 

@@ -776,6 +776,7 @@ async def test_main_loop_runs_rest_spot_fallback_when_candle_fetch_raises_and_fe
     assert rest_mock.await_args.args[0] is pf
     assert rest_mock.await_args.args[1] is None
     assert rest_mock.await_args.args[2] is pm
+    assert rest_mock.await_args.kwargs == {"run_atr_monitor": False}
 
 
 @pytest.mark.asyncio
@@ -787,5 +788,62 @@ async def test_main_loop_runs_rest_spot_fallback_when_candle_none_and_feed_stall
     rest_mock.assert_awaited_once()
     assert rest_mock.await_args.args[0] is pf
     assert rest_mock.await_args.args[2] is pm
+
+
+@pytest.mark.asyncio
+async def test_main_loop_skips_rest_fallback_when_chain_fails_after_candle_fetch(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    candle = SimpleNamespace(
+        timestamp=datetime(2026, 11, 27, 11, 30, 0, tzinfo=timezone.utc),
+        open=25700.0, high=25710.0, low=25695.0, close=25705.0, volume=100,
+    )
+    rest_mock, _, _ = _patch_run_dependencies(monkeypatch, candle_result=candle)
+    main.OIFetcher.return_value.get_nearest_expiry = AsyncMock(return_value="2026-12-03")
+    main.OIFetcher.return_value.fetch_chain = AsyncMock(side_effect=RuntimeError("chain down"))
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.run()
+
+    rest_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_main_loop_catches_rest_fallback_error_after_fetch_exception(monkeypatch):
+    rest_mock, _, _ = _patch_run_dependencies(
+        monkeypatch, candle_error=ValueError("bad candle"),
+    )
+    rest_mock.side_effect = RuntimeError("ltp down")
+
+    with pytest.raises(asyncio.CancelledError):
+        await main.run()
+
+    rest_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_monitor_rest_without_candle_skips_atr_monitor_when_disabled(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 11, 27, 11, 30, 0))
+    atr_mock = AsyncMock()
+    monkeypatch.setattr(main, "_monitor_completed_atr", atr_mock)
+    monkeypatch.setattr(main, "_schedule_reference_recovery", MagicMock())
+
+    pf = SimpleNamespace(watch_candles=[], fetch_latest_spot=AsyncMock(return_value=25680.0))
+    pm = MagicMock()
+    pm.active_trades = [{"id": "t-675", "market_context": {"option_trailing": {"policy_version": "option_premium_protection_v2"}}}]
+    pm.update_trades = AsyncMock(return_value=[])
+    dispatcher = MagicMock()
+    dispatcher.on_spot = AsyncMock()
+
+    await main._monitor_rest_without_candle(
+        pf, None, pm, None, dispatcher, run_atr_monitor=False,
+    )
+
+    atr_mock.assert_not_awaited()
+    pm.update_trades.assert_awaited_once_with(25680.0)
+    dispatcher.on_spot.assert_awaited_once_with(25680.0)
 
 

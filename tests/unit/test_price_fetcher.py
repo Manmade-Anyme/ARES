@@ -473,6 +473,47 @@ class TestPriceFetcher(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["close"], 25725.0)
 
+    @patch('fetchers.price_fetcher.settings')
+    def test_fetch_spot_range_retries_on_exception_and_degrades_after_exhaustion(self, mock_settings):
+        mock_settings.security_id = "13"
+        mock_settings.exchange_segment = "IDX_I"
+        mock_settings.instrument_type = "INDEX"
+        self.mock_dhan.intraday_minute_data.side_effect = [
+            RuntimeError("read timeout"),
+            {
+                "status": "success",
+                "data": {
+                    "start_Time": ["2026-11-27T11:17:00+05:30"],
+                    "open": [25730.0],
+                    "high": [25735.0],
+                    "low": [25720.0],
+                    "close": [25725.0],
+                    "volume": [100],
+                },
+            },
+        ]
+        with patch.object(self.fetcher, "_throttled_range_request", side_effect=lambda fn: fn()):
+            rows = self.fetcher.fetch_spot_range(
+                "2026-11-27T11:17:00+05:30",
+                "2026-11-27T11:47:00+05:30",
+            )
+        self.assertEqual(self.mock_dhan.intraday_minute_data.call_count, 2)
+        self.assertEqual(len(rows), 1)
+
+        # Exhausted retries log warning and return [] (force=True bypasses 60s cache from previous call).
+        self.mock_dhan.intraday_minute_data.reset_mock()
+        self.mock_dhan.intraday_minute_data.side_effect = [RuntimeError("429"), {"status": "failure", "remarks": "rate limited"}]
+        with patch.object(self.fetcher, "_throttled_range_request", side_effect=lambda fn: fn()), \
+             self.assertLogs("fetchers.price_fetcher", level="WARNING") as logs:
+            exhausted = self.fetcher.fetch_spot_range(
+                "2026-11-27T11:17:00+05:30",
+                "2026-11-27T11:47:00+05:30",
+                force=True,
+            )
+        self.assertEqual(self.mock_dhan.intraday_minute_data.call_count, 2)
+        self.assertEqual(exhausted, [])
+        self.assertTrue(any("Spot range candle fetch failed" in msg for msg in logs.output))
+
 
 if __name__ == '__main__':
     unittest.main()
