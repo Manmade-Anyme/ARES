@@ -791,18 +791,15 @@ async def _drain_selected_option_quote(position_manager, timeout_seconds=5.0):
 
 async def _monitor_rest_without_candle(
     price_fetcher, oi_fetcher, position_manager, engine, dispatcher,
-    *, run_atr_monitor: bool = True, tick_feed=None,
+    *, run_atr_monitor: bool = True,
 ):
     """Keep exits and pending orders live without replaying a detector candle."""
     if run_atr_monitor and (
         _has_option_policy_trades(position_manager)
         or _has_pending_option_execution_routes(position_manager)
     ):
-        atr_kwargs = {"price_fetcher": price_fetcher, "engine": engine}
-        if tick_feed is not None:
-            atr_kwargs["tick_feed"] = tick_feed
         await _monitor_completed_atr(price_fetcher.watch_candles, position_manager,
-                                     dispatcher, **atr_kwargs)
+                                     dispatcher, price_fetcher=price_fetcher, engine=engine)
     spot = await price_fetcher.fetch_latest_spot()
     rest_observed_at = datetime_module.datetime.now(timezone.utc)
     _record_reference_spot_quote(position_manager, spot, rest_observed_at, "dhan_rest_ltp")
@@ -948,24 +945,27 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                 if quote_contracts:
                     ws_quotes = []
                     fresh_ws_ids = set()
+                    ws_fresh_max_age = (
+                        3.0 if (len(quote_contracts) > 1 or pending_execution_sids) else 5.0
+                    )
                     if tick_feed is not None and getattr(tick_feed, "is_active", False):
                         drain_ws = getattr(tick_feed, "get_option_observations_since", None)
                         if callable(drain_ws):
                             ws_quotes = drain_ws(quote_contracts, as_of=observed_at) or []
-                        ws_ids = {
-                            str((q.get("contract") or {}).get("security_id"))
-                            for q in ws_quotes if isinstance(q, dict)
-                        }
                         fresh_ws = getattr(tick_feed, "has_fresh_option_ticks", None)
-                        for sid in quote_contracts:
-                            is_fresh = sid in ws_ids
-                            if not is_fresh and callable(fresh_ws):
+                        if callable(fresh_ws):
+                            for sid in quote_contracts:
                                 try:
-                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=5.0, as_of=observed_at))
+                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at))
                                 except TypeError:
-                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=5.0))
-                            if is_fresh:
-                                fresh_ws_ids.add(sid)
+                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age))
+                                if is_fresh:
+                                    fresh_ws_ids.add(sid)
+                        else:
+                            fresh_ws_ids = {
+                                str((q.get("contract") or {}).get("security_id"))
+                                for q in ws_quotes if isinstance(q, dict)
+                            }
 
                     rest_contracts = {
                         sid: contract for sid, contract in quote_contracts.items()
@@ -1001,7 +1001,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                                 if callable(marker):
                                     await marker(missing_quotes, "Quote provider has no pinned-contract batch API", observed_at)
                     option_quotes = [*ws_quotes, *rest_quotes]
-                    quote_freshness_at = current_time or datetime.now(IST)
+                    quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at
                 histories = {}
                 for security_id, contract in contracts.items():
                     try:

@@ -67,18 +67,20 @@ def sync_option_subscriptions(self, contracts: dict[str, dict]) -> None:
 - Computes `to_add = desired - current` and `to_remove = current - desired`.
 - Updates `self._option_contracts` atomically under `self._lock` (cleaning `_option_latest` for removed IDs).
 - If `self._feed is not None`:
-  - Calls `self._feed.subscribe_symbols([(MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_add])` (best-effort; exceptions caught and logged so REST fallback remains intact).
+  - Calls `self._feed.subscribe_symbols([(MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_add])`; rolls back `to_add` from `_option_contracts` on exception so the next poll retries automatically and REST fallback remains active.
   - Calls `self._feed.unsubscribe_symbols([(MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in to_remove])`.
 - On `start()`: passes `[(MarketFeed.IDX, str(settings.security_id), MarketFeed.Ticker), *((MarketFeed.NSE_FNO, sid, MarketFeed.Ticker) for sid in self._option_contracts)]` so restarts/token reloads automatically re-subscribe already-active trades.
 
 ### 2.3 Buffered Option Observation Drainage (`fetchers/tick_feed.py`)
 
 ```python
-def get_option_observations_since(self, contracts: dict[str, dict], *, max_age_seconds: float = 5.0) -> list[dict]:
+def get_option_observations_since(
+    self, contracts: dict[str, dict], *, max_age_seconds: float = 5.0, as_of: Optional[datetime] = None,
+) -> list[dict]:
     """Drain buffered option WS ticks once in arrival order as PositionManager quote dicts."""
 ```
-- Returns every unread tick in `self._option_ticks` whose `security_id` is in `contracts`.
-- Computes `observed_at = exchange_at or received_at` (matching Dhan Ticker semantics and rejecting future LTT via existing `_market_time`).
+- Iterates `reversed(self._option_ticks)` with early stop at `_option_read_sequence` (`O(unread)` under lock) and reverses back to chronological arrival order.
+- Filters ticks against `as_of` (`observed_at` from `_monitor_completed_atr`) and normalizes `observed_at` via `_normalize_option_observed_at(received_at, exchange_at)` so stale LTT (`> 5s` source lag) is rejected consistently with `PositionManager`, while sub-second receipt clamping preserves same-second distinct prices.
 - Emits normalized dicts:
   ```python
   {
@@ -89,7 +91,7 @@ def get_option_observations_since(self, contracts: dict[str, dict], *, max_age_s
       "source": "dhan_last_trade",
   }
   ```
-- Exposes `has_fresh_option_ticks(security_id: str, max_age_seconds: float = 5.0) -> bool` so callers know whether REST fallback is needed for a specific contract.
+- Exposes `has_fresh_option_ticks(security_id: str, max_age_seconds: float = 5.0, *, as_of: Optional[datetime] = None) -> bool` using identical `as_of` clock anchoring so callers skip REST only when valid fresh WS coverage exists (tightened to `3.0s` whenever multi-contract or mixed WS+REST batches require extra HTTP latency headroom).
 
 ### 2.4 Runtime Integration (`main.py`)
 
