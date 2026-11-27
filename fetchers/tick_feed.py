@@ -160,3 +160,16 @@ class TickFeed:
     @property
     def is_active(self) -> bool:
         return self._feed is not None
+
+    def has_fresh_ticks(self, max_age_seconds: float = 15.0) -> bool:
+        """Return True when the WebSocket feed has delivered a valid tick recently."""
+        if isinstance(max_age_seconds, bool) or not isfinite(max_age_seconds) or max_age_seconds < 0:
+            return False
+        with self._lock:
+            feed = self._feed
+            price = self._latest_price
+            received_at = self._latest_received_at
+        if feed is None or price is None or received_at is None:
+            return False
+        age = (self._now_utc() - received_at).total_seconds()
+        return 0 <= age <= max_age_seconds

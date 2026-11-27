@@ -4,6 +4,18 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Spot Candles & `live_spot` Stall Recovery (`TASK-20261127`):**
+  - **Root cause fixed**:
+    - On live Signal `#2034` (`signal_id=675`, `2026-11-27 11:17 IST`, `NIFTY 25750 PE`, and earlier `signal_id=657`), `trade_analytics.market_context.candles` stalled at 2 bars (`11:17`, `11:18 IST`) and `market_context.live_spot` stayed frozen at `25716.95` while `market_context.option_candles` continued updating normally through `11:47 IST` (`31` bars) after `T1` hit via `OPTION_PREMIUM` at `11:20:40 IST`.
+    - `PositionManager._candle_payload` only called `fetch_spot_range()` for terminal or prior-day trades, reading only in-memory `price_fetcher.watch_candles` for same-day open trades; whenever `watch_candles` froze (e.g., `fetch_latest_candle()` rejecting a malformed completed bar via `build_watch_candles(..., strict_completed=True)` or timing out), `candles` never fell back to Dhan range history while `option_candles` kept calling `fetch_option_range()`.
+    - `PositionManager.update_trades` unconditionally overwrote `self._last_spot` on stale WebSocket fallback checks (`allow_t2_milestone=False` without timestamps), `TickFeed.is_active` did not check tick freshness (`_latest_received_at`), `main.run()` skipped `_monitor_rest_without_candle` on `fetch_latest_candle()` exceptions, and `PriceFetcher.fetch_spot_range()` had zero retries and silently returned `[]`.
+  - **Fixes**:
+    - Updated `PositionManager._candle_payload` (with `_latest_candle_timestamp`) in `position_manager.py` to fall back to `fetch_spot_range()` whenever `watch_candles` is empty, behind `option_candles`, or >2 minutes stale during `09:15–15:41 IST` (letting finalized API rows overwrite stale/partial cached minutes), and to compute fresh `live_spot` locally from recovered spot candles without mutating `_last_spot` from worker threads or stamping forming bars ahead of `now_ist`.
+    - Updated `PositionManager.add_trade` and `update_trades` in `position_manager.py` to seed `_last_spot`/`_last_spot_at` at entry and initial stale ticks (`datetime.min`), reject future `market_event_time` (`> receipt_at + 5s`) before updating `_last_spot_at`, and prevent stale fallback ticks (`allow_t2_milestone=False` with no timestamps) or older candles from overwriting newer spot observations.
+    - Added `TickFeed.has_fresh_ticks(max_age_seconds=15.0)` in `fetchers/tick_feed.py` and `main._tick_feed_is_live` in `main.py` so stalled WebSocket feeds fall back to `_monitor_rest_without_candle`, and ran REST spot fallback (`run_atr_monitor=False`, covering pending orders too) when `_fetch_candle_with_protection` raises in `main.run()`.
+    - Added a 1-retry guard and warning log on failure in `PriceFetcher.fetch_spot_range` (`fetchers/price_fetcher.py`).
+  - **Tests & Docs**: Added unit regressions in `tests/unit/test_trade_candles.py`, `tests/unit/test_tick_feed.py`, `tests/unit/test_main.py`, and `tests/unit/test_price_fetcher.py`, and synced `docs/completed-candle-inputs.md` and `docs/Ares Build Log.md`.
+
 - **ATM `[0.45, 0.55]` Delta Strike Selection & Invalid Bracket Guardrails (`TASK-20261126b`):**
   - **Root cause fixed**:
     - Live Signal `#669` (`2026-11-26 12:53 IST`, `OI_WALL_REJECTION BEARISH` at spot `25890.45`) selected illiquid deep-ITM `27950 PE` (`2059.55` pts from spot) because its stale `pe_ltp = 4864.70` vs live `pe_ask = 2097.35` caused Dhan's feed to invert `iv = 291.91%` and `delta = -0.51458`, beating ATM `25900 PE` in `options_math._select_contract`.

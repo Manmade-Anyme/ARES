@@ -25,12 +25,16 @@ parser's default mode remains forgiving; valid forming evidence retains explicit
 response-sample provenance. API errors and malformed arrays remain errors.
 
 When no fresh completed bar is available, detector state and ML candle snapshots
-do not advance. With an active WebSocket, the existing tick path monitors exits
-and pending orders. With an inactive WebSocket, the loop fetches a fresh,
-independent REST LTP through `PriceFetcher.fetch_latest_spot()`; it never
-substitutes the completed candle's close. Spot exits, stop-out cooldown clearing
-and pending-order invalidation run before optional option-chain requests, so a
-chain outage does not prevent those spot risk checks. Fresh chain quotes update
+do not advance. With a live WebSocket (`TickFeed.is_active` and recent tick
+receipt via `TickFeed.has_fresh_ticks`), the existing tick path monitors exits
+and pending orders. With an inactive or stalled WebSocket, or when candle
+fetching raises a non-auth error before spot evaluation, the loop fetches a
+fresh, independent REST LTP through `PriceFetcher.fetch_latest_spot()` (skipping
+redundant ATR polling on the error fallback via `run_atr_monitor=False` since
+`_fetch_candle_with_protection` already ran it); it never substitutes the
+completed candle's close. Spot exits, stop-out cooldown clearing and
+pending-order invalidation run before optional option-chain requests, so a chain
+outage does not prevent those spot risk checks. Fresh chain quotes update
 pending paper orders only while the session is still open.
 
 An already-running session gets one final candle-fetch attempt when the loop

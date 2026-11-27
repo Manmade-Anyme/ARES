@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import threading
 import time as monotonic_time
 from datetime import datetime, time, timedelta, timezone
@@ -11,6 +12,8 @@ from dhanhq import dhanhq
 from models import OHLCVCandle
 from config import settings
 from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
+
+logger = logging.getLogger(__name__)
 
 
 def _positive_quote_price(value):
@@ -381,20 +384,25 @@ class PriceFetcher:
             cached = self._range_cache_get(key)
             if cached is not None:
                 return cached
-        try:
-            response = self._throttled_range_request(
-                lambda: self.dhan.intraday_minute_data(
-                    settings.security_id, settings.exchange_segment,
-                    settings.instrument_type, from_date, to_date, interval=1,
+        last_error = None
+        for _attempt in range(2):
+            try:
+                response = self._throttled_range_request(
+                    lambda: self.dhan.intraday_minute_data(
+                        settings.security_id, settings.exchange_segment,
+                        settings.instrument_type, from_date, to_date, interval=1,
+                    )
                 )
-            )
-        except Exception:
-            return []
-        if not isinstance(response, dict) or response.get("status") != "success":
-            return []
-        rows = parse_ohlc_rows(response.get("data"))
-        self._range_cache_set(key, rows)
-        return rows
+            except Exception as exc:
+                last_error = exc
+                continue
+            if isinstance(response, dict) and response.get("status") == "success":
+                rows = parse_ohlc_rows(response.get("data"))
+                self._range_cache_set(key, rows)
+                return rows
+            last_error = response.get("remarks") if isinstance(response, dict) else response
+        logger.warning("Spot range candle fetch failed for %s..%s: %s", from_date, to_date, last_error)
+        return []
 
     def fetch_option_range(self, contract, start, end, force=False):
         """1m bars for a pinned NSE_FNO option over [start, end].
