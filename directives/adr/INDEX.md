@@ -34,3 +34,4 @@
 | TASK-20261123 | 2026-11-23 | Decouple Option Trade Closure from Broker Execution | Implemented; PR #181 under review |
 | TASK-20261124 | 2026-11-24 | Dual-Channel Signal Broadcasting (Discord & Telegram) with Resilient Transport | Proposed |
 
+| TASK-20261127 | 2026-11-27 | Multiplexed Option WebSocket Streaming in ARES TickFeed | Implemented; PR #188 under review |

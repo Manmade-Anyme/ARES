@@ -50,7 +50,7 @@ In `TickFeed._on_ticks(self, feed, data)`:
 2. Inspect `raw_sec_id = data.get("security_id")` and `raw_seg = data.get("exchange_segment")`:
    - Normalize `sec_id = str(raw_sec_id).strip()` when present.
    - **Option route**: If `sec_id` is in `self._option_contracts` (and `raw_seg` is `None`, `2`, `"2"`, or `"NSE_FNO"`):
-     - Update `self._option_latest[sec_id]` and append to `self._option_ticks` with `security_id`, `price`, `received_at`, `exchange_at`, `contract` snapshot.
+     - Update `self._option_latest[sec_id]` (when `_normalize_option_observed_at` is valid) and append `{sequence, security_id, price, received_at, exchange_at}` to `self._option_ticks`.
      - **Return immediately** — never touch spot `_latest_price` or `_ticks`.
    - **Drop unknown non-spot instruments**: If `raw_seg` is explicitly non-spot (e.g., `2` / `"NSE_FNO"`) OR `raw_sec_id` is present and does not match `str(settings.security_id)`:
      - Ignore safely (e.g., stray tick arriving right after `unsubscribe_symbols`).
@@ -79,8 +79,8 @@ def get_option_observations_since(
 ) -> list[dict]:
     """Drain buffered option WS ticks once in arrival order as PositionManager quote dicts."""
 ```
-- Iterates `reversed(self._option_ticks)` with early stop at `_option_read_sequence` (`O(unread)` under lock) and reverses back to chronological arrival order.
-- Filters ticks against `as_of` (`observed_at` from `_monitor_completed_atr`) and normalizes `observed_at` via `_normalize_option_observed_at(received_at, exchange_at)` so stale LTT (`> 5s` source lag) is rejected consistently with `PositionManager`, while sub-second receipt clamping preserves same-second distinct prices.
+- Iterates `reversed(self._option_ticks)` with early stop at `_option_read_sequence` (`O(unread)` under lock) and reverses back to chronological arrival order. When `as_of is None`, captures `now = self._now_utc()` inside `self._lock`; any tick with `received_at > now` is left unread without advancing `_option_read_sequence`.
+- Normalizes `observed_at` via `_normalize_option_observed_at(received_at, exchange_at)` so stale LTT (`> 5s` source lag) is rejected consistently with `PositionManager`, while sub-second clock skew is clamped to `received_at`.
 - Emits normalized dicts:
   ```python
   {
@@ -91,7 +91,7 @@ def get_option_observations_since(
       "source": "dhan_last_trade",
   }
   ```
-- Exposes `has_fresh_option_ticks(security_id: str, max_age_seconds: float = 5.0, *, as_of: Optional[datetime] = None) -> bool` using identical `as_of` clock anchoring so callers skip REST only when valid fresh WS coverage exists (tightened to `3.0s` whenever multi-contract or mixed WS+REST batches require extra HTTP latency headroom).
+- Exposes `has_fresh_option_ticks(security_id: str, max_age_seconds: float = 5.0, *, as_of: Optional[datetime] = None) -> bool` using identical `as_of` clock anchoring.
 
 ### 2.4 Runtime Integration (`main.py`)
 
@@ -100,13 +100,13 @@ In `_monitor_completed_atr(..., tick_feed=None)`:
    - If `tick_feed is not None` and callable `sync_option_subscriptions`: call `tick_feed.sync_option_subscriptions(quote_contracts)` (when `quote_contracts` is empty, unsubscribes all prior option tokens).
 2. Collect WebSocket option quotes first:
    - If `tick_feed is not None` and `tick_feed.is_active`:
-     - `ws_quotes = tick_feed.get_option_observations_since(quote_contracts)`
-     - Identify `rest_needed`: contracts in `quote_contracts` that either (a) have `pending_execution` (paper exits need `bid`/`ask` depth), OR (b) received no quote in `ws_quotes` AND `not tick_feed.has_fresh_option_ticks(sid, max_age_seconds=5.0)`.
-   - Else: `rest_needed = quote_contracts`.
-3. Fetch REST `fetch_option_observations(list(rest_needed.values()))` **only when `rest_needed` is non-empty**.
-4. Merge `option_quotes = ws_quotes + rest_quotes` (preserving arrival chronology) and pass to `position_manager.update_option_market_events(...)`.
-5. Keep `mark_option_quote_unavailable` logic intact: only flag contracts missing from BOTH fresh WS coverage and REST response.
-6. Thread `tick_feed=tick_feed` from `_sleep_with_tick_exits` and main poll loop call sites.
+     - Call `ws_quotes = tick_feed.get_option_observations_since(quote_contracts, as_of=current_time)`, then capture `observed_at = current_time or datetime.now(IST)` so `observed_at >= received_at` holds for every drained WS tick.
+     - Determine `skip_rest_ws_ids` via `has_fresh_option_ticks(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at)` where `ws_fresh_max_age` is `3.0s` when multi-contract or `pending_execution_sids` is non-empty (else `5.0s`), falling back to `ws_ids` if `has_fresh_option_ticks` is absent.
+     - Track `valid_ws_ids` at the full `5.0s` validity window (`| ws_ids`) so valid 3–5s WS contracts are not falsely flagged unavailable if backup REST fails.
+3. Fetch REST `fetch_option_observations(list(rest_contracts.values()))` only for `sid in pending_execution_sids or sid not in skip_rest_ws_ids`.
+4. Merge `option_quotes = [*ws_quotes, *rest_quotes]` with `quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at`, and pass to `position_manager.update_option_market_events(...)`.
+5. Keep `mark_option_quote_unavailable` intact: flag only contracts missing from both `valid_ws_ids` and `rest_ids`.
+6. Thread `tick_feed=tick_feed` from `_sleep_with_tick_exits` and `_fetch_candle_with_protection` call sites.
 
 ---
 

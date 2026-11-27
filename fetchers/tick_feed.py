@@ -11,14 +11,14 @@ from config import settings
 
 class TickFeed:
     """
-    Thin wrapper around dhanhq's WebSocket MarketFeed exposing the latest
-    NIFTY spot LTP for tick-driven exit checks between the 60s REST poll
-    cycles (TASK-173, audit item 18).
+    Thin wrapper around dhanhq's WebSocket MarketFeed streaming NIFTY spot LTP
+    (`IDX_I`) and dynamically subscribed active option premiums (`NSE_FNO`) for
+    real-time tick-driven exit checks between REST poll cycles.
 
-    Subscribes in Ticker mode only (lowest-bandwidth — exit checks just need
-    LTP). Runs on dhanhq's own background thread. Best-effort throughout:
-    any connect/parse failure is caught so the caller can fall back to
-    REST-only polling instead of crashing the main loop.
+    Subscribes in Ticker mode only (lowest-bandwidth — exit checks need LTP).
+    Runs on dhanhq's own background thread. Best-effort throughout: any
+    connect/parse failure is caught so the caller can fall back to REST polling
+    instead of crashing the main loop.
     """
 
     def __init__(self):
@@ -253,16 +253,21 @@ class TickFeed:
     ) -> list[dict]:
         """Drain buffered option WS ticks once in arrival order as PositionManager quote dicts."""
         contract_map = {str(sid): dict(c) for sid, c in (contracts or {}).items() if isinstance(c, dict)}
-        now = as_of or self._now_utc()
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
         with self._lock:
+            now = as_of or self._now_utc()
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
             items = []
+            max_consumed_seq = self._option_read_sequence
             for item in reversed(self._option_ticks):
                 if item["sequence"] <= self._option_read_sequence:
                     break
+                if item["received_at"] > now:
+                    continue
                 items.append(dict(item))
-            self._option_read_sequence = self._option_tick_sequence
+                if item["sequence"] > max_consumed_seq:
+                    max_consumed_seq = item["sequence"]
+            self._option_read_sequence = max_consumed_seq
         items.reverse()
         quotes: list[dict] = []
         valid_age = (not isinstance(max_age_seconds, bool)

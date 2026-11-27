@@ -336,7 +336,7 @@ class TestTickFeedOptionWebSocket(unittest.TestCase):
 
         with patch.object(self.feed, "_now_utc", side_effect=[t0, t0 + timedelta(milliseconds=100)]):
             # Exchange timestamp 0.5s ahead of local receipt -> clamped to received_at (source_lag == 0)
-            self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "183.50", "LTT": "06:08:10.500000" if False else (t0 + timedelta(milliseconds=500)).isoformat()})
+            self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "183.50", "LTT": (t0 + timedelta(milliseconds=500)).isoformat()})
             # Stale LTT (> 5s older than received_at) -> skipped by drain & not marked fresh
             self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "182.00", "LTT": (t0 - timedelta(seconds=8)).isoformat()})
 
@@ -352,6 +352,25 @@ class TestTickFeedOptionWebSocket(unittest.TestCase):
             feed2._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "182.00", "LTT": (t0 - timedelta(seconds=8)).isoformat()})
         self.assertEqual(feed2.get_option_observations_since({"47838": self.contract}, as_of=t0 + timedelta(seconds=1)), [])
         self.assertFalse(feed2.has_fresh_option_ticks("47838", 5.0, as_of=t0 + timedelta(seconds=1)))
+
+    def test_get_option_observations_since_does_not_drop_future_or_race_ticks(self):
+        t0 = datetime(2026, 11, 27, 6, 8, 10, tzinfo=timezone.utc)
+        self.feed._feed = MagicMock()
+        self.feed.sync_option_subscriptions({"47838": self.contract})
+
+        with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(milliseconds=100)):
+            self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "182.75"})
+
+        # Early as_of skips without advancing read cursor past future-stamped tick.
+        self.assertEqual(self.feed.get_option_observations_since({"47838": self.contract}, as_of=t0), [])
+        # Once clock catches up, the same tick is delivered cleanly.
+        late = self.feed.get_option_observations_since({"47838": self.contract}, as_of=t0 + timedelta(milliseconds=200))
+        self.assertEqual([q["price"] for q in late], [182.75])
+
+        # With as_of=None (production path), now is captured under lock after _on_ticks.
+        self.feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "183.10"})
+        live = self.feed.get_option_observations_since({"47838": self.contract})
+        self.assertEqual([q["price"] for q in live], [183.10])
 
     @patch("fetchers.tick_feed.settings")
     @patch("fetchers.tick_feed.MarketFeed")

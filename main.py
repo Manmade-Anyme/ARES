@@ -939,37 +939,47 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
             sync_subs(quote_contracts)
         if contracts or quote_contracts or index_ticks is not None:
             try:
-                observed_at = current_time or datetime.now(IST)
                 option_quotes = []
                 quote_freshness_at = None
                 if quote_contracts:
                     ws_quotes = []
-                    fresh_ws_ids = set()
+                    skip_rest_ws_ids = set()
+                    valid_ws_ids = set()
                     ws_fresh_max_age = (
                         3.0 if (len(quote_contracts) > 1 or pending_execution_sids) else 5.0
                     )
                     if tick_feed is not None and getattr(tick_feed, "is_active", False):
                         drain_ws = getattr(tick_feed, "get_option_observations_since", None)
                         if callable(drain_ws):
-                            ws_quotes = drain_ws(quote_contracts, as_of=observed_at) or []
+                            ws_quotes = drain_ws(quote_contracts, as_of=current_time) or []
+                        ws_ids = {
+                            str((q.get("contract") or {}).get("security_id"))
+                            for q in ws_quotes if isinstance(q, dict)
+                        }
+                        observed_at = current_time or datetime.now(IST)
                         fresh_ws = getattr(tick_feed, "has_fresh_option_ticks", None)
                         if callable(fresh_ws):
                             for sid in quote_contracts:
                                 try:
-                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at))
+                                    is_skip_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at))
+                                    is_valid_fresh = bool(fresh_ws(sid, max_age_seconds=5.0, as_of=observed_at))
                                 except TypeError:
-                                    is_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age))
-                                if is_fresh:
-                                    fresh_ws_ids.add(sid)
+                                    is_skip_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age))
+                                    is_valid_fresh = bool(fresh_ws(sid, max_age_seconds=5.0))
+                                if is_skip_fresh:
+                                    skip_rest_ws_ids.add(sid)
+                                if is_valid_fresh:
+                                    valid_ws_ids.add(sid)
+                            valid_ws_ids.update(ws_ids)
                         else:
-                            fresh_ws_ids = {
-                                str((q.get("contract") or {}).get("security_id"))
-                                for q in ws_quotes if isinstance(q, dict)
-                            }
+                            skip_rest_ws_ids = set(ws_ids)
+                            valid_ws_ids = set(ws_ids)
+                    else:
+                        observed_at = current_time or datetime.now(IST)
 
                     rest_contracts = {
                         sid: contract for sid, contract in quote_contracts.items()
-                        if sid in pending_execution_sids or sid not in fresh_ws_ids
+                        if sid in pending_execution_sids or sid not in skip_rest_ws_ids
                     }
                     rest_quotes = []
                     if rest_contracts:
@@ -985,7 +995,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                             }
                             missing_quotes = {
                                 sid: contract for sid, contract in quote_contracts.items()
-                                if sid not in fresh_ws_ids and sid not in rest_ids
+                                if sid not in valid_ws_ids and sid not in rest_ids
                             }
                             if missing_quotes:
                                 marker = getattr(position_manager, "mark_option_quote_unavailable", None)
@@ -994,7 +1004,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                         else:
                             missing_quotes = {
                                 sid: contract for sid, contract in quote_contracts.items()
-                                if sid not in fresh_ws_ids
+                                if sid not in valid_ws_ids
                             }
                             if missing_quotes:
                                 marker = getattr(position_manager, "mark_option_quote_unavailable", None)
@@ -1002,6 +1012,8 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                                     await marker(missing_quotes, "Quote provider has no pinned-contract batch API", observed_at)
                     option_quotes = [*ws_quotes, *rest_quotes]
                     quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at
+                else:
+                    observed_at = current_time or datetime.now(IST)
                 histories = {}
                 for security_id, contract in contracts.items():
                     try:

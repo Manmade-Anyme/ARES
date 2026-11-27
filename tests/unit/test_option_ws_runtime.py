@@ -244,3 +244,116 @@ async def test_mixed_ws_and_rest_fetches_backup_rest_for_near_stale_ws_contract(
         current_time=now_utc.astimezone(IST), tick_feed=feed,
     )
     fetcher.fetch_option_observations.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_real_position_manager_closes_on_sub_2s_ws_wick_below_be():
+    import main
+    from tests.unit.test_dual_domain_option_targets import _make_test_trade, _setup_pm
+
+    trade = _make_test_trade(direction="BEARISH", phase="POST_T1")  # sec_id=51235, BE=189.0
+    pm = _setup_pm(trade)
+    contract = trade["market_context"]["option_trailing"]["contract"]
+    tick_at = datetime(2026, 11, 18, 11, 47, 1, tzinfo=IST)
+
+    feed = TickFeed()
+    feed._feed = MagicMock()
+    feed.sync_option_subscriptions({contract["security_id"]: contract})
+    with patch.object(feed, "_now_utc", return_value=tick_at.astimezone(timezone.utc)):
+        feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 51235, "LTP": "188.50"})
+        feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 51235, "LTP": "191.00"})
+
+    dispatcher = SimpleNamespace(
+        on_candles=AsyncMock(),
+        on_option_observations=AsyncMock(),
+        on_option_stop=AsyncMock(),
+    )
+    fetcher = SimpleNamespace(
+        fetch_option_observations=AsyncMock(return_value=[]),
+        fetch_option_candles=AsyncMock(return_value=[]),
+    )
+
+    with patch("position_manager.send_option_lifecycle_event", new=AsyncMock(return_value="DELIVERED")):
+        await main._monitor_completed_atr(
+            [], pm, dispatcher, price_fetcher=fetcher,
+            current_time=tick_at + timedelta(seconds=1), tick_feed=feed,
+        )
+
+    fetcher.fetch_option_observations.assert_not_awaited()
+    assert trade["state"] == "CLOSED"
+    assert trade["market_context"]["option_trailing"]["phase"] == "CLOSED"
+    exit_info = trade["market_context"]["option_trailing"]["exit"]
+    assert exit_info["reason"] == "STOPPED_OUT_AT_BE"
+    assert exit_info["option_close"] == 188.50
+
+
+@pytest.mark.asyncio
+async def test_inactive_ws_falls_back_to_rest():
+    import main
+
+    now_utc = datetime(2026, 11, 27, 6, 8, 10, tzinfo=timezone.utc)
+    trade, contract = _v2_trade()
+    feed = TickFeed()  # Not started -> is_active is False
+
+    rest_quote = {
+        "contract": contract, "price": 183.40, "bid": 183.30, "ask": 183.50,
+        "observed_at": now_utc.astimezone(IST).isoformat(),
+        "received_at": now_utc.astimezone(IST).isoformat(),
+        "source": "dhan_last_trade",
+    }
+    positions = SimpleNamespace(
+        active_trades=[trade],
+        update_atr_trailing=AsyncMock(return_value=[]),
+        update_option_market_events=AsyncMock(return_value=[]),
+        mark_option_quote_unavailable=AsyncMock(),
+    )
+    dispatcher = SimpleNamespace(on_candles=AsyncMock(), on_option_observations=AsyncMock())
+    fetcher = SimpleNamespace(
+        fetch_option_observations=AsyncMock(return_value=[rest_quote]),
+        fetch_option_candles=AsyncMock(return_value=[]),
+    )
+
+    await main._monitor_completed_atr(
+        [], positions, dispatcher, price_fetcher=fetcher,
+        current_time=(now_utc + timedelta(seconds=1)).astimezone(IST), tick_feed=feed,
+    )
+    fetcher.fetch_option_observations.assert_awaited_once_with([contract])
+    passed_quotes = positions.update_option_market_events.await_args.kwargs["option_quotes"]
+    assert [q["price"] for q in passed_quotes] == [183.40]
+
+
+@pytest.mark.asyncio
+async def test_mixed_ws_rest_failure_does_not_mark_valid_4s_ws_contract_unavailable():
+    import main
+
+    now_utc = datetime(2026, 11, 27, 6, 8, 10, tzinfo=timezone.utc)
+    trade_a, contract_a = _v2_trade(security_id="47838")
+    trade_b, contract_b = _v2_trade(security_id="47839")
+    trade_b["id"] = "trade-2035"
+
+    feed = TickFeed()
+    feed._feed = MagicMock()
+    feed.sync_option_subscriptions({"47838": contract_a, "47839": contract_b})
+    # Contract A tick is 4.0s old (valid within 5.0s, but backup REST requested on multi-contract cycle).
+    with patch.object(feed, "_now_utc", return_value=now_utc - timedelta(seconds=4)):
+        feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 47838, "LTP": "184.10"})
+
+    positions = SimpleNamespace(
+        active_trades=[trade_a, trade_b],
+        update_atr_trailing=AsyncMock(return_value=[]),
+        update_option_market_events=AsyncMock(return_value=[]),
+        mark_option_quote_unavailable=AsyncMock(),
+    )
+    dispatcher = SimpleNamespace(on_candles=AsyncMock(), on_option_observations=AsyncMock())
+    fetcher = SimpleNamespace(
+        fetch_option_observations=AsyncMock(side_effect=RuntimeError("REST 429")),
+        fetch_option_candles=AsyncMock(return_value=[]),
+    )
+
+    await main._monitor_completed_atr(
+        [], positions, dispatcher, price_fetcher=fetcher,
+        current_time=now_utc.astimezone(IST), tick_feed=feed,
+    )
+    positions.mark_option_quote_unavailable.assert_awaited_once()
+    marked = positions.mark_option_quote_unavailable.await_args.args[0]
+    assert list(marked.keys()) == ["47839"]
