@@ -357,3 +357,68 @@ async def test_mixed_ws_rest_failure_does_not_mark_valid_4s_ws_contract_unavaila
     positions.mark_option_quote_unavailable.assert_awaited_once()
     marked = positions.mark_option_quote_unavailable.await_args.args[0]
     assert list(marked.keys()) == ["47839"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_ws_wick_not_expired_by_slow_rest_latency(monkeypatch):
+    import main
+    from tests.unit.test_dual_domain_option_targets import _make_test_trade, _setup_pm
+
+    trade_a = _make_test_trade(direction="BEARISH", phase="POST_T1")  # sec_id=51235, BE=189.0
+    trade_a["market_context"]["option_trailing"]["atr_enabled"] = False
+    trade_b = _make_test_trade(direction="BULLISH", phase="POST_T1")  # sec_id=51234
+    trade_b["id"] = "trade-b"
+    trade_b["market_context"]["option_trailing"]["atr_enabled"] = False
+    pm = _setup_pm(trade_a)
+    pm.active_trades.append(trade_b)
+    contract_a = trade_a["market_context"]["option_trailing"]["contract"]
+    contract_b = trade_b["market_context"]["option_trailing"]["contract"]
+
+    t_drain = datetime(2026, 11, 18, 11, 47, 5, tzinfo=IST)
+    t_tick = t_drain - timedelta(seconds=4, milliseconds=600)
+    t_rest = t_drain + timedelta(milliseconds=700)
+    t_replay = t_drain + timedelta(milliseconds=800)
+    t_dispatch = t_drain + timedelta(milliseconds=900)
+
+    feed = TickFeed()
+    feed._feed = MagicMock()
+    feed.sync_option_subscriptions({"51235": contract_a, "51234": contract_b})
+    with patch.object(feed, "_now_utc", return_value=t_tick.astimezone(timezone.utc)):
+        feed._on_ticks(MagicMock(), {"exchange_segment": 2, "security_id": 51235, "LTP": "188.50"})
+
+    rest_quote_b = {
+        "contract": contract_b,
+        "price": 195.00,
+        "observed_at": t_rest.isoformat(),
+        "received_at": t_rest.isoformat(),
+        "source": "dhan_last_trade",
+    }
+    dispatcher = SimpleNamespace(
+        on_candles=AsyncMock(),
+        on_option_observations=AsyncMock(),
+        on_option_stop=AsyncMock(),
+    )
+    fetcher = SimpleNamespace(
+        fetch_option_observations=AsyncMock(return_value=[rest_quote_b]),
+        fetch_option_candles=AsyncMock(return_value=[]),
+    )
+
+    clock = iter((t_drain, t_rest, t_replay, t_dispatch))
+
+    class FakeDatetime:
+        @classmethod
+        def now(cls, tz=None):
+            return next(clock)
+
+    monkeypatch.setattr(main, "datetime", FakeDatetime)
+    with patch.object(feed, "_now_utc", return_value=t_drain.astimezone(timezone.utc)), \
+         patch("position_manager.send_option_lifecycle_event", new=AsyncMock(return_value="DELIVERED")):
+        await main._monitor_completed_atr(
+            [], pm, dispatcher, price_fetcher=fetcher, tick_feed=feed,
+        )
+
+    assert trade_a["state"] == "CLOSED"
+    exit_info = trade_a["market_context"]["option_trailing"]["exit"]
+    assert exit_info["reason"] == "STOPPED_OUT_AT_BE"
+    assert exit_info["option_close"] == 188.50
+

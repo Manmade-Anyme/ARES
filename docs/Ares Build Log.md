@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-11-27 · Real-Time Option WebSocket Tick Feed (TASK-20261127)
+
+Audited live Trade `#2034` (`signal_id=675`, `NIFTY 25750 PE`, `security_id=47838`, `2026-11-27`):
+- ARES's `TickFeed` subscribed only to NIFTY Spot (`IDX_I`, `13`), leaving `option_premium_protection_v2` polling 2s REST `dhan.quote_data()` snapshots that missed sub-2s intrabar wicks (`11:38 IST` `L=₹182.85`, `11:39 IST` `L=₹183.45` below Break-Even `₹183.80`) and stalled when REST quotes froze (`11:52:58 IST`).
+- Supabase audit of all 13 `option_premium_protection_v2` post-T1 trades confirmed exact Break-Even (`₹0.00` buffer) yielded highest cumulative P&L (`+211.39 pts`, 5/5 T2 winners kept, 0 killed), so BE stop geometry stayed untouched while real-time WebSocket option streaming closed the 2s blind spot.
+
+**Decisions & Changes**
+- Added strict `(exchange_segment, security_id)` demultiplexing (`NSE_FNO`/`2` vs `IDX_I`/`0`), dynamic `sync_option_subscriptions(contracts)` (`subscribe_symbols` / `unsubscribe_symbols`, rollback-on-error retry, and `start()` re-seeding), `O(unread)` reversed drain `get_option_observations_since(..., as_of=...)` with clock-race protection and 5s source-lag parity (`_normalize_option_observed_at`), and `has_fresh_option_ticks(..., as_of=...)` in `fetchers/tick_feed.py`.
+- Wired `tick_feed` into `main._monitor_completed_atr` (from `_sleep_with_tick_exits` and `_fetch_candle_with_protection`) to capture `observed_at` after draining WS ticks, skip redundant REST snapshots when WS is fresh (`3.0s` backup REST threshold on multi-contract / `pending_execution` cycles, `5.0s` validity window for `mark_option_quote_unavailable`), anchor mixed-cycle WS ticks with optional per-quote `freshness_at` in `position_manager.update_option_market_events`, and unsubscribe contracts on closure.
+- Synced `directives/TASK-20261127_option-ws-tick-feed.md`, `directives/adr/TASK-20261127_option-ws-tick-feed.md`, `directives/adr/INDEX.md`, and `CHANGELOG.md`; added regressions in `tests/unit/test_tick_feed.py` and `tests/unit/test_option_ws_runtime.py`.
+
 ## 2026-11-27 · Spot Candles & live_spot Stall Recovery (TASK-20261127)
 
 Investigated open Trade `#2034` (`signal_id=675`, `NIFTY 25750 PE`, triggered `2026-11-27 11:17 IST`, plus earlier `signal_id=657`):

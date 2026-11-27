@@ -1012,8 +1012,15 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                                     await marker(missing_quotes, "Quote provider has no pinned-contract batch API", observed_at)
                     option_quotes = [*ws_quotes, *rest_quotes]
                     quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at
+                    pm_option_quotes = (
+                        [({**q, "freshness_at": observed_at.isoformat()} if isinstance(q, dict) else q) for q in ws_quotes]
+                        + rest_quotes
+                        if (ws_quotes and rest_quotes)
+                        else option_quotes
+                    )
                 else:
                     observed_at = current_time or datetime.now(IST)
+                    pm_option_quotes = option_quotes
                 histories = {}
                 for security_id, contract in contracts.items():
                     try:
@@ -1025,7 +1032,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                 replayed_at = current_time or datetime.now(IST)
                 events = await position_manager.update_option_market_events(
                     candles, histories, current_time=replayed_at, index_ticks=index_ticks,
-                    option_quotes=option_quotes, quote_freshness_at=quote_freshness_at or replayed_at)
+                    option_quotes=pm_option_quotes, quote_freshness_at=quote_freshness_at or replayed_at)
                 option_stop_events.extend(events)
                 option_ticks_replayed = index_ticks is not None
                 if engine is not None and any(event == "SL_HIT" for _, event in events):

@@ -104,7 +104,7 @@ In `_monitor_completed_atr(..., tick_feed=None)`:
      - Determine `skip_rest_ws_ids` via `has_fresh_option_ticks(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at)` where `ws_fresh_max_age` is `3.0s` when multi-contract or `pending_execution_sids` is non-empty (else `5.0s`), falling back to `ws_ids` if `has_fresh_option_ticks` is absent.
      - Track `valid_ws_ids` at the full `5.0s` validity window (`| ws_ids`) so valid 3–5s WS contracts are not falsely flagged unavailable if backup REST fails.
 3. Fetch REST `fetch_option_observations(list(rest_contracts.values()))` only for `sid in pending_execution_sids or sid not in skip_rest_ws_ids`.
-4. Merge `option_quotes = [*ws_quotes, *rest_quotes]` with `quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at`, and pass to `position_manager.update_option_market_events(...)`.
+4. Merge `option_quotes = [*ws_quotes, *rest_quotes]` with `quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at`, and pass `pm_option_quotes` to `position_manager.update_option_market_events(...)` (anchoring `ws_quotes` items to `freshness_at = observed_at` whenever `rest_quotes` is also present so REST HTTP latency cannot expire already-drained WS ticks).
 5. Keep `mark_option_quote_unavailable` intact: flag only contracts missing from both `valid_ws_ids` and `rest_ids`.
 6. Thread `tick_feed=tick_feed` from `_sleep_with_tick_exits` and `_fetch_candle_with_protection` call sites.
 

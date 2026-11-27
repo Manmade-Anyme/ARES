@@ -4993,7 +4993,12 @@ class PositionManager:
             try:
                 observed_at = parse_candle_timestamp(quote["observed_at"])
                 received_at = parse_candle_timestamp(quote["received_at"])
-                age = (parse_candle_timestamp(quote_reference) - received_at).total_seconds()
+                quote_ref = (
+                    parse_candle_timestamp(quote["freshness_at"])
+                    if quote.get("freshness_at") is not None
+                    else quote_reference
+                )
+                age = (quote_ref - received_at).total_seconds()
                 source_lag = (received_at - observed_at).total_seconds()
             except (KeyError, TypeError, ValueError, OverflowError, OSError):
                 continue
