@@ -541,6 +541,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                 price_fetcher.watch_candles, position_manager,
                 dispatcher, price_fetcher=price_fetcher, engine=engine,
                 index_ticks=buffered_ticks if buffered_ticks else None,
+                tick_feed=tick_feed,
             )
             if option_policy and buffered_ticks and not option_ticks_replayed:
                 for tick in sorted(buffered_ticks, key=_buffered_spot_event_time):
@@ -790,7 +791,7 @@ async def _drain_selected_option_quote(position_manager, timeout_seconds=5.0):
 
 async def _monitor_rest_without_candle(
     price_fetcher, oi_fetcher, position_manager, engine, dispatcher,
-    *, run_atr_monitor: bool = True,
+    *, run_atr_monitor: bool = True, tick_feed=None,
 ):
     """Keep exits and pending orders live without replaying a detector candle."""
     if run_atr_monitor and (
@@ -798,7 +799,8 @@ async def _monitor_rest_without_candle(
         or _has_pending_option_execution_routes(position_manager)
     ):
         await _monitor_completed_atr(price_fetcher.watch_candles, position_manager,
-                                     dispatcher, price_fetcher=price_fetcher, engine=engine)
+                                     dispatcher, price_fetcher=price_fetcher, engine=engine,
+                                     tick_feed=tick_feed)
     spot = await price_fetcher.fetch_latest_spot()
     rest_observed_at = datetime_module.datetime.now(timezone.utc)
     _record_reference_spot_quote(position_manager, spot, rest_observed_at, "dhan_rest_ltp")
@@ -878,7 +880,7 @@ async def _retry_reference_entries(position_manager):
 
 
 async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price_fetcher=None, current_time=None,
-                                engine=None, index_ticks=None):
+                                engine=None, index_ticks=None, tick_feed=None):
     """Run independent protection paths, including polls with no new index bar.
 
     Option history is contract-pinned and independent of chain availability.
@@ -894,6 +896,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
         from options_candles import IST
         contracts = {}
         quote_contracts = {}
+        pending_execution_sids = set()
         pending_route_trades = list(getattr(position_manager, "_option_execution_route_trades", []))
         seen_trades = set()
         for trade in [*position_manager.active_trades, *pending_route_trades]:
@@ -920,6 +923,8 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
             if security_id:
                 if option.get("policy_version") == "option_premium_protection_v2":
                     quote_contracts[security_id] = contract
+                    if pending_execution:
+                        pending_execution_sids.add(security_id)
                 needs_atr_history = (not terminal and (option.get("policy_version") == "option_atr_v1"
                                      or (option.get("policy_version") == "option_premium_protection_v2"
                                          and option.get("atr_enabled") is True)))
@@ -930,31 +935,93 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                 if existing_from and (not history_from or existing_from < history_from):
                     history_from = existing_from
                 contracts[security_id] = {**contract, "history_from": history_from}
+        sync_subs = getattr(tick_feed, "sync_option_subscriptions", None)
+        if callable(sync_subs):
+            sync_subs(quote_contracts)
         if contracts or quote_contracts or index_ticks is not None:
             try:
-                observed_at = current_time or datetime.now(IST)
                 option_quotes = []
                 quote_freshness_at = None
                 if quote_contracts:
-                    quote_fetch = getattr(price_fetcher, "fetch_option_observations", None)
-                    if callable(quote_fetch):
-                        try:
-                            option_quotes = await quote_fetch(list(quote_contracts.values())) or []
-                        except Exception as exc:
-                            logger.error("Pinned option stop quotes unavailable: %s", exc)
-                        quote_freshness_at = current_time or datetime.now(IST)
-                        quote_ids = {str((q.get("contract") or {}).get("security_id")) for q in option_quotes
-                                     if isinstance(q, dict)}
-                        missing_quotes = {security_id: contract for security_id, contract in quote_contracts.items()
-                                          if security_id not in quote_ids}
-                        if missing_quotes:
-                            marker = getattr(position_manager, "mark_option_quote_unavailable", None)
-                            if callable(marker):
-                                await marker(missing_quotes, "No fresh quote for the pinned contract", observed_at)
+                    ws_quotes = []
+                    skip_rest_ws_ids = set()
+                    valid_ws_ids = set()
+                    ws_fresh_max_age = (
+                        3.0 if (len(quote_contracts) > 1 or pending_execution_sids) else 5.0
+                    )
+                    if tick_feed is not None and getattr(tick_feed, "is_active", False):
+                        drain_ws = getattr(tick_feed, "get_option_observations_since", None)
+                        if callable(drain_ws):
+                            ws_quotes = drain_ws(quote_contracts, as_of=current_time) or []
+                        ws_ids = {
+                            str((q.get("contract") or {}).get("security_id"))
+                            for q in ws_quotes if isinstance(q, dict)
+                        }
+                        observed_at = current_time or datetime.now(IST)
+                        fresh_ws = getattr(tick_feed, "has_fresh_option_ticks", None)
+                        if callable(fresh_ws):
+                            for sid in quote_contracts:
+                                try:
+                                    is_skip_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age, as_of=observed_at))
+                                    is_valid_fresh = bool(fresh_ws(sid, max_age_seconds=5.0, as_of=observed_at))
+                                except TypeError:
+                                    is_skip_fresh = bool(fresh_ws(sid, max_age_seconds=ws_fresh_max_age))
+                                    is_valid_fresh = bool(fresh_ws(sid, max_age_seconds=5.0))
+                                if is_skip_fresh:
+                                    skip_rest_ws_ids.add(sid)
+                                if is_valid_fresh:
+                                    valid_ws_ids.add(sid)
+                            valid_ws_ids.update(ws_ids)
+                        else:
+                            skip_rest_ws_ids = set(ws_ids)
+                            valid_ws_ids = set(ws_ids)
                     else:
-                        marker = getattr(position_manager, "mark_option_quote_unavailable", None)
-                        if callable(marker):
-                            await marker(quote_contracts, "Quote provider has no pinned-contract batch API", observed_at)
+                        observed_at = current_time or datetime.now(IST)
+
+                    rest_contracts = {
+                        sid: contract for sid, contract in quote_contracts.items()
+                        if sid in pending_execution_sids or sid not in skip_rest_ws_ids
+                    }
+                    rest_quotes = []
+                    if rest_contracts:
+                        quote_fetch = getattr(price_fetcher, "fetch_option_observations", None)
+                        if callable(quote_fetch):
+                            try:
+                                rest_quotes = await quote_fetch(list(rest_contracts.values())) or []
+                            except Exception as exc:
+                                logger.error("Pinned option stop quotes unavailable: %s", exc)
+                            rest_ids = {
+                                str((q.get("contract") or {}).get("security_id"))
+                                for q in rest_quotes if isinstance(q, dict)
+                            }
+                            missing_quotes = {
+                                sid: contract for sid, contract in quote_contracts.items()
+                                if sid not in valid_ws_ids and sid not in rest_ids
+                            }
+                            if missing_quotes:
+                                marker = getattr(position_manager, "mark_option_quote_unavailable", None)
+                                if callable(marker):
+                                    await marker(missing_quotes, "No fresh quote for the pinned contract", observed_at)
+                        else:
+                            missing_quotes = {
+                                sid: contract for sid, contract in quote_contracts.items()
+                                if sid not in valid_ws_ids
+                            }
+                            if missing_quotes:
+                                marker = getattr(position_manager, "mark_option_quote_unavailable", None)
+                                if callable(marker):
+                                    await marker(missing_quotes, "Quote provider has no pinned-contract batch API", observed_at)
+                    option_quotes = [*ws_quotes, *rest_quotes]
+                    quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at
+                    pm_option_quotes = (
+                        [({**q, "freshness_at": observed_at.isoformat()} if isinstance(q, dict) else q) for q in ws_quotes]
+                        + rest_quotes
+                        if (ws_quotes and rest_quotes)
+                        else option_quotes
+                    )
+                else:
+                    observed_at = current_time or datetime.now(IST)
+                    pm_option_quotes = option_quotes
                 histories = {}
                 for security_id, contract in contracts.items():
                     try:
@@ -966,7 +1033,7 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                 replayed_at = current_time or datetime.now(IST)
                 events = await position_manager.update_option_market_events(
                     candles, histories, current_time=replayed_at, index_ticks=index_ticks,
-                    option_quotes=option_quotes, quote_freshness_at=quote_freshness_at or replayed_at)
+                    option_quotes=pm_option_quotes, quote_freshness_at=quote_freshness_at or replayed_at)
                 option_stop_events.extend(events)
                 option_ticks_replayed = index_ticks is not None
                 if engine is not None and any(event == "SL_HIT" for _, event in events):
@@ -1094,6 +1161,7 @@ async def _fetch_candle_with_protection(price_fetcher, position_manager, dispatc
                 price_fetcher.watch_candles, position_manager, dispatcher,
                 price_fetcher=price_fetcher, engine=engine,
                 index_ticks=buffered_ticks if buffered_ticks else None,
+                tick_feed=tick_feed,
             )
             if option_policy and buffered_ticks and not option_ticks_replayed:
                 for tick in sorted(buffered_ticks, key=_buffered_spot_event_time):
@@ -1399,6 +1467,7 @@ async def run(shutdown_started=None):
                     if not _tick_feed_is_live(tick_feed):
                         await _monitor_rest_without_candle(
                             price_fetcher, oi_fetcher, position_manager, engine, order_dispatcher,
+                            tick_feed=tick_feed,
                         )
                     if _session_now().time() >= time(15, 40):
                         continue
