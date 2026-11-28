@@ -791,7 +791,7 @@ async def _drain_selected_option_quote(position_manager, timeout_seconds=5.0):
 
 async def _monitor_rest_without_candle(
     price_fetcher, oi_fetcher, position_manager, engine, dispatcher,
-    *, run_atr_monitor: bool = True,
+    *, run_atr_monitor: bool = True, tick_feed=None,
 ):
     """Keep exits and pending orders live without replaying a detector candle."""
     if run_atr_monitor and (
@@ -799,7 +799,8 @@ async def _monitor_rest_without_candle(
         or _has_pending_option_execution_routes(position_manager)
     ):
         await _monitor_completed_atr(price_fetcher.watch_candles, position_manager,
-                                     dispatcher, price_fetcher=price_fetcher, engine=engine)
+                                     dispatcher, price_fetcher=price_fetcher, engine=engine,
+                                     tick_feed=tick_feed)
     spot = await price_fetcher.fetch_latest_spot()
     rest_observed_at = datetime_module.datetime.now(timezone.utc)
     _record_reference_spot_quote(position_manager, spot, rest_observed_at, "dhan_rest_ltp")
@@ -1466,6 +1467,7 @@ async def run(shutdown_started=None):
                     if not _tick_feed_is_live(tick_feed):
                         await _monitor_rest_without_candle(
                             price_fetcher, oi_fetcher, position_manager, engine, order_dispatcher,
+                            tick_feed=tick_feed,
                         )
                     if _session_now().time() >= time(15, 40):
                         continue

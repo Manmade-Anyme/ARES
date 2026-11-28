@@ -30,8 +30,8 @@ Eliminate the 2-second REST blind spot and REST quote stalls by streaming live o
 2. **Dynamic Option Contract Subscription (`fetchers/tick_feed.py`)**:
    - Add `sync_option_subscriptions(contracts)` to dynamically call `MarketFeed.subscribe_symbols` for newly active pinned contracts and `MarketFeed.unsubscribe_symbols` for closed/removed contracts.
    - Buffer per-contract option ticks in arrival order and expose `get_option_observations_since(contracts)` returning `PositionManager`-compatible quote dicts (`contract`, `price`, `observed_at`, `received_at`, `source="dhan_last_trade"`).
-3. **Runtime Wiring (`main.py`)**:
-   - Wire `tick_feed` into `_monitor_completed_atr` so active pinned contracts stay subscribed on the WebSocket, buffered option WS ticks feed directly into `PositionManager.update_option_market_events()`, and REST `fetch_option_observations` is called only for contracts lacking fresh WS observations (preserving full failover resilience and reducing Dhan Quote API load).
+3. **Runtime Wiring (`main.py` & `position_manager.py`)**:
+   - Wire `tick_feed` into `_monitor_completed_atr` (across `_sleep_with_tick_exits`, `_fetch_candle_with_protection`, and `_monitor_rest_without_candle`) so active pinned contracts stay subscribed on the WebSocket, buffered option WS ticks feed directly into `PositionManager.update_option_market_events()` (with optional per-quote `freshness_at` override so backup REST latency never expires already-drained WS ticks), and REST `fetch_option_observations` is called only for contracts lacking fresh WS observations (preserving full failover resilience and reducing Dhan Quote API load).
    - Unsubscribe contracts automatically once trades reach terminal state and no pending execution routes remain.
 
 ### Out-of-Scope

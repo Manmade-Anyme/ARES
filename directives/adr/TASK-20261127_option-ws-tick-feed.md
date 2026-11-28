@@ -29,7 +29,8 @@
      - `contract`: `{"security_id", "exchange_segment", "expiry", "strike", "option_type"}`
      - `price`: positive finite `float`
      - `observed_at`: ISO timestamp (within `[0, 5]` seconds of `received_at`)
-     - `received_at`: ISO timestamp (within `[0, 5]` seconds of `quote_freshness_at`)
+     - `received_at`: ISO timestamp (within `[0, 5]` seconds of optional per-quote `freshness_at` or batch `quote_freshness_at`)
+     - `freshness_at` *(optional)*: ISO timestamp override used on mixed WS+REST batches so REST HTTP latency cannot expire already-drained WS ticks
      - `source`: `"dhan_last_trade"` (validated by `SignalDispatcher.on_option_observations` and `PositionManager._retain_fill_overlapping_quote_ambiguity`)
    - Note: `MarketFeed` Ticker mode supplies `LTP` + `LTT` (no bid/ask depth). Paper execution exits that require `bid` continue to receive REST `quote_data` depth when `pending_execution` is active.
 
@@ -106,7 +107,7 @@ In `_monitor_completed_atr(..., tick_feed=None)`:
 3. Fetch REST `fetch_option_observations(list(rest_contracts.values()))` only for `sid in pending_execution_sids or sid not in skip_rest_ws_ids`.
 4. Merge `option_quotes = [*ws_quotes, *rest_quotes]` with `quote_freshness_at = (current_time or datetime.now(IST)) if rest_quotes else observed_at`, and pass `pm_option_quotes` to `position_manager.update_option_market_events(...)` (anchoring `ws_quotes` items to `freshness_at = observed_at` whenever `rest_quotes` is also present so REST HTTP latency cannot expire already-drained WS ticks).
 5. Keep `mark_option_quote_unavailable` intact: flag only contracts missing from both `valid_ws_ids` and `rest_ids`.
-6. Thread `tick_feed=tick_feed` from `_sleep_with_tick_exits` and `_fetch_candle_with_protection` call sites.
+6. Thread `tick_feed=tick_feed` from `_sleep_with_tick_exits`, `_fetch_candle_with_protection`, and `_monitor_rest_without_candle` call sites (`main.run()`).
 
 ---
 
