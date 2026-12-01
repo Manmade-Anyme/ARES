@@ -1006,6 +1006,7 @@ def test_breakout_rejects_overextended_climax_2177():
         volume=2000,
         vwap=25228.7,
     )
+    detector_2177._candles.append(candle_2177)
     assert (
         detector_2177._check_breakout(
             candle_2177, levels=[], iv_current=15.3, strike=25350.0

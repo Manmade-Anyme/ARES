@@ -324,6 +324,7 @@ class TrendExpansionDetector:
         ):
             return None
 
+        # Overhead structural resistance clearance
         if any(
             0 < (level.price - candle.close) < settings.trend_expansion_min_overhead_room_pts
             for level in levels
