@@ -111,6 +111,7 @@ class TestTuningConfig:
             "continuation_regime_min_candles",
             "continuation_pullback_vwap_pts",
             "continuation_pullback_max_candles",
+            "option_sl_noise_buffer_pts",
         }
         base = TuningConfig()
         actual_divergences = {

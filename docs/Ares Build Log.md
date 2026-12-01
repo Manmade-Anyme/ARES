@@ -2,6 +2,21 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Production Forensics Fixes: Midday Freeze, Option SL, Opening Chop & Spot `exit_price` (TASK-20261201)
+
+Investigated live production failures across 48 Supabase trades (`ml_collection`, `ares_signals`, `trade_analytics`) and Fly.io (`ares-xzy-gq`) logs on `2026-12-01`:
+- **P0 Midday Freeze (`0/48` trades after `13:00 IST`)**: `_sleep_with_tick_exits` tracked `elapsed += step` ignoring callback latency (30x stall amplification) and called `_monitor_completed_atr` even with 0 active/pending trades; `oi_fetcher.get_nearest_expiry()` and `fetch_chain()` lacked `asyncio.wait_for` timeouts; Dhan fetchers shared the default 5-thread executor (`None`) with Supabase writers lacking a 10s PostgREST timeout.
+- **P0 Premature `OPTION_PREMIUM` Stop-Outs (`22/31` `SL_HIT` before Spot SL)**: `build_option_bracket` used `+0.5*gamma*dS^2` (tightening SL) without spread/noise/stale-IV allowances and did not reject stale/crossed chain `spot`.
+- **P1 Opening Chop, Non-Executable Setups & Strike Lockout**: `09:15–09:44 IST` had `85.7%` `SL_HIT`, `0%`-win setups (`TREND_EXPANSION_*`, `FAILED_BREAKOUT`, `EXHAUSTION_REVERSAL`, `IV_GATED_BREAKOUT`) lacked an explicit `execution_eligible` contract, `consumed_wall_keys` locked strikes all day, and stale walls (`<1.0%` OI change) triggered >45 pts past VWAP.
+- **P2 Spot `exit_price` & Deep-ITM Strike**: Stranded/reconciled `OPTION_PREMIUM` `STOPPED_OUT_AT_BE` exits wrote option premium (`85.8`) into Spot `exit_price`; deep-ITM strikes needed strict `signal.trigger_price` distance enforcement.
+
+**Decisions & Changes**
+- Isolated Dhan calls onto `get_dhan_executor()` (`max_workers=4`, `ares-dhan`) in `fetchers/__init__.py`, enforced `ClientOptions(postgrest_client_timeout=10)` and 10s `httpx.Timeout` across `storage.py`, `ml_signal/collector.py`, `quote_service.py`, and `position_manager.py`, bounded `_sleep_with_tick_exits` by `monotonic()` wall-clock elapsed time and guarded `_monitor_completed_atr` on `has_active_or_pending`, and wrapped live `oi_fetcher` calls in `asyncio.wait_for(..., timeout=15.0)`.
+- Hardened `options_math.py` (`build_option_bracket`, `_select_contract`, `attach_options_sizing`) with `INVALID_BRACKET_STALE_SPOT`, non-gamma-tightened linear-delta + spread + `option_sl_noise_buffer_pts` (`3.0`/`4.5` expiry) + `1.5` stale-IV buffer, `SL_TOO_TIGHT`, and strict ATM distance checks against `signal.trigger_price`.
+- Added `09:45 IST` opening warmup gating (`SUPPRESSED_BY_OPENING_FILTER` without consuming OI walls), `execution_eligible` stamping (`OI_WALL_REJECTION`, `TREND_CONTINUATION`), `iv_breakout_enabled = False`, 60-minute `consumed_wall_timestamps` re-arming, and VWAP >45 pt stale-wall rejection across `config_profiles.py`, `engine.py`, `execution/signal_dispatch.py`, and `detectors/oi_wall_entry.py`.
+- Fixed `PositionManager._finalize_stranded_option_exit` and `_reconcile_closed_option_rows` to never write option premium into Spot `exit_price`.
+- Verified with 15 new regression tests in `tests/unit/test_task20261201_production_forensics.py` and full `pytest tests/ -q` suite.
+
 ## 2026-11-27 · Spot Candles & live_spot Stall Recovery (TASK-20261127)
 
 Investigated open Trade `#2034` (`signal_id=675`, `NIFTY 25750 PE`, triggered `2026-11-27 11:17 IST`, plus earlier `signal_id=657`):

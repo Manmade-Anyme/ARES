@@ -4,6 +4,7 @@ import datetime as datetime_module
 from datetime import datetime, time, timedelta, timezone
 import logging
 import signal
+from time import monotonic
 from math import isfinite
 from inspect import iscoroutinefunction
 from typing import Optional, Tuple
@@ -507,6 +508,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
         return
 
     interval = settings.tick_exit_check_interval_seconds
+    start_time = monotonic()
     elapsed = 0.0
     while elapsed < total_seconds:
         step = min(interval, total_seconds - elapsed)
@@ -515,98 +517,104 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
             if step <= 0:
                 return
         await asyncio.sleep(step)
-        elapsed += step
-
-        price = tick_feed.get_latest_price()
-        option_policy = _has_option_policy_trades(position_manager)
-        tick_batch, ordered_ticks, receipt_ticks = _read_buffered_spot_ticks(tick_feed, position_manager)
-        buffered_ticks = ordered_ticks + receipt_ticks
-        fallback_observation = None if buffered_ticks else _latest_feed_observation(tick_feed)
-        if fallback_observation is not None:
-            obs_price, obs_received_at, obs_market_at = fallback_observation
-            obs_source = "dhan_websocket_tick" if obs_market_at else "dhan_websocket_receipt"
-            _record_reference_spot_quote(
-                position_manager, obs_price, obs_market_at or obs_received_at, obs_source
+        try:
+            price = tick_feed.get_latest_price()
+            option_policy = _has_option_policy_trades(position_manager)
+            tick_batch, ordered_ticks, receipt_ticks = _read_buffered_spot_ticks(tick_feed, position_manager)
+            buffered_ticks = ordered_ticks + receipt_ticks
+            fallback_observation = None if buffered_ticks else _latest_feed_observation(tick_feed)
+            if fallback_observation is not None:
+                obs_price, obs_received_at, obs_market_at = fallback_observation
+                obs_source = "dhan_websocket_tick" if obs_market_at else "dhan_websocket_receipt"
+                _record_reference_spot_quote(
+                    position_manager, obs_price, obs_market_at or obs_received_at, obs_source
+                )
+            option_ticks_replayed = False
+            has_active_or_pending = (
+                bool(position_manager.active_trades)
+                or _has_pending_option_execution_routes(position_manager)
             )
-        option_ticks_replayed = False
-        if buffered_ticks and price_fetcher is None:
-            try:
-                await _apply_buffered_spot_ticks_in_event_order(buffered_ticks, position_manager, engine)
-            except Exception as exc:
-                print(f"[-] Buffered tick exit check failed: {exc}")
-        if (price_fetcher is not None
-                and (buffered_ticks or option_policy
-                     or _has_pending_option_execution_routes(position_manager))):
-            option_ticks_replayed = await _monitor_completed_atr(
-                price_fetcher.watch_candles, position_manager,
-                dispatcher, price_fetcher=price_fetcher, engine=engine,
-                index_ticks=buffered_ticks if buffered_ticks else None,
-            )
-            if option_policy and buffered_ticks and not option_ticks_replayed:
-                for tick in sorted(buffered_ticks, key=_buffered_spot_event_time):
-                    if tick.get("exchange_at") is None and not _is_fresh_receipt_tick(tick):
-                        continue
-                    kwargs = {"event_time": tick["received_at"], "only_option_policy": True}
-                    if tick.get("exchange_at") is not None:
-                        kwargs["market_event_time"] = tick["exchange_at"]
+            if buffered_ticks and price_fetcher is None and has_active_or_pending:
+                try:
+                    await _apply_buffered_spot_ticks_in_event_order(buffered_ticks, position_manager, engine)
+                except Exception as exc:
+                    print(f"[-] Buffered tick exit check failed: {exc}")
+            if (price_fetcher is not None
+                    and has_active_or_pending
+                    and (buffered_ticks or option_policy
+                         or _has_pending_option_execution_routes(position_manager))):
+                option_ticks_replayed = await _monitor_completed_atr(
+                    price_fetcher.watch_candles, position_manager,
+                    dispatcher, price_fetcher=price_fetcher, engine=engine,
+                    index_ticks=buffered_ticks if buffered_ticks else None,
+                )
+                if option_policy and buffered_ticks and not option_ticks_replayed:
+                    for tick in sorted(buffered_ticks, key=_buffered_spot_event_time):
+                        if tick.get("exchange_at") is None and not _is_fresh_receipt_tick(tick):
+                            continue
+                        kwargs = {"event_time": tick["received_at"], "only_option_policy": True}
+                        if tick.get("exchange_at") is not None:
+                            kwargs["market_event_time"] = tick["exchange_at"]
+                        try:
+                            events = await position_manager.update_trades(float(tick["price"]), **kwargs)
+                            if engine is not None and any(event == "SL_HIT" for _, event in events):
+                                engine.clear_cooldown()
+                        except Exception as exc:
+                            print(f"[-] Buffered option tick fallback deferred: {exc}")
+            if isinstance(tick_batch, list):
+                if buffered_ticks:
+                    if dispatcher is not None:
+                        latest_tick = max(buffered_ticks, key=lambda item: item["received_at"])
+                        try:
+                            await dispatcher.on_spot(float(latest_tick["price"]))
+                        except Exception as exc:
+                            print(f"[-] Pending order spot update failed: {exc}")
+                    if position_manager.active_trades:
+                        _schedule_reference_recovery(position_manager, price_fetcher)
+                    await _resolve_reference_ambiguities(position_manager, tick_feed)
                     try:
-                        events = await position_manager.update_trades(float(tick["price"]), **kwargs)
-                        if engine is not None and any(event == "SL_HIT" for _, event in events):
-                            engine.clear_cooldown()
-                    except Exception as exc:
-                        print(f"[-] Buffered option tick fallback deferred: {exc}")
-        if isinstance(tick_batch, list):
-            if buffered_ticks:
-                if dispatcher is not None:
-                    latest_tick = max(buffered_ticks, key=lambda item: item["received_at"])
-                    try:
-                        await dispatcher.on_spot(float(latest_tick["price"]))
-                    except Exception as exc:
-                        print(f"[-] Pending order spot update failed: {exc}")
-                if position_manager.active_trades:
-                    _schedule_reference_recovery(position_manager, price_fetcher)
-                await _resolve_reference_ambiguities(position_manager, tick_feed)
+                        from quote_service import get_quote_service
+                        _schedule_quote_flush(position_manager, get_quote_service())
+                    except Exception:
+                        pass
+                    continue
+            if fallback_observation is not None:
+                price, received_at, market_event_time = fallback_observation
+                tick_kwargs = {"event_time": received_at}
+                if market_event_time is not None:
+                    tick_kwargs["market_event_time"] = market_event_time
+            else:
+                # Keep legacy stop monitoring, but a stale price cannot mark T2.
+                tick_kwargs = {"allow_t2_milestone": False}
+            if price is not None and dispatcher is not None:
+                try:
+                    await dispatcher.on_spot(price)
+                except Exception as e:
+                    print(f"[-] Pending order spot update failed: {e}")
+            if price is not None and tick_kwargs.get("event_time") is not None:
                 try:
                     from quote_service import get_quote_service
-                    _schedule_quote_flush(position_manager, get_quote_service())
+                    qs = get_quote_service()
+                    market_event_time = tick_kwargs.get("market_event_time")
+                    qs.record_spot_quote(
+                        price,
+                        market_event_time or tick_kwargs["event_time"],
+                        source="dhan_websocket_tick" if market_event_time else "dhan_websocket_receipt",
+                    )
+                    _schedule_quote_flush(position_manager, qs)
                 except Exception:
                     pass
-                continue
-        if fallback_observation is not None:
-            price, received_at, market_event_time = fallback_observation
-            tick_kwargs = {"event_time": received_at}
-            if market_event_time is not None:
-                tick_kwargs["market_event_time"] = market_event_time
-        else:
-            # Keep legacy stop monitoring, but a stale price cannot mark T2.
-            tick_kwargs = {"allow_t2_milestone": False}
-        if price is not None and dispatcher is not None:
-            try:
-                await dispatcher.on_spot(price)
-            except Exception as e:
-                print(f"[-] Pending order spot update failed: {e}")
-        if price is not None and tick_kwargs.get("event_time") is not None:
-            try:
-                from quote_service import get_quote_service
-                qs = get_quote_service()
-                market_event_time = tick_kwargs.get("market_event_time")
-                qs.record_spot_quote(
-                    price,
-                    market_event_time or tick_kwargs["event_time"],
-                    source="dhan_websocket_tick" if market_event_time else "dhan_websocket_receipt",
-                )
-                _schedule_quote_flush(position_manager, qs)
-            except Exception:
-                pass
-        if price is not None and position_manager.active_trades:
-            try:
-                events = await position_manager.update_trades(price, **tick_kwargs)
-                _schedule_reference_recovery(position_manager, price_fetcher)
-                if any(ev_type == "SL_HIT" for _, ev_type in events):
-                    engine.clear_cooldown()
-            except Exception as e:
-                print(f"[-] Tick-driven exit check failed: {e}")
-        await _resolve_reference_ambiguities(position_manager, tick_feed)
+            if price is not None and position_manager.active_trades:
+                try:
+                    events = await position_manager.update_trades(price, **tick_kwargs)
+                    _schedule_reference_recovery(position_manager, price_fetcher)
+                    if any(ev_type == "SL_HIT" for _, ev_type in events):
+                        engine.clear_cooldown()
+                except Exception as e:
+                    print(f"[-] Tick-driven exit check failed: {e}")
+            await _resolve_reference_ambiguities(position_manager, tick_feed)
+        finally:
+            elapsed = max(elapsed + step, monotonic() - start_time)
 
 
 def _session_now():
@@ -1419,8 +1427,10 @@ async def run(shutdown_started=None):
                         oi_fetcher.fetch_chain(spot, expiry=expiry_date), timeout=10,
                     )
                 else:
-                    expiry_date = await oi_fetcher.get_nearest_expiry()
-                    atm, full_chain = await oi_fetcher.fetch_chain(spot, expiry=expiry_date)
+                    expiry_date = await asyncio.wait_for(oi_fetcher.get_nearest_expiry(), timeout=15.0)
+                    atm, full_chain = await asyncio.wait_for(
+                        oi_fetcher.fetch_chain(spot, expiry=expiry_date), timeout=15.0,
+                    )
                     session_closed = session_closed or _session_now().time() >= time(15, 40)
                     if not session_closed:
                         await order_dispatcher.on_snapshot(full_chain, spot)

@@ -5,11 +5,11 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 from uuid import uuid4
 
-from supabase import create_client, Client
+from supabase import ClientOptions, create_client, Client
 
 from config import settings
 from models import SetupType
-from storage import to_utc_iso
+from storage import _configure_http1_client, to_utc_iso
 from .config import MLConfig, DEFAULT_CONFIG, CURRENT_FEATURE_VERSION
 from .features import (
     compute_candle_features,
@@ -29,7 +29,13 @@ class MLCollector:
         supabase_key: str,
         config: MLConfig = DEFAULT_CONFIG,
     ):
-        self.supabase: Client = create_client(supabase_url, supabase_key)
+        self.supabase: Client = _configure_http1_client(
+            create_client(
+                supabase_url,
+                supabase_key,
+                options=ClientOptions(postgrest_client_timeout=10),
+            )
+        )
         self.config = config
 
         self.volume_history: deque = deque(maxlen=20)

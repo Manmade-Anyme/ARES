@@ -156,7 +156,7 @@ async def test_morning_trend_expansion_flows_through_ml_snapshot_and_alert(monke
     assert "IV velocity confirmed" in embed_fields["📝 Reasons"]
 
     persisted = []
-    monkeypatch.setattr("ml_signal.collector.create_client", lambda *_: MagicMock())
+    monkeypatch.setattr("ml_signal.collector.create_client", lambda *_, **__: MagicMock())
     collector = MLCollector("https://dummy.supabase.co", "dummy_key")
     collector._upsert_signal_snapshot = lambda record: (
         persisted.append(record)

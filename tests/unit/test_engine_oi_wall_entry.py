@@ -13,7 +13,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
     def setUp(self):
         settings.apply_profile(NON_EXPIRY_CONFIG)
         self.engine = AresEngine()
-        self.t0 = datetime(2026, 9, 5, 9, 30, 0)
+        self.t0 = datetime(2026, 9, 5, 10, 0, 0)
 
     def tearDown(self):
         settings.apply_profile(NON_EXPIRY_CONFIG)

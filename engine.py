@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 from statistics import mean
 from typing import Optional, List, Dict, Any
 
@@ -15,6 +15,25 @@ from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _parse_ist_time(value: Any) -> Optional[time]:
+    """Parse HH:MM config string into a datetime.time, or None when invalid/disabled."""
+    if not isinstance(value, str) or ":" not in value:
+        return None
+    parts = value.strip().split(":", 1)
+    try:
+        return time(int(parts[0]), int(parts[1]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _candle_ist_time(ts: datetime) -> time:
+    """Return IST wall-clock time for naive (assumed IST) or timezone-aware candle timestamps."""
+    aware = ts.replace(tzinfo=_IST) if ts.tzinfo is None else ts.astimezone(_IST)
+    return aware.time()
 
 
 
@@ -255,6 +274,29 @@ class AresEngine:
         self._sync_oi_wall_interaction(oi_wall_decision)
         self._release_terminal_oi_wall(oi_wall_decision)
 
+        earliest_time = _parse_ist_time(getattr(settings, "signal_earliest_entry_time_ist", "09:45"))
+        if (
+            earliest_time is not None
+            and isinstance(candle.timestamp, datetime)
+            and _candle_ist_time(candle.timestamp) < earliest_time
+        ):
+            self._warm_detectors_without_signal(
+                candle=candle,
+                avg_volume=avg_volume,
+                iv_change_pct=iv_change_pct,
+                atm=atm,
+                iv_prev=iv_prev,
+                levels=levels,
+                pdh=pdh,
+                pdl=pdl,
+                pdc=pdc,
+            )
+            if oi_wall_decision.status == "QUALIFIED":
+                ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "SUPPRESSED_BY_OPENING_FILTER")
+                self._release_terminal_oi_wall(ack)
+                self._latest_oi_wall_context = ack.telemetry.to_dict()
+            return None
+
         if in_cooldown:
             if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle):
                 self.trend_expansion_detector.update(
@@ -373,12 +415,70 @@ class AresEngine:
                         f"(last {window}-candle range: {rolling_range:.1f} pts)"
                     )
 
-        # 7. Set cooldown if a signal fired.
+        # 7. Stamp execution eligibility and set cooldown if a signal fired.
         if signal:
+            executable_setups = getattr(
+                settings,
+                "executable_setup_types",
+                ("OI_WALL_REJECTION", "TREND_CONTINUATION"),
+            )
+            signal.market_context["execution_eligible"] = (
+                signal.setup_type.value in executable_setups
+                and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+            )
             self.last_signal_time = datetime.now()
 
         # 8. Return the result
         return signal
+
+    def _warm_detectors_without_signal(
+        self,
+        *,
+        candle: OHLCVCandle,
+        avg_volume: float,
+        iv_change_pct: Optional[float],
+        atm: ATMStrikes,
+        iv_prev: Optional[float],
+        levels: List[ResistanceLevel],
+        pdh: Optional[float],
+        pdl: Optional[float],
+        pdc: Optional[float],
+    ) -> None:
+        """Advance detector buffers and state during the opening warmup window without emitting."""
+        self.breakout_detector.update(
+            candle=candle,
+            avg_volume=avg_volume,
+            iv_change_pct=iv_change_pct,
+            atm_ce_oi=atm.ce.oi if (atm and atm.ce) else None,
+            atm_ce_oi_prev=atm.ce.oi_prev if (atm and atm.ce) else None,
+            atm_pe_oi=atm.pe.oi if (atm and atm.pe) else None,
+            atm_pe_oi_prev=atm.pe.oi_prev if (atm and atm.pe) else None,
+            levels=levels,
+        )
+        if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle):
+            self.trend_expansion_detector.update(
+                candle=candle,
+                pdc=pdc,
+                pdl=pdl,
+                levels=levels,
+                allow_signal=False,
+                iv_current=atm.ce.iv if (atm and atm.ce) else None,
+                strike=atm.ce.strike if (atm and atm.ce) else None,
+            )
+        if settings.continuation_enabled:
+            self.continuation_detector.update(
+                candle=candle,
+                avg_volume=avg_volume,
+                levels=levels,
+                pdh=pdh,
+                pdl=pdl,
+            )
+        self.exhaustion_detector.update(
+            candle=candle,
+            iv_current=atm.ce.iv if (atm and atm.ce) else None,
+            iv_prev=iv_prev,
+            levels=levels,
+        )
 
     def clear_cooldown(self) -> None:
         """

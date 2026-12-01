@@ -99,11 +99,13 @@ def test_iv_breakout_levels_configured():
     assert lv.target_2_fallback_pts == 70.0
 
 
-def test_ares_engine_emits_iv_breakout_signal():
+def test_ares_engine_emits_iv_breakout_signal(monkeypatch):
     """Tests AresEngine integration with IVBreakoutDetector and level assignment."""
+    from config import settings
     from models import OptionRow, ATMStrikes
+    monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
-    date_now = datetime(2026, 11, 5, 9, 15, tzinfo=IST)
+    date_now = IST.localize(datetime(2026, 11, 5, 9, 30))
 
     # 25 base candles
     for m in range(0, 25):
@@ -202,13 +204,15 @@ def test_iv_breakout_defensive_mock_and_string_safety():
     assert sig is None
 
 
-def test_iv_breakout_buffer_observed_during_cooldown():
+def test_iv_breakout_buffer_observed_during_cooldown(monkeypatch):
     """QA Test: Engine Step 1 observation preserves candle and IV history during cooldown."""
+    from config import settings
     from models import OptionRow, ATMStrikes
+    monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
     engine.last_signal_time = datetime.now()  # Put engine into active cooldown
 
-    t = datetime(2026, 11, 5, 10, 0, tzinfo=IST)
+    t = IST.localize(datetime(2026, 11, 5, 10, 0))
     c = OHLCVCandle(timestamp=t, open=24350.0, high=24460.0, low=24340.0, close=24360.0, volume=1000000, vwap=24360.0)
     atm = ATMStrikes(spot_price=24360.0, ce=OptionRow(strike=24350, option_type="CE", iv=13.0), pe=OptionRow(strike=24350, option_type="PE", iv=13.0))
 
@@ -220,14 +224,15 @@ def test_iv_breakout_buffer_observed_during_cooldown():
     assert engine.iv_breakout_detector.session_high == 24460.0
 
 
-def test_iv_breakout_buffer_continuity_under_multi_candle_cooldown_and_recovery():
+def test_iv_breakout_buffer_continuity_under_multi_candle_cooldown_and_recovery(monkeypatch):
     """Validates IVBreakoutDetector buffer continuity across multi-candle cooldown and post-cooldown breakout."""
     from models import OptionRow, ATMStrikes
     from config import settings
+    monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
     engine.last_signal_time = datetime.now()  # Active cooldown
 
-    date_now = datetime(2026, 11, 5, 9, 15, tzinfo=IST)
+    date_now = IST.localize(datetime(2026, 11, 5, 9, 30))
     candles = []
     # 25 base candles fed during engine cooldown
     for m in range(25):
@@ -282,14 +287,16 @@ def test_iv_breakout_buffer_continuity_under_multi_candle_cooldown_and_recovery(
     assert len(engine.iv_breakout_detector.candle_history) == 27
 
 
-def test_iv_breakout_buffer_continuity_under_priority_short_circuiting():
+def test_iv_breakout_buffer_continuity_under_priority_short_circuiting(monkeypatch):
     """Validates that IVBreakoutDetector maintains continuous buffer even when higher-priority detectors fire."""
+    from config import settings
     from models import OptionRow, ATMStrikes
     from unittest.mock import MagicMock
+    monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
     engine.last_signal_time = None
 
-    t = datetime(2026, 11, 5, 10, 0, tzinfo=IST)
+    t = IST.localize(datetime(2026, 11, 5, 10, 0))
     c = OHLCVCandle(timestamp=t, open=24350.0, high=24380.0, low=24340.0, close=24375.0, volume=1500000, vwap=24360.0)
     atm = ATMStrikes(
         spot_price=24375.0,
@@ -328,7 +335,7 @@ def test_iv_breakout_buffer_continuity_under_priority_short_circuiting():
 def test_iv_breakout_observe_idempotency_and_timestamp_deduplication():
     """Ensures observe() does not duplicate entries on identical timestamps or repeated calls."""
     detector = IVBreakoutDetector()
-    t = datetime(2026, 11, 5, 10, 0, tzinfo=IST)
+    t = IST.localize(datetime(2026, 11, 5, 10, 0))
     c1 = OHLCVCandle(timestamp=t, open=24350.0, high=24360.0, low=24340.0, close=24355.0, volume=1000, vwap=24355.0)
     c2 = OHLCVCandle(timestamp=t, open=24350.0, high=24360.0, low=24340.0, close=24355.0, volume=1000, vwap=24355.0)
 
@@ -518,13 +525,15 @@ def test_reports_includes_iv_gated_breakout():
 
 
 @pytest.mark.asyncio
-async def test_iv_breakout_end_to_end_ml_prediction_and_collection():
+async def test_iv_breakout_end_to_end_ml_prediction_and_collection(monkeypatch):
     """End-to-End Test: Validates IV_GATED_BREAKOUT works through ML Predictor and Collector."""
     import json
     from unittest.mock import MagicMock
+    from config import settings
     from ml_signal.predictor import SignalPredictor
     from ml_signal.collector import MLCollector
     from models import OptionRow, ATMStrikes, ResistanceLevel
+    monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
 
     # 1. Initialize ML Predictor and Load Model
     predictor = SignalPredictor()
@@ -533,7 +542,7 @@ async def test_iv_breakout_end_to_end_ml_prediction_and_collection():
 
     # 2. Simulate AresEngine generating an IV_GATED_BREAKOUT signal
     engine = AresEngine()
-    date_now = datetime(2026, 11, 5, 9, 15, tzinfo=IST)
+    date_now = IST.localize(datetime(2026, 11, 5, 9, 30))
 
     # Establish 25-candle base (09:15-09:39) with high at 24365.0
     for m in range(0, 25):
