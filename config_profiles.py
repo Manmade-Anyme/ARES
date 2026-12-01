@@ -251,6 +251,9 @@ class TuningConfig:
     trend_expansion_max_trades_per_day: int = 2
     trend_expansion_target_2_fallback_pts: float = 70.0
     trend_expansion_iv_filter_enabled: bool = True
+    trend_expansion_reclaim_max_pullback_bars: int = 8
+    trend_expansion_reclaim_max_t1_pts: float = 35.0
+    trend_expansion_execution_eligible: bool = False
 
     # Per-setup-type SL / T1 / T2 (TASK-185). Applied centrally in the engine,
     # keyed by SetupType.value. See SetupLevels above. Same table in both

@@ -44,6 +44,7 @@ class TrendExpansionDetector:
         self._iv_history: deque = deque(maxlen=60)
         self._dipped_below_vwap = False
         self._sweep_low = float("inf")
+        self._sweep_bars: int = 0
         self._trades_today = 0
 
     def update(
@@ -100,8 +101,7 @@ class TrendExpansionDetector:
         reclaim = self._check_reclaim(candle, levels or [], allow_signal)
         if reclaim is not None:
             self._trades_today += 1
-            self._dipped_below_vwap = False
-            self._sweep_low = float("inf")
+            self._reset_sweep()
             return reclaim
 
         if not allow_signal:
@@ -112,6 +112,11 @@ class TrendExpansionDetector:
         if breakout is not None:
             self._trades_today += 1
         return breakout
+
+    def _reset_sweep(self) -> None:
+        self._dipped_below_vwap = False
+        self._sweep_low = float("inf")
+        self._sweep_bars = 0
 
     def _reset_session(self, session_date) -> None:
         self._session_date = session_date
@@ -126,8 +131,7 @@ class TrendExpansionDetector:
         self._ema20 = None
         self._bbw_history = []
         self._iv_history.clear()
-        self._dipped_below_vwap = False
-        self._sweep_low = float("inf")
+        self._reset_sweep()
         self._trades_today = 0
 
     def _update_indicators(self, candle: OHLCVCandle) -> None:
@@ -193,8 +197,18 @@ class TrendExpansionDetector:
         impulse_candles = previous_candles[-TREND_EXPANSION_LOOKBACK_CANDLES:]
         if len(impulse_candles) < TREND_EXPANSION_LOOKBACK_CANDLES:
             return None
+        if (
+            self._regime_factors.get("directional_displacement") is not True
+            or impulse_candles[-1].close <= impulse_candles[0].open
+        ):
+            return None
         impulse_high = max(c.high for c in impulse_candles)
         impulse_low = min(c.low for c in impulse_candles)
+        low_idx = next(i for i, c in enumerate(impulse_candles) if c.low == impulse_low)
+        high_idx = max(i for i, c in enumerate(impulse_candles) if c.high == impulse_high)
+        if low_idx >= high_idx:
+            self._reset_sweep()
+            return None
         impulse_open = impulse_candles[0].open
         impulse = impulse_high - impulse_low
         if (
@@ -209,9 +223,12 @@ class TrendExpansionDetector:
             self._sweep_low = min(self._sweep_low, candle.low)
         if not self._dipped_below_vwap:
             return None
+        self._sweep_bars += 1
+        if self._sweep_bars > settings.trend_expansion_reclaim_max_pullback_bars:
+            self._reset_sweep()
+            return None
         if self._sweep_low <= impulse_low:
-            self._dipped_below_vwap = False
-            self._sweep_low = float("inf")
+            self._reset_sweep()
             return None
 
         retrace = impulse_high - self._sweep_low
@@ -223,14 +240,17 @@ class TrendExpansionDetector:
             return None
         if candle.close <= vwap or self._ema9 < self._ema20:
             return None
+        candle_range = candle.high - candle.low
+        if candle.close <= candle.open or (candle.close - candle.low) < 0.5 * candle_range:
+            return None
         if not allow_signal:
-            self._dipped_below_vwap = False
-            self._sweep_low = float("inf")
+            self._reset_sweep()
             return None
 
         stop_loss = self._sweep_low - settings.trend_expansion_reclaim_stop_buffer_pts
         risk = candle.close - stop_loss
-        reward = impulse_high - candle.close
+        target_1 = min(impulse_high, candle.close + settings.trend_expansion_reclaim_max_t1_pts)
+        reward = target_1 - candle.close
         if (
             risk < settings.trend_expansion_reclaim_min_stop_pts
             or risk > settings.trend_expansion_max_stop_pts
@@ -245,7 +265,7 @@ class TrendExpansionDetector:
             setup_type=SetupType.TREND_EXPANSION_RECLAIM,
             setup_name="VWAP_RECLAIM",
             stop_loss=stop_loss,
-            target_1=impulse_high,
+            target_1=target_1,
             reasons=[
                 f"VWAP reclaim after a {impulse:.1f}-point rolling impulse",
                 f"Pullback depth {retrace:.1f} pts ({retrace / impulse:.0%}) stayed within the configured retracement band",
@@ -400,6 +420,7 @@ class TrendExpansionDetector:
                 "regime_factors": dict(self._regime_factors),
                 "target_2_is_reference": True,
                 "signal_mode": "MANUAL_SIGNAL_REFERENCE",
+                "execution_eligible": bool(settings.trend_expansion_execution_eligible),
             },
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal
