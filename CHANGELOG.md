@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Tighten `FAILED_BREAKOUT` Gates & Prioritize `OI_WALL_REJECTION` (`TASK-212`):**
+  - **Root causes fixed**: Live `FAILED_BREAKOUT` went `0/3` (`100% SL_HIT`) due to micro-straddle arming (`#4504`: `1.85 pt` cross), wrong-color reversal bars (`#4504` red dump emitting `BULLISH`; `#7673` green doji emitting `BEARISH`), counter-VWAP fades (`#7673` `+34.6` above VWAP; `#9516` `-33.4` below VWAP), opening chop (`#9516` at `09:24 IST`), tight `12-pt` SL, and Priority #1 cannibalization of `OI_WALL_REJECTION` (`SUPPRESSED_BY_PRIORITY`).
+  - **Changes**:
+    - `config_profiles.py`: Updated `_PER_TYPE_LEVELS_DEFAULT["FAILED_BREAKOUT"]` from `SetupLevels(12.0, 20.0, 55.0)` to `SetupLevels(16.0, 22.0, 55.0)`; added `breakout_min_excursion_pts = 3.0`, `breakout_max_counter_vwap_pts = 25.0`, `breakout_earliest_signal_ist = "09:45"`, and `failed_breakout_execution_eligible = False` (preserving `breakout_failure_min_score = 2` per `TASK-184`).
+    - `detectors/breakout.py`: Required `>= breakout_min_excursion_pts` close clearance to arm `BreakoutState`; required reversal candle body alignment (`close < open` for `BEARISH`, `close > open` for `BULLISH`), VWAP counter-trend extension veto (`<= 25.0 pts` when `vwap > 0`), and timezone-aware `09:15–09:44 IST` opening-chop suppression; stamped `market_context["execution_eligible"]` in `_build_signal`.
+    - `engine.py`: Promoted `OI_WALL_REJECTION` to Priority #1 ahead of `FAILED_BREAKOUT` (Priority #2, skipped when `oi_wall_candidate` is present, removing `SUPPRESSED_BY_PRIORITY` cannibalization) and enforced `failed_breakout_execution_eligible` in signal eligibility stamping.
+  - **Tests**: Preserved `tests/unit/test_task184_medium_breakout.py` 100%, updated `tests/unit/test_per_type_levels.py` and `tests/unit/test_engine_oi_wall_entry.py`, and added `#4504`, `#7673`, `#9516`, and `execution_eligible` regressions in `tests/unit/test_breakout.py` (`2,915 passed, 48 subtests passed`).
+
 - **Production Forensics Fixes: Midday Freeze, Option SL Compression, Opening Chop Gating & Spot `exit_price` (`TASK-20261201`):**
   - **Root causes fixed**:
     - **P0 Midday Production Freeze**: `main._sleep_with_tick_exits` incremented `elapsed += step` ignoring callback wall-clock time (multiplying stalls 30x) and ran `_monitor_completed_atr` even with 0 open/pending trades; `main.run` called `oi_fetcher.get_nearest_expiry()` and `oi_fetcher.fetch_chain()` without `asyncio.wait_for` timeouts; Dhan fetchers shared Python's default 5-thread `ThreadPoolExecutor(None)` with synchronous Supabase HTTP calls that lacked a 10s PostgREST timeout.

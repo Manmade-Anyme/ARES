@@ -118,7 +118,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         self.engine.oi_wall_filter.update.assert_called_once()
         self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "SUPPRESSED_BY_COOLDOWN")
 
-    def test_advances_during_breakout_priority_and_acknowledges_suppressed(self):
+    def test_oi_wall_takes_priority_over_failed_breakout(self):
         bias = self._make_bias()
         decision = self._make_decision(status="QUALIFIED", bias=bias)
 
@@ -140,7 +140,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         self.engine.oi_wall_detector.update = MagicMock(return_value=bias)
         self.engine.oi_wall_filter.update = MagicMock(return_value=decision)
         self.engine.oi_wall_filter.acknowledge = MagicMock(
-            return_value=self._make_decision(status="WAITING", bias=bias)
+            return_value=self._make_decision(status="CONSUMED", bias=bias)
         )
         self.engine.breakout_detector.update = MagicMock(return_value=breakout_sig)
 
@@ -149,8 +149,9 @@ class TestEngineOIWallEntry(unittest.TestCase):
         signal = self.engine.tick(candle, [], atm, 0.0, [])
 
         self.assertIsNotNone(signal)
-        self.assertEqual(signal.setup_type, SetupType.FAILED_BREAKOUT)
-        self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "SUPPRESSED_BY_PRIORITY")
+        self.assertEqual(signal.setup_type, SetupType.OI_WALL_REJECTION)
+        self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "EMITTED")
+        self.engine.breakout_detector.update.assert_not_called()
 
     def test_rr_rejection_acknowledges_rejected_by_rr(self):
         bias = self._make_bias()

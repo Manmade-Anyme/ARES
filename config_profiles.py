@@ -69,7 +69,7 @@ _PER_TYPE_LEVELS_DEFAULT = {
     "EXHAUSTION_REVERSAL": SetupLevels(10.0, 18.0, 40.0),
     "TREND_CONTINUATION":  SetupLevels(25.0, 25.0, 80.0),
     "OI_WALL_REJECTION":   SetupLevels(16.0, 25.0, 40.0),
-    "FAILED_BREAKOUT":     SetupLevels(12.0, 20.0, 55.0),
+    "FAILED_BREAKOUT":     SetupLevels(16.0, 22.0, 55.0),
     "IV_GATED_BREAKOUT":   SetupLevels(30.0, 35.0, 70.0),
 }
 
@@ -119,6 +119,14 @@ class TuningConfig:
     # Points the close must travel back past the level for the deep_close
     # scored condition (TASK-175; was hardcoded 5.0).
     breakout_deep_close_pts: float = 5.0
+    # Minimum close excursion past the level (pts) required to arm BreakoutState.
+    breakout_min_excursion_pts: float = 3.0
+    # Maximum adverse VWAP distance (pts) allowed on counter-trend reversal fades.
+    breakout_max_counter_vwap_pts: float = 25.0
+    # Earliest IST wall-clock time (HH:MM) for timezone-aware breakout signals.
+    breakout_earliest_signal_ist: str = "09:45"
+    # Execution eligibility flag stamped onto FAILED_BREAKOUT signal market_context.
+    failed_breakout_execution_eligible: bool = False
     # TASK-175: stop buffers removed — SL sits exactly at the structural
     # reference (breakout level / wall strike / exhaustion candle extreme).
     # The dead breakout_resistance_proximity field (never read) was dropped.

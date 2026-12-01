@@ -152,8 +152,8 @@ class AresEngine:
         Process a single tick of data through the detection pipeline.
 
         Priority Order Rationale:
-        1. Failed Breakout (Highest Precision, stateful tracking)
-        2. OI Wall Rejection (High Precision, structural support/resistance)
+        1. OI Wall Rejection (High Precision, structural support/resistance)
+        2. Failed Breakout (High Precision, stateful tracking)
         3. Gated Trend Expansion (trend-aligned regime breakout and reclaim)
         4. Trend Continuation (trend-aligned, TASK-177)
         5. Exhaustion Reversal (Medium Precision, volume/price extreme)
@@ -314,15 +314,19 @@ class AresEngine:
             return None
 
         # 5. Run detectors in priority order
-        breakout_signal = self.breakout_detector.update(
-            candle=candle,
-            avg_volume=avg_volume,
-            iv_change_pct=iv_change_pct,
-            atm_ce_oi=atm.ce.oi if (atm and atm.ce) else None,
-            atm_ce_oi_prev=atm.ce.oi_prev if (atm and atm.ce) else None,
-            atm_pe_oi=atm.pe.oi if (atm and atm.pe) else None,
-            atm_pe_oi_prev=atm.pe.oi_prev if (atm and atm.pe) else None,
-            levels=levels,
+        breakout_signal = (
+            self.breakout_detector.update(
+                candle=candle,
+                avg_volume=avg_volume,
+                iv_change_pct=iv_change_pct,
+                atm_ce_oi=atm.ce.oi if (atm and atm.ce) else None,
+                atm_ce_oi_prev=atm.ce.oi_prev if (atm and atm.ce) else None,
+                atm_pe_oi=atm.pe.oi if (atm and atm.pe) else None,
+                atm_pe_oi_prev=atm.pe.oi_prev if (atm and atm.pe) else None,
+                levels=levels,
+            )
+            if oi_wall_candidate is None
+            else None
         )
 
         trend_expansion_signal = self.trend_expansion_detector.update(
@@ -330,19 +334,15 @@ class AresEngine:
             pdc=pdc,
             pdl=pdl,
             levels=levels,
-            allow_signal=not breakout_signal and not oi_wall_candidate,
+            allow_signal=not oi_wall_candidate and not breakout_signal,
             iv_current=atm.ce.iv if (atm and atm.ce) else None,
             strike=atm.ce.strike if (atm and atm.ce) else None,
         ) if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle) else None
 
-        if breakout_signal:
-            if oi_wall_decision.status == "QUALIFIED":
-                ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "SUPPRESSED_BY_PRIORITY")
-                self._release_terminal_oi_wall(ack)
-                self._latest_oi_wall_context = ack.telemetry.to_dict()
-            signal = breakout_signal
-        elif oi_wall_candidate:
+        if oi_wall_candidate:
             signal = oi_wall_candidate
+        elif breakout_signal:
+            signal = breakout_signal
         else:
             signal = (
                 trend_expansion_signal
@@ -421,10 +421,15 @@ class AresEngine:
                 "executable_setup_types",
                 ("OI_WALL_REJECTION", "TREND_CONTINUATION"),
             )
-            signal.market_context["execution_eligible"] = (
+            is_eligible = (
                 signal.setup_type.value in executable_setups
                 and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
             )
+            if signal.setup_type == SetupType.FAILED_BREAKOUT:
+                is_eligible = is_eligible and bool(
+                    getattr(settings, "failed_breakout_execution_eligible", False)
+                )
+            signal.market_context["execution_eligible"] = is_eligible
             self.last_signal_time = datetime.now()
 
         # 8. Return the result

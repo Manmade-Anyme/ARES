@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Tighten `FAILED_BREAKOUT` Gates & Prioritize `OI_WALL_REJECTION` (TASK-212)
+
+Addressed `FAILED_BREAKOUT` live production losses (`0/3`, `100% SL_HIT`, `-20.90` Spot pts) across `#4504`, `#7673`, and `#9516`, plus Priority #1 cannibalization of `OI_WALL_REJECTION`:
+- **Config (`config_profiles.py`)**: Updated `_PER_TYPE_LEVELS_DEFAULT["FAILED_BREAKOUT"]` to `SetupLevels(16.0, 22.0, 55.0)`; added `breakout_min_excursion_pts = 3.0`, `breakout_max_counter_vwap_pts = 25.0`, `breakout_earliest_signal_ist = "09:45"`, and `failed_breakout_execution_eligible = False` while keeping `breakout_failure_min_score = 2` (`TASK-184`).
+- **Detector (`detectors/breakout.py`)**: Enforced `>= breakout_min_excursion_pts` arming excursion, directional reversal candle body alignment, VWAP counter-trend veto (`<= breakout_max_counter_vwap_pts` when `vwap > 0`), timezone-aware `09:15–09:44 IST` opening chop suppression, and `market_context["execution_eligible"]` stamping.
+- **Engine (`engine.py`)**: Promoted `OI_WALL_REJECTION` to Priority #1 ahead of `FAILED_BREAKOUT` (`Priority #2`, evaluated only when `oi_wall_candidate is None`, removing `SUPPRESSED_BY_PRIORITY` starvation).
+- **Verification**: `tests/unit/test_task184_medium_breakout.py` passed unchanged; added `#4504`/`#7673`/`#9516` regressions in `tests/unit/test_breakout.py` and updated `tests/unit/test_per_type_levels.py` & `tests/unit/test_engine_oi_wall_entry.py` (`2,915 passed, 48 subtests passed`).
+
 ## 2026-12-01 · Production Forensics Fixes: Midday Freeze, Option SL, Opening Chop & Spot `exit_price` (TASK-20261201)
 
 Investigated live production failures across 48 Supabase trades (`ml_collection`, `ares_signals`, `trade_analytics`) and Fly.io (`ares-xzy-gq`) logs on `2026-12-01`:
