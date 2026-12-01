@@ -24,7 +24,7 @@ def lvl(price):
 
 APPROVED = {
     "EXHAUSTION_REVERSAL": (18.0, 24.0, 45.0),
-    "TREND_CONTINUATION": (25.0, 25.0, 80.0),
+    "TREND_CONTINUATION": (18.0, 22.0, 55.0),
     "OI_WALL_REJECTION": (16.0, 25.0, 40.0),
     "FAILED_BREAKOUT": (16.0, 22.0, 55.0),
     "IV_GATED_BREAKOUT": (30.0, 35.0, 70.0),

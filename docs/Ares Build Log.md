@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Harden `TREND_CONTINUATION` Opposing-Level Clearance, VWAP Extension & T1 Geometry (TASK-217)
+
+Fixed late-extension pullback chasing, unblocked opposing-wall entries, and `87.5%` T1-to-BE round-trips in `TREND_CONTINUATION` observed in live Supabase data (`n=14`, `57.1%` T1 touch rate yet `-85.15` 1-lot option pts / `-₹5,535` because `7/8` T1 hits reversed to `STOPPED_OUT_AT_BE` and `6/14` hit `25.0 pt` Spot `SL_HIT`):
+- **Optional `room_to_run` Score**: `detectors/continuation.py` treated `room_to_run` as 1 of 4 scored conditions with `continuation_min_score = 2`, allowing `strong_regime + resume_volume` to fire directly into an opposing OI wall `< 20 pts` ahead.
+- **Unbounded `near_level` VWAP Extension**: `in_pullback = True` armed near any `ResistanceLevel` (`near_level`) even `80+ pts` away from VWAP, chasing late 2-bar pauses.
+- **Wide SL & Runner Round-Trips**: `SetupLevels(25.0, 25.0, 80.0)` suffered `25.0 pt` full-SL hits and `7/8` T1 hits reversed to BE on 1-lot runner tracking.
+
+**Decisions & Changes**
+- `config_profiles.py`: Updated `_PER_TYPE_LEVELS_DEFAULT["TREND_CONTINUATION"]` to `SetupLevels(18.0, 22.0, 55.0)` (`1:1.22` R:R) and added `continuation_max_vwap_extension_pts: float = 55.0` on `TuningConfig` (inherited by both `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+- `detectors/continuation.py` (`_build_signal`): Promoted `room_to_run` to a mandatory hard gate when `levels` has an opposing level within `< settings.structural_target_min_distance_pts` (while retaining `room_to_run` in the 4-point score), added `candle.vwap > 0 and abs(candle.close - candle.vwap) > settings.continuation_max_vwap_extension_pts` rejection, and set `signal.market_context["recommended_exit_policy"] = "BOOK_FULL_AT_T1_SINGLE_LOT"`.
+- **Verification**: Updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_continuation.py`, and `tests/unit/test_task177_trend_continuation.py` with opposing-level clearance, VWAP extension boundary, and `recommended_exit_policy` engine wiring tests; full suite `python -m pytest tests/ -q` passed (`2,949 passed, 9 warnings, 48 subtests passed`).
+
 ## 2026-12-01 · Harden `OI_WALL_REJECTION` with Cooldown Re-Arming & Stale Counter-VWAP Guard (TASK-216)
 
 Hardened `OI_WALL_REJECTION` against exhausted counter-VWAP shorts (`#6363`, `-₹747.50` SL) and afternoon wall starvation:

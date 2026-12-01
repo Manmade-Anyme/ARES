@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Enforce Opposing-Level Clearance, VWAP Extension Cap & Tighter T1 Geometry on `TREND_CONTINUATION` (`TASK-217`):**
+  - **Root causes fixed**:
+    - Live Supabase data (`n=14`) showed `TREND_CONTINUATION` had the highest T1 touch rate (`8/14 = 57.1%`, `+15.15` Spot pts) yet lost `-85.15` 1-lot option pts (`-₹5,535`) because `7/8` (`87.5%`) of T1 hits reversed back to `STOPPED_OUT_AT_BE` on 1-lot runner tracking, while `6/14` hit `SL_HIT` (`25.0 pt` Spot SL = `SetupLevels(25.0, 25.0, 80.0)`).
+    - `detectors/continuation.py` armed `in_pullback = True` near any `ResistanceLevel` (`near_level`) even `80+ pts` away from VWAP, chasing shallow 2-bar pauses directly under opposing OI walls when `room_to_run` was only an optional score point (`continuation_min_score = 2` allowed `strong_regime + resume_volume` to fire straight into an opposing wall `5 pts` ahead).
+  - **Changes**:
+    - `config_profiles.py`: Tightened `_PER_TYPE_LEVELS_DEFAULT["TREND_CONTINUATION"]` from `SetupLevels(25.0, 25.0, 80.0)` to `SetupLevels(18.0, 22.0, 55.0)` (`1:1.22` R:R, cutting full-SL Spot loss by `28%` and booking T1 `3 pts` sooner); added `continuation_max_vwap_extension_pts: float = 55.0` to `TuningConfig` (inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+    - `detectors/continuation.py` (`_build_signal`): Promoted `room_to_run` to a mandatory hard gate when `levels` contains an opposing level (`min(abs(p - candle.close)) < settings.structural_target_min_distance_pts` returns `None`) while preserving `room_to_run` in the 4-point `confidence_from_score` calculation; added VWAP overextension guard blocking entries when `candle.vwap > 0` and `abs(candle.close - candle.vwap) > settings.continuation_max_vwap_extension_pts`; annotated `signal.market_context["recommended_exit_policy"] = "BOOK_FULL_AT_T1_SINGLE_LOT"`.
+  - **Tests**: Updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_continuation.py`, and `tests/unit/test_task177_trend_continuation.py` with opposing-level hard-rejection (`< 20 pts` and `== 20 pts` boundary), bullish/bearish VWAP extension (`> 55 pts`, `== 55 pts` boundary, `vwap <= 0` skip), and `recommended_exit_policy` preservation tests (`2,949 passed, 48 subtests passed`).
+
 - **Harden `OI_WALL_REJECTION` with Cooldown Re-Arming & Stale Counter-VWAP Guard (`TASK-216`):**
   - **Root causes fixed**:
     - Trade `#6363` (`2026-12-01 10:34 IST` BEARISH `25950 PE`) shorted at `25936.9` (`49.5 pts` below session VWAP `25986.4`) into a stagnant `26000 CE` wall (`+0.08%` OI change) after the down-move was already exhausted (`-₹747.50` SL); the prior VWAP guard hardcoded `1.0%` OI floor and used non-canonical config names (`oi_wall_consumed_cooldown_minutes` / `oi_wall_max_vwap_overextension_pts`).

@@ -38,6 +38,9 @@ class TestConfigFields(unittest.TestCase):
         self.assertEqual(cfg.continuation_pullback_max_candles, 10)
         self.assertEqual(cfg.continuation_resume_volume_ratio, 1.2)
         self.assertEqual(cfg.continuation_min_score, 2)
+        self.assertEqual(cfg.continuation_max_vwap_extension_pts, 55.0)
+        self.assertEqual(NON_EXPIRY_CONFIG.continuation_max_vwap_extension_pts, 55.0)
+        self.assertEqual(EXPIRY_CONFIG.continuation_max_vwap_extension_pts, 55.0)
 
     def test_expiry_enables_live_continuation(self):
         """Continuation runs on expiry too, using the faster expiry-specific
@@ -117,6 +120,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.assertEqual(signal.option_type, "CE")
         self.assertEqual(signal.trigger_price, 24115.0)  # entry is the 2nd confirming candle's close
         self.assertEqual(signal.stop_loss, 0.0)  # SL set by engine per type (TASK-185)
+        self.assertEqual(signal.market_context.get("recommended_exit_policy"), "BOOK_FULL_AT_T1_SINGLE_LOT")
         self.assertIsNone(self.det.state)  # reset after resolving
 
     def test_single_resumption_candle_does_not_fire(self):
@@ -189,6 +193,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.assertEqual(signal.direction, Direction.BEARISH)
         self.assertEqual(signal.option_type, "PE")
         self.assertEqual(signal.stop_loss, 0.0)  # SL set by engine per type (TASK-185)
+        self.assertEqual(signal.market_context.get("recommended_exit_policy"), "BOOK_FULL_AT_T1_SINGLE_LOT")
 
     def test_pullback_timeout_resets_state(self):
         n = settings.continuation_regime_min_candles
@@ -253,10 +258,10 @@ class TestContinuationStateMachine(unittest.TestCase):
         first = candle(24110.0, 24100.0, open_=24098.0, volume=50000, minute=n + 1)
         self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
 
-        # Nearby opposing resistance -> fails "room to run"; weak volume -> fails "resume volume"
-        levels = [ResistanceLevel(price=24120.0, source="OI_WALL", strength=1)]
+        # Weak volume fails "resume volume"; non-strong regime fails "strong regime" -> score 1 < 4
+        # (room_to_run is now a hard gate, so pass levels=[] to isolate score suppression).
         resume = candle(24115.0, 24100.0, open_=24108.0, volume=50000, minute=n + 2)
-        signal = self.det.update(resume, avg_volume=100000, levels=levels, pdh=self.pdh, pdl=self.pdl)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
         self.assertIsNone(signal)
         self.assertIsNone(self.det.state)  # still resets after resolving
 
@@ -281,3 +286,128 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.assertEqual(signal.confidence, "MEDIUM")
         self.assertTrue(signal.market_context["uncalibrated_high_suppressed"])
         self.assertTrue(any("[CONFIDENCE GATE]" in reason for reason in signal.reasons))
+
+    def test_opposing_level_within_min_distance_hard_rejects_bullish(self):
+        """TASK-217: opposing level < structural_target_min_distance_pts must hard-reject
+        even when strong_regime + resume_volume + shallow_pullback would pass min_score."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(2 * n)
+
+        pullback = candle(24098.0, 24100.0, open_=24105.0, low=24096.0, minute=2 * n)
+        self.det.update(pullback, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        first = candle(24110.0, 24100.0, open_=24098.0, volume=200000, minute=2 * n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        # Opposing OI wall only 5 pts overhead (< 20.0 pts)
+        levels = [ResistanceLevel(price=24120.0, source="OI_WALL", strength=2)]
+        resume = candle(24115.0, 24100.0, open_=24108.0, volume=200000, minute=2 * n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=levels, pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNone(signal)
+        self.assertIsNone(self.det.state)
+
+    def test_opposing_level_within_min_distance_hard_rejects_bearish(self):
+        """TASK-217: bearish continuation must hard-reject when opposing support is < 20 pts below."""
+        pdh, pdl = 24200.0, 23900.0
+        n = settings.continuation_regime_min_candles
+        for i in range(2 * n):
+            self.det.update(candle(24010.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+                            pdh=pdh, pdl=pdl)
+
+        pullback = candle(24055.0, 24050.0, open_=24045.0, high=24060.0, low=24044.0, minute=2 * n)
+        self.det.update(pullback, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+
+        first = candle(24040.0, 24050.0, open_=24048.0, volume=200000, minute=2 * n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+
+        levels = [ResistanceLevel(price=24015.0, source="OI_WALL", strength=2)]
+        resume = candle(24030.0, 24050.0, open_=24038.0, volume=200000, minute=2 * n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=levels, pdh=pdh, pdl=pdl)
+        self.assertIsNone(signal)
+        self.assertIsNone(self.det.state)
+
+    def test_opposing_level_at_min_distance_boundary_allowed(self):
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n)
+
+        pullback = candle(24098.0, 24100.0, open_=24105.0, low=24096.0, minute=n)
+        self.det.update(pullback, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        first = candle(24110.0, 24100.0, open_=24098.0, volume=150000, minute=n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        levels = [ResistanceLevel(price=24115.0 + settings.structural_target_min_distance_pts, source="OI_WALL", strength=2)]
+        resume = candle(24115.0, 24100.0, open_=24108.0, volume=150000, minute=n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=levels, pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.market_context.get("recommended_exit_policy"), "BOOK_FULL_AT_T1_SINGLE_LOT")
+
+    def test_vwap_extension_above_max_hard_rejects_bullish(self):
+        """TASK-217: block entries extended > continuation_max_vwap_extension_pts from VWAP."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24180.0, vwap=24100.0)
+
+        near_lvl = [ResistanceLevel(price=24178.0, source="SUPPORT", strength=1)]
+        pullback = candle(24175.0, 24100.0, open_=24180.0, low=24173.0, minute=n)
+        self.det.update(pullback, avg_volume=100000, levels=near_lvl, pdh=self.pdh, pdl=self.pdl)
+        self.assertTrue(self.det.state.in_pullback)
+
+        first = candle(24177.0, 24100.0, open_=24174.0, volume=150000, minute=n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        resume = candle(24180.0, 24100.0, open_=24176.0, volume=150000, minute=n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNone(signal)
+        self.assertIsNone(self.det.state)
+
+    def test_vwap_extension_above_max_hard_rejects_bearish(self):
+        """TASK-217: symmetric bearish VWAP extension > continuation_max_vwap_extension_pts guard."""
+        pdh, pdl = 24200.0, 23900.0
+        n = settings.continuation_regime_min_candles
+        for i in range(n):
+            self.det.update(candle(23960.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+                            pdh=pdh, pdl=pdl)
+
+        near_lvl = [ResistanceLevel(price=23965.0, source="RESISTANCE", strength=1)]
+        pullback = candle(23966.0, 24050.0, open_=23960.0, high=23970.0, low=23964.0, minute=n)
+        self.det.update(pullback, avg_volume=100000, levels=near_lvl, pdh=pdh, pdl=pdl)
+        self.assertTrue(self.det.state.in_pullback)
+
+        first = candle(23962.0, 24050.0, open_=23966.0, volume=150000, minute=n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+
+        resume = candle(23960.0, 24050.0, open_=23963.0, volume=150000, minute=n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        self.assertIsNone(signal)
+        self.assertIsNone(self.det.state)
+
+    def test_vwap_extension_at_boundary_allowed(self):
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24150.0, vwap=24100.0)
+
+        near_lvl = [ResistanceLevel(price=24150.0, source="SUPPORT", strength=1)]
+        pullback = candle(24152.0, 24100.0, open_=24156.0, low=24148.0, minute=n)
+        self.det.update(pullback, avg_volume=100000, levels=near_lvl, pdh=self.pdh, pdl=self.pdl)
+
+        first = candle(24153.0, 24100.0, open_=24149.0, volume=150000, minute=n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        # Exactly 55.0 pts above VWAP (<= continuation_max_vwap_extension_pts)
+        resume = candle(24155.0, 24100.0, open_=24152.0, volume=150000, minute=n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNotNone(signal)
+
+    def test_vwap_extension_skipped_when_vwap_non_positive(self):
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24150.0, vwap=0.0)
+
+        near_lvl = [ResistanceLevel(price=24150.0, source="SUPPORT", strength=1)]
+        pullback = candle(24150.0, 0.0, open_=24154.0, low=24148.0, minute=n)
+        self.det.update(pullback, avg_volume=100000, levels=near_lvl, pdh=self.pdh, pdl=self.pdl)
+
+        first = candle(24152.0, 0.0, open_=24149.0, volume=150000, minute=n + 1)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+
+        resume = candle(24155.0, 0.0, open_=24151.0, volume=150000, minute=n + 2)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNotNone(signal)

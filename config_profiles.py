@@ -67,7 +67,7 @@ class SetupLevels:
 #                          SL   T1   T2fb
 _PER_TYPE_LEVELS_DEFAULT = {
     "EXHAUSTION_REVERSAL": SetupLevels(18.0, 24.0, 45.0),
-    "TREND_CONTINUATION":  SetupLevels(25.0, 25.0, 80.0),
+    "TREND_CONTINUATION":  SetupLevels(18.0, 22.0, 55.0),
     "OI_WALL_REJECTION":   SetupLevels(16.0, 25.0, 40.0),
     "FAILED_BREAKOUT":     SetupLevels(16.0, 22.0, 55.0),
     "IV_GATED_BREAKOUT":   SetupLevels(30.0, 35.0, 70.0),
@@ -217,6 +217,7 @@ class TuningConfig:
     continuation_pullback_max_candles: int = 10
     continuation_resume_volume_ratio: float = 1.2
     continuation_min_score: int = 2
+    continuation_max_vwap_extension_pts: float = 55.0
 
     # IV-Gated Dynamic Breakout Detector
     iv_breakout_enabled: bool = False
