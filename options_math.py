@@ -8,6 +8,7 @@ from typing import Any, Iterable, Optional, Tuple
 
 from config import settings
 from config_profiles import TuningConfig
+from fetchers import get_dhan_executor
 from models import AresSignal, OptionGreeks, OptionOrderBracket
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -86,7 +87,11 @@ def calculate_affordable_lots(capital: float, premium: float, lot_size: int) -> 
 async def fetch_dhan_capital(dhan_client: Any) -> Optional[float]:
     """Return actual finite balance, preserving zero; never use an unverified default."""
     try:
-        response = await asyncio.to_thread(dhan_client.get_fund_limits)
+        loop = asyncio.get_running_loop()
+        response = await asyncio.wait_for(
+            loop.run_in_executor(get_dhan_executor(), dhan_client.get_fund_limits),
+            timeout=10.0,
+        )
         if not isinstance(response, dict) or response.get('status') != 'success':
             return None
         data = response.get('data')

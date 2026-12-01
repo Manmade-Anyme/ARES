@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta
 from statistics import mean
 from typing import Optional, List, Dict, Any
 
 from models import OHLCVCandle, ATMStrikes, AresSignal, ResistanceLevel, Direction, SetupType, OIWallBias, OIWallEntryDecision
 from config import settings
+from oi_watch_context import IST
 from detectors.breakout import FailedBreakoutDetector
 from detectors.oi_wall import OIWallDetector
 from detectors.oi_wall_entry import OIWallEntryFilter
@@ -15,8 +16,6 @@ from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
-
-_IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _parse_ist_time(value: Any) -> Optional[time]:
@@ -32,7 +31,7 @@ def _parse_ist_time(value: Any) -> Optional[time]:
 
 def _candle_ist_time(ts: datetime) -> time:
     """Return IST wall-clock time for naive (assumed IST) or timezone-aware candle timestamps."""
-    aware = ts.replace(tzinfo=_IST) if ts.tzinfo is None else ts.astimezone(_IST)
+    aware = ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
     return aware.time()
 
 

@@ -1,15 +1,14 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from dataclasses import replace
 from typing import Optional, List, Dict, Any, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
 from config import settings
-
-_IST = timezone(timedelta(hours=5, minutes=30))
+from oi_watch_context import IST
 
 
 def _normalize_ist_timestamp(ts: datetime) -> datetime:
     """Normalize naive (assumed IST) or aware timestamps to IST for elapsed comparisons."""
-    return ts.replace(tzinfo=_IST) if ts.tzinfo is None else ts.astimezone(_IST)
+    return ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
 
 
 class OIWallEntryFilter:

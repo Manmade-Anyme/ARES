@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import time as pytime
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from models import (
     OptionRow,
     SetupType,
 )
-from options_math import attach_options_sizing, build_option_bracket
+from options_math import attach_options_sizing, build_option_bracket, fetch_dhan_capital
 from tests.unit.test_option_atr_lifecycle_comprehensive import (
     _make_pm,
     _make_signal,
@@ -293,44 +294,218 @@ async def test_sleep_with_tick_exits_wall_clock_bound_even_when_callback_sleeps(
 
 
 @pytest.mark.asyncio
-async def test_live_poll_loop_wraps_oi_fetcher_calls_with_wait_for_timeout():
-    import inspect
+async def test_live_poll_loop_times_out_hung_oi_chain_and_recovers_next_cycle(monkeypatch):
     import main
 
-    source = inspect.getsource(main.run)
-    assert "asyncio.wait_for(oi_fetcher.get_nearest_expiry(), timeout=15" in source
-    assert "asyncio.wait_for(\n                        oi_fetcher.fetch_chain(spot, expiry=expiry_date), timeout=15" in source or \
-           "asyncio.wait_for(oi_fetcher.fetch_chain(spot, expiry=expiry_date), timeout=15" in source
+    engine = MagicMock()
+    engine.tick.return_value = None
+    engine.candle_buffer = []
+    engine.latest_oi_wall_context = None
+
+    candle_1 = _make_candle(datetime(2026, 12, 1, 10, 0, tzinfo=IST), 25900.0, 25910.0, 25895.0, 25905.0)
+    candle_2 = _make_candle(datetime(2026, 12, 1, 10, 1, tzinfo=IST), 25905.0, 25915.0, 25900.0, 25910.0)
+    price = MagicMock()
+    price.fetch_latest_candle = AsyncMock(side_effect=[candle_1, candle_2, None])
+    price.fetch_previous_day_ohlc = AsyncMock(return_value=(26000.0, 25800.0))
+    price.fetch_previous_day_context = AsyncMock(return_value=(26000.0, 25800.0, 25900.0))
+    price.watch_candles = []
+
+    real_sleep = asyncio.sleep
+    chain_calls = 0
+
+    async def flaky_fetch_chain(spot, expiry=None):
+        nonlocal chain_calls
+        chain_calls += 1
+        if chain_calls == 1:
+            await real_sleep(0.5)
+        return _make_atm(spot), []
+
+    oi = MagicMock()
+    oi.get_nearest_expiry = AsyncMock(return_value="2026-12-03")
+    oi.fetch_chain = AsyncMock(side_effect=flaky_fetch_chain)
+
+    positions = MagicMock()
+    positions.active_trades = []
+    positions._option_execution_route_trades = []
+    positions.update_trades = AsyncMock(return_value=[])
+    positions.flush_pending_trade_updates = AsyncMock(return_value=True)
+    positions.heal_stranded_option_exits = AsyncMock(return_value=[])
+
+    collector = MagicMock()
+    collector.check_table_exists.return_value = False
+    collector.snapshot = AsyncMock()
+    collector.stats = {"total_snapshots": 0, "signals_recorded": 0}
+
+    feed = MagicMock()
+    feed.is_active = False
+
+    run_settings = MagicMock()
+    run_settings.poll_interval_seconds = 1
+    run_settings.tick_exit_check_interval_seconds = 1
+    run_settings.trend_expansion_enabled = False
+    run_settings.candle_buffer_size = 30
+    run_settings.oi_wall_min_oi = 4_000_000
+
+    clock = MagicMock()
+    clock.now.side_effect = [
+        datetime(2026, 12, 1, 10, 0),
+        datetime(2026, 12, 1, 10, 1),
+        datetime(2026, 12, 1, 15, 40),
+    ]
+    errors = AsyncMock()
+
+    for name, instance in {
+        "AresEngine": engine, "PriceFetcher": price, "OIFetcher": oi,
+        "LevelFetcher": MagicMock(), "Storage": MagicMock(),
+        "PositionManager": positions, "SignalDispatcher": MagicMock(on_snapshot=AsyncMock()),
+        "OrderManager": MagicMock(), "MLCollector": collector,
+        "TickFeed": feed, "SignalPredictor": MagicMock(),
+        "PredictionLogger": MagicMock(),
+    }.items():
+        monkeypatch.setattr(main, name, MagicMock(return_value=instance))
+
+    real_wait_for = asyncio.wait_for
+    observed_timeouts = []
+
+    async def fast_wait_for(coro, timeout=None):
+        observed_timeouts.append(timeout)
+        return await real_wait_for(coro, timeout=0.05 if timeout == 15.0 else timeout)
+
+    monkeypatch.setattr(main, "settings", run_settings)
+    monkeypatch.setattr(main, "datetime", clock)
+    monkeypatch.setattr(main, "_session_now", lambda: datetime(2026, 12, 1, 10, 0))
+    monkeypatch.setattr(main, "load_dhan_credentials_from_supabase", MagicMock())
+    monkeypatch.setattr(main, "is_expiry_day_from_api", AsyncMock(return_value=False))
+    monkeypatch.setattr(main, "send_startup_alert", AsyncMock())
+    monkeypatch.setattr(main, "send_error_alert", errors)
+    monkeypatch.setattr(main, "initialize_oi_watch_outbox", AsyncMock(return_value=None))
+    monkeypatch.setattr(main, "dispatch_oi_wall_watch_alerts", AsyncMock())
+    monkeypatch.setattr(main, "print_banner", MagicMock())
+    monkeypatch.setattr(main.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(main.asyncio, "wait_for", fast_wait_for)
+
+    await main.run()
+
+    assert 15.0 in observed_timeouts
+    assert chain_calls == 2
+    assert engine.tick.call_count == 1
+    errors.assert_awaited_once_with("Fetch cycle error - TimeoutError")
 
 
-def test_dhan_fetchers_use_dedicated_bounded_executor():
+@pytest.mark.asyncio
+async def test_fetch_dhan_capital_uses_dhan_executor_and_times_out_safely(monkeypatch):
+    import options_math
     from fetchers import get_dhan_executor
-    import inspect
-    import fetchers.oi_fetcher as oi_mod
-    import fetchers.price_fetcher as price_mod
+
+    calls = []
+    real_executor = get_dhan_executor()
+    loop = asyncio.get_running_loop()
+    real_run_in_executor = loop.run_in_executor
+
+    def spy_run_in_executor(executor, func, *args):
+        calls.append(executor)
+        return real_run_in_executor(executor, func, *args)
+
+    monkeypatch.setattr(loop, "run_in_executor", spy_run_in_executor)
+
+    client = MagicMock()
+    client.get_fund_limits.return_value = {"status": "success", "data": {"availabelBalance": 50000.0}}
+    bal = await fetch_dhan_capital(client)
+    assert bal == 50000.0
+    assert calls == [real_executor]
+
+    real_wait_for = asyncio.wait_for
+    monkeypatch.setattr(
+        options_math.asyncio,
+        "wait_for",
+        lambda coro, timeout=None: real_wait_for(coro, timeout=0.05),
+    )
+    slow_client = MagicMock()
+    slow_client.get_fund_limits.side_effect = lambda: (pytime.sleep(0.3), {"status": "success"})[1]
+    assert await fetch_dhan_capital(slow_client) is None
+
+
+def test_dhan_fetchers_use_dedicated_bounded_executor(monkeypatch):
+    from fetchers import get_dhan_executor
+    from fetchers.oi_fetcher import OIFetcher
+    from fetchers.price_fetcher import PriceFetcher
 
     ex = get_dhan_executor()
     assert isinstance(ex, ThreadPoolExecutor)
     assert ex._max_workers == 4
     assert ex._thread_name_prefix == "ares-dhan"
 
-    oi_src = inspect.getsource(oi_mod)
-    price_src = inspect.getsource(price_mod)
-    assert "run_in_executor(\n                    None," not in oi_src
-    assert "run_in_executor(None," not in price_src
-    assert "get_dhan_executor()" in oi_src
-    assert "get_dhan_executor()" in price_src
+    async def _exercise():
+        loop = asyncio.get_running_loop()
+        used_executors = []
+        real_run = loop.run_in_executor
+
+        def spy_run(executor, func, *args):
+            used_executors.append(executor)
+            return real_run(executor, func, *args)
+
+        monkeypatch.setattr(loop, "run_in_executor", spy_run)
+
+        oi = OIFetcher.__new__(OIFetcher)
+        oi._cached_expiry = None
+        oi._last_expiry_fetch_date = None
+        oi.dhan = MagicMock()
+        oi.dhan.expiry_list.return_value = {"status": "success", "data": {"data": ["2026-12-03"]}}
+        assert await oi.get_nearest_expiry() == "2026-12-03"
+
+        pf = PriceFetcher.__new__(PriceFetcher)
+        pf.dhan = MagicMock()
+        pf.dhan.historical_daily_data.return_value = {
+            "status": "success",
+            "data": {"high": [26000.0], "low": [25800.0], "close": [25900.0], "timestamp": [1733000000]},
+        }
+        await pf.fetch_previous_day_context()
+        assert used_executors == [ex, ex]
+
+    asyncio.run(_exercise())
 
 
-def test_supabase_clients_configure_10s_postgrest_timeout():
-    import inspect
-    import storage
+def test_supabase_clients_configure_10s_postgrest_timeout_and_http1(monkeypatch):
+    import httpx
+    from supabase._sync.client import create_client as real_create_client
+    import storage as storage_mod
     import ml_signal.collector as collector_mod
-    import quote_service
+    import quote_service as quote_mod
 
-    assert "postgrest_client_timeout=10" in inspect.getsource(storage)
-    assert "postgrest_client_timeout=10" in inspect.getsource(collector_mod)
-    assert "postgrest_client_timeout=10" in inspect.getsource(quote_service)
+    recorded_options = []
+
+    def spy_create_client(url, key, **kwargs):
+        recorded_options.append((url, kwargs.get("options")))
+        return real_create_client(url, key, **kwargs)
+
+    monkeypatch.setattr(storage_mod, "create_client", spy_create_client)
+    monkeypatch.setattr(collector_mod, "create_client", spy_create_client)
+    monkeypatch.setattr("supabase.create_client", spy_create_client)
+    monkeypatch.setattr(storage_mod.settings, "supabase_url", "https://example.supabase.co")
+    monkeypatch.setattr(storage_mod.settings, "supabase_key", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiJ9.sig")
+    monkeypatch.setattr(storage_mod.settings, "supabase_service_role_key", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZSJ9.sig")
+
+    s = storage_mod.Storage()
+    ml = collector_mod.MLCollector(storage_mod.settings.supabase_url, storage_mod.settings.supabase_key)
+
+    quote_mod._global_quote_service = None
+    monkeypatch.setattr(storage_mod, "get_supabase_client", MagicMock(side_effect=RuntimeError("force fallback")))
+    qs = quote_mod.get_quote_service()
+    quote_mod._global_quote_service = None
+
+    assert len(recorded_options) == 3
+    for _url, opts in recorded_options:
+        assert opts is not None
+        assert opts.postgrest_client_timeout == 10
+
+    for client in (s.supabase, ml.supabase, qs.supabase):
+        session = client.postgrest.session
+        try:
+            assert isinstance(session, httpx.Client)
+            assert session._transport._pool._http2 is False
+            assert session.timeout == httpx.Timeout(10.0, connect=10.0)
+        finally:
+            session.close()
 
 
 # ---------------------------------------------------------------------------
@@ -425,17 +600,11 @@ def test_deep_itm_strike_guard_rejects_far_strikes_even_with_stale_row_spot():
     assert bracket.rejection_reason == "INVALID_DATA"
 
     # attach_options_sizing must also not overwrite strike_to_trade with out-of-window strike
-    fake_bracket = replace_bracket_strike(bracket, 27950)
+    fake_bracket = replace(bracket, strike=27950)
     attach_options_sizing(sig, fake_bracket, NON_EXPIRY_CONFIG)
     assert abs(sig.strike_to_trade - sig.trigger_price) <= (
         NON_EXPIRY_CONFIG.options_max_atm_strikes * NON_EXPIRY_CONFIG.strike_interval
     )
-
-
-def replace_bracket_strike(bracket, strike):
-    from dataclasses import replace
-
-    return replace(bracket, strike=strike)
 
 
 # ---------------------------------------------------------------------------

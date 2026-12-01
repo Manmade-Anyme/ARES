@@ -1691,17 +1691,17 @@ async def run(shutdown_started=None):
                     last_error_msg = None
                 
             except Exception as e:
-                error_str = str(e).lower()
-                current_error = str(e)
-            
+                current_error = str(e) or type(e).__name__
+                error_str = current_error.lower()
+
                 if finalizing:
-                    logger.warning("Final completed-bar drain failed: %s", e)
-                    await send_error_alert(f"Final completed-bar drain failed: {e}")
+                    logger.warning("Final completed-bar drain failed: %s", current_error)
+                    await send_error_alert(f"Final completed-bar drain failed: {current_error}")
                 elif "401" in error_str or "auth" in error_str:
                     print(f"{R}[{now.strftime('%H:%M:%S')}] ❌ ERROR: Dhan API Authentication failed.{RESET}")
-                    print(f"   {W}Details: {e}{RESET}")
+                    print(f"   {W}Details: {current_error}{RESET}")
                     print(f"   {W}Action : Reloading credentials from Supabase...{RESET}")
-                
+
                     try:
                         load_dhan_credentials_from_supabase()
                         from dhanhq import DhanContext, dhanhq
@@ -1714,19 +1714,19 @@ async def run(shutdown_started=None):
                         print(f"{G}   [+] Credentials reloaded successfully.{RESET}")
                     except Exception as reload_err:
                         print(f"{R}   [!] Supabase credentials reload failed: {reload_err}{RESET}")
-                
+
                     if last_error_msg != current_error:
-                        await send_error_alert(f"Dhan API Authentication failed: {e}")
+                        await send_error_alert(f"Dhan API Authentication failed: {current_error}")
                         last_error_msg = current_error
-                    
+
                     retry_delay = _close_bounded_delay(60)
                     if retry_delay > 0:
                         print(f"   {Y}Retrying in {retry_delay:g}s...\n{RESET}")
                         await asyncio.sleep(retry_delay)
                 else:
-                    print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ Warning: Fetch cycle error - {e}{RESET}")
+                    print(f"{Y}[{now.strftime('%H:%M:%S')}] ⚠️ Warning: Fetch cycle error - {current_error}{RESET}")
                     if last_error_msg != current_error:
-                        await send_error_alert(f"Fetch cycle error - {e}")
+                        await send_error_alert(f"Fetch cycle error - {current_error}")
                         last_error_msg = current_error
                     if (
                         not candle_fetched
