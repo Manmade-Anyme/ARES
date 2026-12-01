@@ -1,8 +1,13 @@
 import pytest
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from models import OHLCVCandle, ResistanceLevel, Direction
+from config import settings
+from config_profiles import NON_EXPIRY_CONFIG
+from engine import AresEngine
+from models import ATMStrikes, OptionRow, OHLCVCandle, ResistanceLevel, Direction
 from detectors.exhaustion import ExhaustionDetector
 from execution.order_manager import OrderManager
 from execution.signal_dispatch import SignalDispatcher
@@ -319,3 +324,64 @@ async def test_exhaustion_execution_eligible_false_skipped_by_dispatcher(exhaust
     dispatched = await dispatcher.dispatch(signal, spot=signal.trigger_price, full_chain=[])
     assert dispatched is False
     assert signal.trade_binding_status == "NON_EXECUTABLE_SETUP"
+
+
+def test_engine_honors_exhaustion_execution_eligible():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    ts = datetime(2026, 12, 1, 11, 0, tzinfo=ist)
+    engine = AresEngine()
+    for _ in range(20):
+        engine.exhaustion_detector.volume_history.append(100000)
+        engine.exhaustion_detector.close_history.append(25000.0)
+
+    candle = OHLCVCandle(
+        timestamp=ts,
+        open=25030.0,
+        high=25070.0,
+        low=25025.0,
+        close=25031.0,
+        volume=1000000,
+        vwap=25000.0,
+    )
+    atm = ATMStrikes(
+        spot_price=25031.0,
+        ce=OptionRow(strike=25050, option_type="CE", ltp=120.0, iv=20.0, oi=1000000),
+        pe=OptionRow(strike=25050, option_type="PE", ltp=115.0, iv=20.0, oi=1000000),
+    )
+    engine.iv_buffer.append(15.0)
+
+    try:
+        # 1) Even if EXHAUSTION_REVERSAL is added to executable_setup_types,
+        #    exhaustion_execution_eligible=False keeps it non-executable.
+        settings.apply_profile(
+            replace(
+                NON_EXPIRY_CONFIG,
+                executable_setup_types=("OI_WALL_REJECTION", "TREND_CONTINUATION", "EXHAUSTION_REVERSAL"),
+                exhaustion_execution_eligible=False,
+            )
+        )
+        with patch.object(engine.oi_wall_detector, "update", return_value=None), \
+             patch.object(engine.breakout_detector, "update", return_value=None), \
+             patch.object(engine.trend_expansion_detector, "update", return_value=None), \
+             patch.object(engine.continuation_detector, "update", return_value=None), \
+             patch.object(engine.iv_breakout_detector, "update", return_value=None):
+            out_disabled = engine.tick(candle, [], atm, 0.0, [])
+        assert out_disabled is not None
+        assert out_disabled.market_context["execution_eligible"] is False
+
+        # 2) Flipping exhaustion_execution_eligible=True enables it without
+        #    needing a duplicate edit to executable_setup_types.
+        engine.last_signal_time = None
+        settings.apply_profile(
+            replace(NON_EXPIRY_CONFIG, exhaustion_execution_eligible=True)
+        )
+        with patch.object(engine.oi_wall_detector, "update", return_value=None), \
+             patch.object(engine.breakout_detector, "update", return_value=None), \
+             patch.object(engine.trend_expansion_detector, "update", return_value=None), \
+             patch.object(engine.continuation_detector, "update", return_value=None), \
+             patch.object(engine.iv_breakout_detector, "update", return_value=None):
+            out_enabled = engine.tick(candle, [], atm, 0.0, [])
+        assert out_enabled is not None
+        assert out_enabled.market_context["execution_eligible"] is True
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
