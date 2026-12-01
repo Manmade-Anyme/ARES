@@ -118,7 +118,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         self.engine.oi_wall_filter.update.assert_called_once()
         self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "SUPPRESSED_BY_COOLDOWN")
 
-    def test_advances_during_breakout_priority_and_acknowledges_suppressed(self):
+    def test_oi_wall_takes_priority_over_failed_breakout(self):
         bias = self._make_bias()
         decision = self._make_decision(status="QUALIFIED", bias=bias)
 
@@ -140,7 +140,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         self.engine.oi_wall_detector.update = MagicMock(return_value=bias)
         self.engine.oi_wall_filter.update = MagicMock(return_value=decision)
         self.engine.oi_wall_filter.acknowledge = MagicMock(
-            return_value=self._make_decision(status="WAITING", bias=bias)
+            return_value=self._make_decision(status="CONSUMED", bias=bias)
         )
         self.engine.breakout_detector.update = MagicMock(return_value=breakout_sig)
 
@@ -149,8 +149,43 @@ class TestEngineOIWallEntry(unittest.TestCase):
         signal = self.engine.tick(candle, [], atm, 0.0, [])
 
         self.assertIsNotNone(signal)
-        self.assertEqual(signal.setup_type, SetupType.FAILED_BREAKOUT)
-        self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "SUPPRESSED_BY_PRIORITY")
+        self.assertEqual(signal.setup_type, SetupType.OI_WALL_REJECTION)
+        self.engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "EMITTED")
+        self.engine.breakout_detector.update.assert_called_once()
+
+    def test_failed_breakout_execution_eligible_toggle(self):
+        breakout_sig = AresSignal(
+            setup_type=SetupType.FAILED_BREAKOUT,
+            direction=Direction.BEARISH,
+            trigger_price=24070.0,
+            entry_zone=(24065.0, 24075.0),
+            stop_loss=24086.0,
+            target_1=24048.0,
+            target_2=24015.0,
+            confidence="HIGH",
+            reasons=["Breakout failed"],
+            timestamp=self.t0,
+            strike_to_trade=24050,
+            option_type="PE",
+        )
+        self.engine.oi_wall_detector.update = MagicMock(return_value=None)
+        self.engine.oi_wall_filter.update = MagicMock(return_value=self._make_decision(status="NO_WALL"))
+        self.engine.breakout_detector.update = MagicMock(return_value=breakout_sig)
+
+        candle = self._make_candle(24070.0)
+        atm = self._make_atm(24070.0)
+
+        # Default False stamps execution_eligible=False
+        sig_disabled = self.engine.tick(candle, [], atm, 0.0, [])
+        self.assertIsNotNone(sig_disabled)
+        self.assertIs(sig_disabled.market_context["execution_eligible"], False)
+
+        # Toggling failed_breakout_execution_eligible=True enables execution directly
+        self.engine.clear_cooldown()
+        with patch.object(settings, "failed_breakout_execution_eligible", True):
+            sig_enabled = self.engine.tick(candle, [], atm, 0.0, [])
+        self.assertIsNotNone(sig_enabled)
+        self.assertIs(sig_enabled.market_context["execution_eligible"], True)
 
     def test_rr_rejection_acknowledges_rejected_by_rr(self):
         bias = self._make_bias()

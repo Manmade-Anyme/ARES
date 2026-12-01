@@ -11,8 +11,16 @@ Fixed 3 production defects in `EXHAUSTION_REVERSAL` observed in live Supabase `a
 
 **Decisions & Changes**
 - Widened `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` to `SetupLevels(18.0, 24.0, 45.0)` and added `exhaustion_min_extension_pts = 30.0`, `exhaustion_min_wick_ratio = 0.30`, `exhaustion_min_score = 2`, and `exhaustion_execution_eligible = False` to `TuningConfig` in `config_profiles.py` (inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
-- Updated `ExhaustionDetector` (`detectors/exhaustion.py`) to maintain `close_history` alongside `volume_history` with session-date reset, qualify `BEARISH` only when `(candle.high - anchor) >= 30.0` and `upper_wick / range >= 0.30`, qualify `BULLISH` only when `(anchor - candle.low) >= 30.0` and `lower_wick / range >= 0.30` (using session VWAP or rolling mean close fallback), reject `score < 2`, and stamp `market_context["execution_eligible"]`.
-- Added `#5645` / `#9340` replay regressions and `SignalDispatcher` skip verification in `tests/unit/test_exhaustion.py`; updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_config_profiles.py`, and `tests/unit/test_task175_sl_config_obs.py`. Full suite: `2913 passed`.
+- Updated `ExhaustionDetector` (`detectors/exhaustion.py`) to maintain `close_history` alongside `volume_history` with session-date reset, qualify `BEARISH` only when `(candle.high - anchor) >= 30.0` and `upper_wick / range >= 0.30`, qualify `BULLISH` only when `(anchor - candle.low) >= 30.0` and `lower_wick / range >= 0.30` (using session VWAP or rolling mean close fallback), reject `score < 2`, and stamp `market_context["execution_eligible"]`; updated `AresEngine.tick` (`engine.py`) to honor `exhaustion_execution_eligible`.
+- Added `#5645` / `#9340` replay regressions, `SignalDispatcher` skip check, and `AresEngine` eligibility test in `tests/unit/test_exhaustion.py`; updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_config_profiles.py`, and `tests/unit/test_task175_sl_config_obs.py`.
+
+## 2026-12-01 · Tighten `FAILED_BREAKOUT` Gates & Prioritize `OI_WALL_REJECTION` (TASK-212)
+
+Addressed `FAILED_BREAKOUT` live production losses (`0/3`, `100% SL_HIT`, `-20.90` Spot pts) across `#4504`, `#7673`, and `#9516`, plus Priority #1 cannibalization of `OI_WALL_REJECTION`:
+- **Config (`config_profiles.py`)**: Updated `_PER_TYPE_LEVELS_DEFAULT["FAILED_BREAKOUT"]` to `SetupLevels(16.0, 22.0, 55.0)`; added `breakout_min_excursion_pts = 3.0`, `breakout_max_counter_vwap_pts = 25.0`, `breakout_earliest_signal_ist = "09:45"`, and `failed_breakout_execution_eligible = False` while keeping `breakout_failure_min_score = 2` (`TASK-184`).
+- **Detector (`detectors/breakout.py`)**: Enforced `>= breakout_min_excursion_pts` arming excursion, directional reversal candle body alignment, VWAP counter-trend veto (`<= breakout_max_counter_vwap_pts` when `vwap > 0`), timezone-aware `09:15–09:44 IST` opening chop suppression, and `market_context["execution_eligible"]` stamping.
+- **Engine (`engine.py`)**: Promoted `OI_WALL_REJECTION` to Priority #1 ahead of `FAILED_BREAKOUT` (`Priority #2`, evaluated only when `oi_wall_candidate is None`, removing `SUPPRESSED_BY_PRIORITY` starvation).
+- **Verification**: `tests/unit/test_task184_medium_breakout.py` passed unchanged; added `#4504`/`#7673`/`#9516` regressions in `tests/unit/test_breakout.py` and updated `tests/unit/test_per_type_levels.py` & `tests/unit/test_engine_oi_wall_entry.py` (`2,915 passed, 48 subtests passed`).
 
 ## 2026-12-01 · Production Forensics Fixes: Midday Freeze, Option SL, Opening Chop & Spot `exit_price` (TASK-20261201)
 
