@@ -7,7 +7,7 @@ from typing import Optional, List, Dict, Any
 
 from models import OHLCVCandle, ATMStrikes, AresSignal, ResistanceLevel, Direction, SetupType, OIWallBias, OIWallEntryDecision
 from config import settings
-from oi_watch_context import IST
+from oi_watch_context import IST, parse_ist_time as _parse_ist_time
 from detectors.breakout import FailedBreakoutDetector
 from detectors.oi_wall import OIWallDetector
 from detectors.oi_wall_entry import OIWallEntryFilter
@@ -16,17 +16,6 @@ from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
-
-
-def _parse_ist_time(value: Any) -> Optional[time]:
-    """Parse HH:MM config string into a datetime.time, or None when invalid/disabled."""
-    if not isinstance(value, str) or ":" not in value:
-        return None
-    parts = value.strip().split(":", 1)
-    try:
-        return time(int(parts[0]), int(parts[1]))
-    except (TypeError, ValueError):
-        return None
 
 
 def _candle_ist_time(ts: datetime) -> time:
@@ -152,8 +141,8 @@ class AresEngine:
         Process a single tick of data through the detection pipeline.
 
         Priority Order Rationale:
-        1. Failed Breakout (Highest Precision, stateful tracking)
-        2. OI Wall Rejection (High Precision, structural support/resistance)
+        1. OI Wall Rejection (High Precision, structural support/resistance)
+        2. Failed Breakout (High Precision, stateful tracking)
         3. Gated Trend Expansion (trend-aligned regime breakout and reclaim)
         4. Trend Continuation (trend-aligned, TASK-177)
         5. Exhaustion Reversal (Medium Precision, volume/price extreme)
@@ -313,7 +302,7 @@ class AresEngine:
                 self._latest_oi_wall_context = ack.telemetry.to_dict()
             return None
 
-        # 5. Run detectors in priority order
+        # 5. Run detectors in priority order (always advance breakout state to avoid clock drift)
         breakout_signal = self.breakout_detector.update(
             candle=candle,
             avg_volume=avg_volume,
@@ -330,19 +319,15 @@ class AresEngine:
             pdc=pdc,
             pdl=pdl,
             levels=levels,
-            allow_signal=not breakout_signal and not oi_wall_candidate,
+            allow_signal=not oi_wall_candidate and not breakout_signal,
             iv_current=atm.ce.iv if (atm and atm.ce) else None,
             strike=atm.ce.strike if (atm and atm.ce) else None,
         ) if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle) else None
 
-        if breakout_signal:
-            if oi_wall_decision.status == "QUALIFIED":
-                ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "SUPPRESSED_BY_PRIORITY")
-                self._release_terminal_oi_wall(ack)
-                self._latest_oi_wall_context = ack.telemetry.to_dict()
-            signal = breakout_signal
-        elif oi_wall_candidate:
+        if oi_wall_candidate:
             signal = oi_wall_candidate
+        elif breakout_signal:
+            signal = breakout_signal
         else:
             signal = (
                 trend_expansion_signal
@@ -421,10 +406,17 @@ class AresEngine:
                 "executable_setup_types",
                 ("OI_WALL_REJECTION", "TREND_CONTINUATION"),
             )
-            signal.market_context["execution_eligible"] = (
-                signal.setup_type.value in executable_setups
-                and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
-            )
+            if signal.setup_type == SetupType.FAILED_BREAKOUT:
+                is_eligible = (
+                    bool(getattr(settings, "failed_breakout_execution_eligible", False))
+                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                )
+            else:
+                is_eligible = (
+                    signal.setup_type.value in executable_setups
+                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                )
+            signal.market_context["execution_eligible"] = is_eligible
             self.last_signal_time = datetime.now()
 
         # 8. Return the result

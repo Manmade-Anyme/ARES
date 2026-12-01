@@ -1,10 +1,11 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from math import isfinite
 from typing import Optional, List
 
 from models import OHLCVCandle, ResistanceLevel, AresSignal, SetupType, Direction, confidence_from_score
 from config import settings
+from oi_watch_context import IST, parse_ist_time
 
 
 @dataclass
@@ -68,11 +69,20 @@ class FailedBreakoutDetector:
         """
         # Step 1: If no active breakout, scan for a new level cross
         if not self.active:
+            min_excursion = getattr(settings, "breakout_min_excursion_pts", 3.0)
             for lvl in levels:
-                # Crossed above resistance
-                crossed_above = candle.open < lvl.price and candle.close > lvl.price
-                # Crossed below support
-                crossed_below = candle.open > lvl.price and candle.close < lvl.price
+                # Crossed above resistance with real level clearance
+                crossed_above = (
+                    candle.open < lvl.price
+                    and candle.close > lvl.price
+                    and (candle.close - lvl.price) >= min_excursion
+                )
+                # Crossed below support with real level clearance
+                crossed_below = (
+                    candle.open > lvl.price
+                    and candle.close < lvl.price
+                    and (lvl.price - candle.close) >= min_excursion
+                )
                 
                 if crossed_above or crossed_below:
                     self.active = BreakoutState(
@@ -98,6 +108,7 @@ class FailedBreakoutDetector:
         # Check bidirectional conditions appropriately
         if was_upward:
             closed_back = candle.close < self.active.level
+            reversal_body_aligned = candle.close < candle.open
             writers_holding = (atm_ce_oi >= atm_ce_oi_prev) if (atm_ce_oi is not None and atm_ce_oi_prev is not None) else False
             direction = Direction.BEARISH
             oi_change = (
@@ -108,6 +119,7 @@ class FailedBreakoutDetector:
             deep_close = (self.active.level - candle.close) >= settings.breakout_deep_close_pts
         else:
             closed_back = candle.close > self.active.level
+            reversal_body_aligned = candle.close > candle.open
             writers_holding = (atm_pe_oi >= atm_pe_oi_prev) if (atm_pe_oi is not None and atm_pe_oi_prev is not None) else False
             direction = Direction.BULLISH
             oi_change = (
@@ -126,6 +138,33 @@ class FailedBreakoutDetector:
         if closed_back and iv_falling:
             self.active = None
             return None
+
+        if closed_back and not reversal_body_aligned:
+            self.active = None
+            return None
+
+        vwap = getattr(candle, "vwap", 0.0)
+        if (
+            closed_back
+            and isinstance(vwap, (int, float))
+            and not isinstance(vwap, bool)
+            and isfinite(vwap)
+            and vwap > 0
+        ):
+            max_counter_vwap = getattr(settings, "breakout_max_counter_vwap_pts", 25.0)
+            if direction == Direction.BEARISH and (candle.close - vwap) > max_counter_vwap:
+                self.active = None
+                return None
+            if direction == Direction.BULLISH and (vwap - candle.close) > max_counter_vwap:
+                self.active = None
+                return None
+
+        if closed_back and isinstance(candle.timestamp, datetime) and candle.timestamp.tzinfo is not None:
+            earliest_time = parse_ist_time(getattr(settings, "breakout_earliest_signal_ist", "09:45"))
+            local_time = candle.timestamp.astimezone(IST).time()
+            if earliest_time is not None and time(9, 15) <= local_time < earliest_time:
+                self.active = None
+                return None
 
         weak_volume = self.active.breakout_candle.volume < (avg_volume * settings.breakout_weak_volume_ratio)
         writers_active = oi_change >= settings.breakout_writers_active_min_pct
@@ -224,5 +263,8 @@ class FailedBreakoutDetector:
             timestamp=candle.timestamp,
             strike_to_trade=strike_to_trade,
             option_type=option_type
+        )
+        signal.market_context["execution_eligible"] = bool(
+            getattr(settings, "failed_breakout_execution_eligible", False)
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal
