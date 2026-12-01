@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Harden `OI_WALL_REJECTION` with Cooldown Re-Arming & Stale Counter-VWAP Guard (TASK-216)
+
+Hardened `OI_WALL_REJECTION` against exhausted counter-VWAP shorts (`#6363`, `-₹747.50` SL) and afternoon wall starvation:
+- **Stale Counter-VWAP Extension (`#6363`)**: Trade `#6363` (`2026-12-01 10:34 IST` BEARISH `25950 PE`) shorted at `25936.9` (`49.5 pts` below VWAP `25986.4`) into a stagnant `26000 CE` wall (`+0.08%` OI change); prior code hardcoded the `1.0%` OI floor and used `oi_wall_max_vwap_overextension_pts`.
+- **Consumed Wall Re-Arming**: Replaced `oi_wall_consumed_cooldown_minutes` with `oi_wall_rearm_cooldown_minutes = 60` (`0` permanently locks for the session), enforced `abs(candle.close - bias.wall_strike) >= settings.oi_wall_min_excursion_pts` alongside `timedelta(minutes=cooldown_minutes)`, and preserved `.consumed_wall_keys` as a backwards-compatible property.
+
+**Decisions & Changes**
+- `config_profiles.py`: Added `oi_wall_rearm_cooldown_minutes: int = 60`, `oi_wall_max_favorable_vwap_extension_pts: float = 45.0`, and `oi_wall_stale_oi_change_floor_pct: float = 1.0` on `TuningConfig` (replacing `oi_wall_consumed_cooldown_minutes` and `oi_wall_max_vwap_overextension_pts`).
+- `detectors/oi_wall_entry.py`: Updated consumed-wall re-arming (`cooldown_minutes > 0`, `timedelta(minutes=cooldown_minutes)`, `>= oi_wall_min_excursion_pts`) and `QUALIFIED` VWAP overextension check (`oi_wall_max_favorable_vwap_extension_pts` + `oi_wall_stale_oi_change_floor_pct` for both `BEARISH` and `BULLISH`).
+- **Verification**: Added `#6363`, symmetric `BULLISH`, `61m` + `oi_wall_min_excursion_pts` re-arming, and `0`-minute permanent lock regressions in `tests/unit/test_task073_oi_wall_entry.py` and `tests/unit/test_config_profiles.py`; full suite `python -m pytest tests/ -q` passed (`2,940 passed, 48 subtests passed`).
+
 ## 2026-12-01 · Add Overhead Resistance, Midday Lull, Peak-IV Guards & True EMA20 to `IV_GATED_BREAKOUT` (TASK-215)
 
 Fixed four root causes behind the live `IV_GATED_BREAKOUT` failure on Trade `#5602` (`2026-11-16 12:08 IST` BULLISH `25300 CE`, 1 DTE, `0/1`, `100% SL_HIT`, `-20.05` Spot pts, `-11.95` 1-lot option pts):

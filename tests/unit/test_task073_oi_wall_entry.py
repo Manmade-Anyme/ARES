@@ -1,6 +1,8 @@
 import unittest
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
+from config import settings
 from models import OHLCVCandle, Direction, OIWallBias
 from detectors.oi_wall_entry import OIWallEntryFilter
 
@@ -307,6 +309,162 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.assertEqual(self.filter.state, "INTERACTED")
         self.assertEqual(self.filter.initial_interaction_timestamp, t1)
         self.assertEqual(self.filter.current_wall_key, "CE:24150")
+
+    def _arm_retest_ready(self, strike=25950.0, direction=Direction.BEARISH, oi_change_pct=10.0):
+        t_init = self.t0
+        wall_opt = "CE" if direction == Direction.BEARISH else "PE"
+        trade_opt = "PE" if direction == Direction.BEARISH else "CE"
+        bias = OIWallBias(
+            wall_key=f"{wall_opt}:{int(strike)}",
+            wall_strike=strike,
+            wall_option_type=wall_opt,
+            direction=direction,
+            trade_option_type=trade_opt,
+            wall_oi=5000000,
+            wall_oi_change_pct=oi_change_pct,
+            relative_percentile=90.0,
+            first_seen=t_init,
+            last_seen=t_init,
+            persistence_snapshots=3,
+            persistence_duration_seconds=0.0,
+            state="RETEST_READY",
+            initial_interaction_timestamp=t_init,
+            initial_interaction_price=strike - 10.0 if direction == Direction.BEARISH else strike + 10.0,
+            favourable_excursion_pts=25.0,
+            reasons=("TASK-216 test",),
+        )
+        flt = OIWallEntryFilter()
+        flt.current_wall_key = bias.wall_key
+        flt.state = "RETEST_READY"
+        flt.initial_interaction_timestamp = t_init
+        flt.initial_interaction_price = bias.initial_interaction_price
+        flt.favourable_excursion_pts = 25.0
+        flt.retest_ready_timestamp = t_init + timedelta(minutes=2)
+        return flt, bias
+
+    def test_trade_6363_stale_counter_vwap_bearish_extension_rejected(self):
+        # Trade #6363 replay: spot 25936.9 is 49.5 pts below VWAP 25986.4 on a stagnant 0.08% OI wall.
+        # Use CE:25950 (within 20 pt retest_dist of 25936.9) so only the VWAP guard can reject it,
+        # and also verify CE:26000 rejects.
+        retest_ts = self.t0 + timedelta(minutes=5)
+        for strike, high_px in ((25950.0, 25948.0), (26000.0, 25985.0)):
+            flt, stale_bias = self._arm_retest_ready(strike=strike, direction=Direction.BEARISH, oi_change_pct=0.08)
+            candle = OHLCVCandle(
+                timestamp=retest_ts,
+                open=25946.0,
+                high=high_px,
+                low=25935.0,
+                close=25936.9,
+                volume=1000,
+                vwap=25986.4,
+            )
+            dec = flt.update(bias=stale_bias, candle=candle, levels=[])
+            self.assertEqual(dec.status, "WAITING")
+            self.assertIn("VWAP", dec.rejection_reason or "")
+
+        # Same extended candle qualifies when OI growth meets floor (>= 1.0%)
+        flt_fresh, fresh_bias = self._arm_retest_ready(strike=25950.0, direction=Direction.BEARISH, oi_change_pct=1.5)
+        c_fresh = OHLCVCandle(
+            timestamp=retest_ts,
+            open=25946.0,
+            high=25948.0,
+            low=25935.0,
+            close=25936.9,
+            volume=1000,
+            vwap=25986.4,
+        )
+        dec_fresh = flt_fresh.update(bias=fresh_bias, candle=c_fresh, levels=[])
+        self.assertEqual(dec_fresh.status, "QUALIFIED")
+
+        # Configurable oi_wall_stale_oi_change_floor_pct blocks 1.5% when floor raised to 2.0%
+        flt_floor, floor_bias = self._arm_retest_ready(strike=25950.0, direction=Direction.BEARISH, oi_change_pct=1.5)
+        with patch.object(settings, "oi_wall_stale_oi_change_floor_pct", 2.0):
+            dec_floor = flt_floor.update(bias=floor_bias, candle=c_fresh, levels=[])
+        self.assertEqual(dec_floor.status, "WAITING")
+        self.assertIn("VWAP", dec_floor.rejection_reason or "")
+
+    def test_symmetric_stale_counter_vwap_bullish_extension_rejected(self):
+        retest_ts = self.t0 + timedelta(minutes=5)
+        # PE:26050 wall, close = 26060.0 is +50.0 pts above VWAP 26010.0 (> 45.0)
+        flt, stale_bias = self._arm_retest_ready(strike=26050.0, direction=Direction.BULLISH, oi_change_pct=0.5)
+        candle = OHLCVCandle(
+            timestamp=retest_ts,
+            open=26052.0,
+            high=26062.0,
+            low=26048.0,
+            close=26060.0,
+            volume=1000,
+            vwap=26010.0,
+        )
+        dec = flt.update(bias=stale_bias, candle=candle, levels=[])
+        self.assertEqual(dec.status, "WAITING")
+        self.assertIn("VWAP", dec.rejection_reason or "")
+
+        flt_fresh, fresh_bias = self._arm_retest_ready(strike=26050.0, direction=Direction.BULLISH, oi_change_pct=1.2)
+        dec_fresh = flt_fresh.update(bias=fresh_bias, candle=candle, levels=[])
+        self.assertEqual(dec_fresh.status, "QUALIFIED")
+
+    def test_consumed_wall_rearms_after_61m_and_min_excursion_or_locks_when_zero(self):
+        flt, bias = self._arm_retest_ready(strike=26000.0, direction=Direction.BEARISH, oi_change_pct=5.0)
+        t_qual = self.t0 + timedelta(minutes=5)
+        c_qual = OHLCVCandle(
+            timestamp=t_qual, open=25992.0, high=25995.0, low=25982.0, close=25985.0, volume=1000
+        )
+        dec_qual = flt.update(bias=bias, candle=c_qual, levels=[])
+        self.assertEqual(dec_qual.status, "QUALIFIED")
+        flt.acknowledge(dec_qual, "EMITTED")
+        self.assertIn("CE:26000", flt.consumed_wall_keys)
+
+        # At +59m and 30 pts away (>= 20 pts excursion), still locked in CONSUMED
+        c_59 = OHLCVCandle(
+            timestamp=t_qual + timedelta(minutes=59),
+            open=25972.0, high=25975.0, low=25968.0, close=25970.0, volume=1000,
+        )
+        dec_59 = flt.update(bias=bias, candle=c_59, levels=[])
+        self.assertEqual(dec_59.status, "CONSUMED")
+        self.assertIn("CE:26000", flt.consumed_wall_keys)
+
+        # At +61m but only 15 pts away (< oi_wall_min_excursion_pts=20), still CONSUMED
+        c_61_close = OHLCVCandle(
+            timestamp=t_qual + timedelta(minutes=61),
+            open=25988.0, high=25990.0, low=25982.0, close=25985.0, volume=1000,
+        )
+        dec_61_close = flt.update(bias=bias, candle=c_61_close, levels=[])
+        self.assertEqual(dec_61_close.status, "CONSUMED")
+
+        # When oi_wall_min_excursion_pts=30 (higher than retest_distance_pts=20), 25 pts away stays CONSUMED
+        c_61_25pts = OHLCVCandle(
+            timestamp=t_qual + timedelta(minutes=61),
+            open=25978.0, high=25980.0, low=25972.0, close=25975.0, volume=1000,
+        )
+        with patch.object(settings, "oi_wall_min_excursion_pts", 30.0):
+            dec_61_25pts = flt.update(bias=bias, candle=c_61_25pts, levels=[])
+            self.assertEqual(dec_61_25pts.status, "CONSUMED")
+
+        # At +61m and 20 pts away (>= default oi_wall_min_excursion_pts=20), wall re-arms
+        c_61_far = OHLCVCandle(
+            timestamp=t_qual + timedelta(minutes=61),
+            open=25976.0, high=25981.0, low=25975.0, close=25980.0, volume=1000,
+        )
+        dec_rearm = flt.update(bias=bias, candle=c_61_far, levels=[])
+        self.assertEqual(dec_rearm.status, "WAITING")
+        self.assertNotIn("CE:26000", flt.consumed_wall_keys)
+        self.assertIn(flt.state, ("TRACKING", "PERSISTENT"))
+        self.assertIsNone(flt.initial_interaction_timestamp)
+
+        # Setting oi_wall_rearm_cooldown_minutes=0 permanently locks the wall
+        flt_lock, bias_lock = self._arm_retest_ready(strike=26000.0, direction=Direction.BEARISH, oi_change_pct=5.0)
+        dec_lock_q = flt_lock.update(bias=bias_lock, candle=c_qual, levels=[])
+        self.assertEqual(dec_lock_q.status, "QUALIFIED")
+        flt_lock.acknowledge(dec_lock_q, "EMITTED")
+        c_120 = OHLCVCandle(
+            timestamp=t_qual + timedelta(minutes=120),
+            open=25952.0, high=25955.0, low=25948.0, close=25950.0, volume=1000,
+        )
+        with patch.object(settings, "oi_wall_rearm_cooldown_minutes", 0):
+            dec_locked = flt_lock.update(bias=bias_lock, candle=c_120, levels=[])
+        self.assertEqual(dec_locked.status, "CONSUMED")
+        self.assertIn("CE:26000", flt_lock.consumed_wall_keys)
 
 
 if __name__ == "__main__":

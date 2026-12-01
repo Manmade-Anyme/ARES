@@ -150,8 +150,9 @@ class TuningConfig:
     oi_wall_persistence_snapshots: int = 3
     oi_wall_min_excursion_pts: float = 20.0
     oi_wall_retest_distance_pts: float = 20.0
-    oi_wall_consumed_cooldown_minutes: int = 60
-    oi_wall_max_vwap_overextension_pts: float = 45.0
+    oi_wall_rearm_cooldown_minutes: int = 60
+    oi_wall_max_favorable_vwap_extension_pts: float = 45.0
+    oi_wall_stale_oi_change_floor_pct: float = 1.0
     oi_wall_enable_watchlist_alert: bool = True
 
     # Exhaustion Detector
