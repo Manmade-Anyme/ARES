@@ -90,6 +90,7 @@ class TrendExpansionDetector:
             or self._regime_score < settings.trend_expansion_min_regime_score
             or self._trades_today >= settings.trend_expansion_max_trades_per_day
         ):
+            self._reset_sweep()
             return None
 
         if (
@@ -201,6 +202,7 @@ class TrendExpansionDetector:
             self._regime_factors.get("directional_displacement") is not True
             or impulse_candles[-1].close <= impulse_candles[0].open
         ):
+            self._reset_sweep()
             return None
         impulse_high = max(c.high for c in impulse_candles)
         impulse_low = min(c.low for c in impulse_candles)
@@ -215,6 +217,7 @@ class TrendExpansionDetector:
             impulse < settings.trend_expansion_min_impulse_pts
             or impulse_high <= impulse_open
         ):
+            self._reset_sweep()
             return None
 
         vwap = self._current_vwap(candle.vwap if candle.vwap > 0 else candle.close)

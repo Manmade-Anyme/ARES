@@ -739,9 +739,16 @@ def test_reclaim_rejects_red_breakdown_candle_1360_and_caps_t1_on_green_reclaim(
     )
     assert detector._check_reclaim(red_breakdown, levels=[], allow_signal=True) is None
 
+    # Green upper-wick rejection candle closing in lower half ((26002-25998)/(26020-25998) = 0.18 < 0.5)
+    shooting_star = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 49),
+        open=26000.0, high=26020.0, low=25998.0, close=26002.0, volume=1000, vwap=25998.5,
+    )
+    assert detector._check_reclaim(shooting_star, levels=[], allow_signal=True) is None
+
     # Valid green bullish reclaim candle closing in upper half of range
     green_reclaim = OHLCVCandle(
-        datetime(2026, 12, 1, 9, 49),
+        datetime(2026, 12, 1, 9, 50),
         open=26000.0, high=26015.0, low=25998.0, close=26012.0, volume=1000, vwap=25998.5,
     )
     sig = detector._check_reclaim(green_reclaim, levels=[], allow_signal=True)
@@ -749,6 +756,58 @@ def test_reclaim_rejects_red_breakdown_candle_1360_and_caps_t1_on_green_reclaim(
     assert sig.setup_type == SetupType.TREND_EXPANSION_RECLAIM
     assert sig.target_1 == pytest.approx(26012.0 + settings.trend_expansion_reclaim_max_t1_pts)
     assert sig.market_context["execution_eligible"] is False
+
+
+def test_reclaim_resets_stale_sweep_when_regime_or_impulse_invalidates():
+    """Active sweep must reset when directional_displacement drops or regime falls below minimum."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 12, 1, 9, 15)
+    candles = [
+        OHLCVCandle(
+            start_time + timedelta(minutes=i),
+            25940.0 + i * 5.0,
+            25950.0 + i * 5.0,
+            25935.0 + i * 5.0,
+            25948.0 + i * 5.0,
+            1000,
+            vwap=25995.0,
+        )
+        for i in range(25)
+    ]
+    detector = _setup_reclaim_detector(
+        candles, vwap=25995.0, ema9=26010.0, ema20=26000.0, directional_displacement=True
+    )
+
+    dip = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 40),
+        open=25998.0, high=26000.0, low=25985.0, close=25990.0, volume=1000, vwap=25995.0,
+    )
+    assert detector._check_reclaim(dip, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is True
+    assert detector._sweep_bars == 1
+
+    # Lose directional_displacement -> stale sweep resets immediately
+    detector._regime_factors["directional_displacement"] = False
+    next_bar = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 41),
+        open=25992.0, high=25994.0, low=25988.0, close=25991.0, volume=1000, vwap=25995.0,
+    )
+    assert detector._check_reclaim(next_bar, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+    assert detector._sweep_bars == 0
+
+    # Also verify update() resets sweep when regime score drops below min_regime_score
+    detector._dipped_below_vwap = True
+    detector._sweep_low = 25985.0
+    detector._sweep_bars = 2
+    assert detector.update(
+        OHLCVCandle(datetime(2026, 12, 1, 9, 42), 25991.0, 25995.0, 25989.0, 25993.0, 1000),
+        pdc=None,
+    ) is None
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+    assert detector._sweep_bars == 0
 
 
 def test_reclaim_rejects_when_directional_displacement_is_false():
