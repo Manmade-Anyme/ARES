@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Exhaustion Reversal Polarity, Min Score Gate & Climax SL Fix (`TASK-211`):**
+  - **Root causes fixed**:
+    - `detectors/exhaustion.py` classified direction purely from `candle.close > candle.open` (`BEARISH` on green doji, `BULLISH` on red doji), causing live Trade `#5645` (top climax red doji `+148.5` pts above VWAP) to emit `BULLISH` (`26000 CE`) and Trade `#9340` (bottom absorption green doji `-38.1` pts below VWAP) to emit `BEARISH` (`25850 PE`).
+    - `_build_signal` emitted `score = 0/4` and `1/4` noise signals with no minimum confluence gate and no `execution_eligible = False` shadow marker.
+    - `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` used `SetupLevels(10.0, 18.0, 40.0)`, causing immediate wick stop-outs during `>= 2.5x` volume climaxes.
+  - **Changes**:
+    - Updated `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` in `config_profiles.py` to `SetupLevels(18.0, 24.0, 45.0)` and added `exhaustion_min_extension_pts = 30.0`, `exhaustion_min_wick_ratio = 0.30`, `exhaustion_min_score = 2`, and `exhaustion_execution_eligible = False` across `TuningConfig`, `NON_EXPIRY_CONFIG`, and `EXPIRY_CONFIG`.
+    - Updated `ExhaustionDetector` (`detectors/exhaustion.py`) to track rolling `close_history` (with session-date reset), require VWAP (or rolling mean close) extension `>= 30.0` pts paired with `>= 0.30` rejection wick on the exhausted side, enforce `score >= settings.exhaustion_min_score`, and stamp `signal.market_context["execution_eligible"] = bool(settings.exhaustion_execution_eligible)`.
+    - Updated `AresEngine.tick` (`engine.py`) to honor `settings.exhaustion_execution_eligible` and preserve explicit `execution_eligible = False` flags.
+  - **Tests**: Added live trade `#5645` and `#9340` replay regressions, mid-range/wrong-side wick rejection, rolling close fallback & session reset, `SignalDispatcher` `NON_EXECUTABLE_SETUP` gating, and `AresEngine` eligibility tests in `tests/unit/test_exhaustion.py`; updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_config_profiles.py`, and `tests/unit/test_task175_sl_config_obs.py`. Verified on `python -m pytest tests/ -q`.
+
 - **Tighten `FAILED_BREAKOUT` Gates & Prioritize `OI_WALL_REJECTION` (`TASK-212`):**
   - **Root causes fixed**: Live `FAILED_BREAKOUT` went `0/3` (`100% SL_HIT`) due to micro-straddle arming (`#4504`: `1.85 pt` cross), wrong-color reversal bars (`#4504` red dump emitting `BULLISH`; `#7673` green doji emitting `BEARISH`), counter-VWAP fades (`#7673` `+34.6` above VWAP; `#9516` `-33.4` below VWAP), opening chop (`#9516` at `09:24 IST`), tight `12-pt` SL, and Priority #1 cannibalization of `OI_WALL_REJECTION` (`SUPPRESSED_BY_PRIORITY`).
   - **Changes**:

@@ -62,7 +62,11 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.continuation_resume_volume_ratio == 1.2
         assert EXPIRY_CONFIG.continuation_pullback_max_candles == 8
         assert EXPIRY_CONFIG.level_scan_range == 400.0
-        assert EXPIRY_CONFIG.per_type_levels["EXHAUSTION_REVERSAL"].stop_pts == 10.0
+        assert EXPIRY_CONFIG.per_type_levels["EXHAUSTION_REVERSAL"].stop_pts == 18.0
+        assert EXPIRY_CONFIG.exhaustion_min_extension_pts == 30.0
+        assert EXPIRY_CONFIG.exhaustion_min_wick_ratio == 0.30
+        assert EXPIRY_CONFIG.exhaustion_min_score == 2
+        assert EXPIRY_CONFIG.exhaustion_execution_eligible is False
 
     def test_non_expiry_profile_values(self):
         """Spot-check specific non-expiry profile values."""
@@ -78,7 +82,11 @@ class TestTuningConfig:
         assert NON_EXPIRY_CONFIG.trend_expansion_enabled is True
         assert NON_EXPIRY_CONFIG.trend_expansion_min_regime_score == 2
         assert NON_EXPIRY_CONFIG.trend_expansion_pdc_extension_pts == 70.0
-        assert NON_EXPIRY_CONFIG.per_type_levels["EXHAUSTION_REVERSAL"].stop_pts == 10.0
+        assert NON_EXPIRY_CONFIG.per_type_levels["EXHAUSTION_REVERSAL"].stop_pts == 18.0
+        assert NON_EXPIRY_CONFIG.exhaustion_min_extension_pts == 30.0
+        assert NON_EXPIRY_CONFIG.exhaustion_min_wick_ratio == 0.30
+        assert NON_EXPIRY_CONFIG.exhaustion_min_score == 2
+        assert NON_EXPIRY_CONFIG.exhaustion_execution_eligible is False
         assert NON_EXPIRY_CONFIG.level_scan_range == 500.0
 
     def test_oi_wall_watchlist_alert_enabled_in_both_profiles(self):

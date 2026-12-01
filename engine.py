@@ -411,10 +411,16 @@ class AresEngine:
                     bool(getattr(settings, "failed_breakout_execution_eligible", False))
                     and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
                 )
+            elif signal.setup_type == SetupType.EXHAUSTION_REVERSAL:
+                is_eligible = (
+                    bool(getattr(settings, "exhaustion_execution_eligible", False))
+                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                )
             else:
                 is_eligible = (
                     signal.setup_type.value in executable_setups
                     and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                    and signal.market_context.get("execution_eligible", True) is not False
                 )
             signal.market_context["execution_eligible"] = is_eligible
             self.last_signal_time = datetime.now()

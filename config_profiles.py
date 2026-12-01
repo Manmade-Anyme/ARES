@@ -66,7 +66,7 @@ class SetupLevels:
 #   "FAILED_BREAKOUT":     SetupLevels(15.0, 30.0, 55.0),
 #                          SL   T1   T2fb
 _PER_TYPE_LEVELS_DEFAULT = {
-    "EXHAUSTION_REVERSAL": SetupLevels(10.0, 18.0, 40.0),
+    "EXHAUSTION_REVERSAL": SetupLevels(18.0, 24.0, 45.0),
     "TREND_CONTINUATION":  SetupLevels(25.0, 25.0, 80.0),
     "OI_WALL_REJECTION":   SetupLevels(16.0, 25.0, 40.0),
     "FAILED_BREAKOUT":     SetupLevels(16.0, 22.0, 55.0),
@@ -171,6 +171,14 @@ class TuningConfig:
     # Rolling volume-history window used for the climax baseline (was a
     # hardcoded deque maxlen of 20).
     exhaustion_volume_history_size: int = 20
+    # Minimum Spot extension (pts) from VWAP / rolling mean close required for an
+    # exhaustion extreme, and minimum rejection wick fraction on the exhausted side.
+    exhaustion_min_extension_pts: float = 30.0
+    exhaustion_min_wick_ratio: float = 0.30
+    # Minimum confluence score (of 4) required to emit EXHAUSTION_REVERSAL.
+    exhaustion_min_score: int = 2
+    # Keep EXHAUSTION_REVERSAL shadow-tracked until OOS win rate recovers.
+    exhaustion_execution_eligible: bool = False
 
     # Min distance from entry close for a structural level to qualify. Still
     # used by the continuation detector's scoring (opposing-level distance);

@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Exhaustion Reversal Polarity, Min Score Gate & Climax SL Fix (TASK-211)
+
+Fixed 3 production defects in `EXHAUSTION_REVERSAL` observed in live Supabase `active_trades` / `trade_analytics` (`0/2`, `100% SL_HIT`, `-14.00` Spot pts):
+- **Inverted Direction Logic**: `detectors/exhaustion.py` used `candle.close > candle.open` instead of price extension + rejection wick polarity, emitting `BULLISH` at the day high on Trade `#5645` (`2026-11-25 11:18 IST`, red doji `+148.5` pts above VWAP) and `BEARISH` at the day low on Trade `#9340` (`2026-11-27 09:28 IST`, green doji `-38.1` pts below VWAP).
+- **Zero-Score Noise**: `_build_signal` allowed `score = 0/4` and `1/4` emissions without a minimum score gate or shadow `execution_eligible = False` stamp.
+- **Tight Climax SL**: `SetupLevels(10.0, 18.0, 40.0)` got wicked out inside `>= 2.5x` volume volatility climaxes.
+
+**Decisions & Changes**
+- Widened `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` to `SetupLevels(18.0, 24.0, 45.0)` and added `exhaustion_min_extension_pts = 30.0`, `exhaustion_min_wick_ratio = 0.30`, `exhaustion_min_score = 2`, and `exhaustion_execution_eligible = False` to `TuningConfig` in `config_profiles.py` (inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+- Updated `ExhaustionDetector` (`detectors/exhaustion.py`) to maintain `close_history` alongside `volume_history` with session-date reset, qualify `BEARISH` only when `(candle.high - anchor) >= 30.0` and `upper_wick / range >= 0.30`, qualify `BULLISH` only when `(anchor - candle.low) >= 30.0` and `lower_wick / range >= 0.30` (using session VWAP or rolling mean close fallback), reject `score < 2`, and stamp `market_context["execution_eligible"]`; updated `AresEngine.tick` (`engine.py`) to honor `exhaustion_execution_eligible`.
+- Added `#5645` / `#9340` replay regressions, `SignalDispatcher` skip check, and `AresEngine` eligibility test in `tests/unit/test_exhaustion.py`; updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_config_profiles.py`, and `tests/unit/test_task175_sl_config_obs.py`.
+
 ## 2026-12-01 · Tighten `FAILED_BREAKOUT` Gates & Prioritize `OI_WALL_REJECTION` (TASK-212)
 
 Addressed `FAILED_BREAKOUT` live production losses (`0/3`, `100% SL_HIT`, `-20.90` Spot pts) across `#4504`, `#7673`, and `#9516`, plus Priority #1 cannibalization of `OI_WALL_REJECTION`:

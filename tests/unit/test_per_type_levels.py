@@ -23,7 +23,7 @@ def lvl(price):
 
 
 APPROVED = {
-    "EXHAUSTION_REVERSAL": (10.0, 18.0, 40.0),
+    "EXHAUSTION_REVERSAL": (18.0, 24.0, 45.0),
     "TREND_CONTINUATION": (25.0, 25.0, 80.0),
     "OI_WALL_REJECTION": (16.0, 25.0, 40.0),
     "FAILED_BREAKOUT": (16.0, 22.0, 55.0),
@@ -96,12 +96,12 @@ def test_bullish_t2_is_nearest_structural_level_beyond_t1(settings):
 
 
 def test_bullish_t2_fallback_when_no_level_beyond_t1(settings):
-    entry = 25000.0  # new T1 = entry+24; only a level below it -> per-type fallback 40
+    entry = 25000.0  # new T1 = entry+24; only a level below it -> per-type fallback 45
     levels = [lvl(entry + 15.0)]
     sig = make_signal(SetupType.EXHAUSTION_REVERSAL, Direction.BULLISH, entry,
                       stop_loss=entry - 3.0, target_1=entry + 10.0, target_2=entry + 5.0)
     apply_per_type_levels(sig, settings, levels)
-    assert sig.target_2 == pytest.approx(entry + 40.0)
+    assert sig.target_2 == pytest.approx(entry + 45.0)
 
 
 def test_bullish_t2_fallback_when_no_levels_at_all(settings):
@@ -109,7 +109,7 @@ def test_bullish_t2_fallback_when_no_levels_at_all(settings):
     sig = make_signal(SetupType.EXHAUSTION_REVERSAL, Direction.BULLISH, entry,
                       stop_loss=entry - 3.0, target_1=entry + 10.0, target_2=entry + 5.0)
     apply_per_type_levels(sig, settings, levels=None)
-    assert sig.target_2 == pytest.approx(entry + 40.0)
+    assert sig.target_2 == pytest.approx(entry + 45.0)
 
 
 def test_bearish_t2_is_nearest_structural_level_beyond_t1(settings):
@@ -127,7 +127,7 @@ def test_bearish_t2_fallback_when_no_level_beyond_t1(settings):
     sig = make_signal(SetupType.EXHAUSTION_REVERSAL, Direction.BEARISH, entry,
                       stop_loss=entry + 3.0, target_1=entry - 10.0, target_2=entry - 5.0)
     apply_per_type_levels(sig, settings, levels)
-    assert sig.target_2 == pytest.approx(entry - 40.0)
+    assert sig.target_2 == pytest.approx(entry - 45.0)
 
 
 # ── R:R gate: every default config passes (nothing suppressed) ────────────────

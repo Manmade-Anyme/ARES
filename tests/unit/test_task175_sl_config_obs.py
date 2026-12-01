@@ -163,8 +163,8 @@ class TestExhaustionSLAtCandleExtreme(unittest.TestCase):
         for _ in range(20):
             detector.volume_history.append(100000)
         candle = OHLCVCandle(
-            timestamp=datetime.now(), open=24150.0, high=24160.0,
-            low=24140.0, close=24155.0, volume=1000000
+            timestamp=datetime.now(), open=24150.0, high=24170.0,
+            low=24140.0, close=24152.0, volume=1000000, vwap=24100.0
         )
         signal = detector.update(
             candle=candle, iv_current=20.0, iv_prev=15.0,
