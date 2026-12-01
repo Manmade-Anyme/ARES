@@ -8,7 +8,7 @@ from config import settings
 from config_profiles import NON_EXPIRY_CONFIG
 from detectors.trend_expansion import TrendExpansionDetector
 from engine import AresEngine, apply_per_type_levels
-from models import AresSignal, ATMStrikes, Direction, OHLCVCandle, SetupType
+from models import AresSignal, ATMStrikes, Direction, OHLCVCandle, ResistanceLevel, SetupType
 
 
 def _session_candles(start_time=datetime(2026, 11, 5, 9, 15)):
@@ -17,14 +17,20 @@ def _session_candles(start_time=datetime(2026, 11, 5, 9, 15)):
     for index in range(301):
         timestamp = start_time + timedelta(minutes=index)
         time_str = timestamp.strftime("%H:%M")
-        if time_str <= "09:45":
+        if time_str < "09:35":
             close = start_price + index * 4.0
+        elif time_str < "09:42":
+            close = 24376.0
         elif time_str <= "10:15":
-            close = 24420.0 + (index - 30) * 1.0
+            close = 24382.0 + (index - 27) * 1.0
+        elif time_str < "12:05":
+            close = 24415.0 - (index - 60) * 0.5
+        elif time_str < "12:25":
+            close = 24360.0 + (index - 170) * 2.5
         elif time_str < "12:30":
-            close = 24450.0 - (index - 60) * 0.25
+            close = 24407.5
         else:
-            close = 24460.0 + (index - 195) * 0.5
+            close = 24413.0 + (index - 195) * 0.5
         candles.append(
             OHLCVCandle(
                 timestamp=timestamp,
@@ -456,17 +462,17 @@ def test_rolling_breakout_is_eligible_late_in_the_session():
     detector = TrendExpansionDetector()
     date = datetime(2026, 11, 5)
     for minute in range(25):
-        close = 24400.0 + (10.0 if minute % 2 else 0.0)
+        close = 24380.0 + minute * 2.5 if minute < 20 else 24428.0
         detector.update(
             OHLCVCandle(
                 date.replace(hour=14, minute=30) + timedelta(minutes=minute),
-                close - 1, close + 5, close - 5, close, 1000,
+                close - 1, close + 2, close - 2, close, 1000,
             ),
             pdc=24200.0,
         )
 
     signal = detector.update(
-        OHLCVCandle(date.replace(hour=14, minute=55), 24409, 24440, 24408, 24430, 1500),
+        OHLCVCandle(date.replace(hour=14, minute=55), 24428, 24436, 24427, 24434, 1500),
         pdc=24200.0,
     )
 
@@ -919,3 +925,191 @@ async def test_dispatcher_rejects_manual_signal_reference_without_execution_elig
 
     assert dispatched is False
     assert signal.trade_binding_status == "NON_EXECUTABLE_SETUP"
+
+
+def _setup_breakout_detector(
+    base_candles: list[OHLCVCandle],
+    *,
+    vwap: float,
+    vwap_std: float,
+    ema20: float,
+    directional_displacement: bool = True,
+    strike: float = 25250.0,
+) -> TrendExpansionDetector:
+    detector = TrendExpansionDetector()
+    detector._session_date = base_candles[0].timestamp.date()
+    detector._candles = list(base_candles)
+    detector._regime_evaluated = True
+    detector._regime_factors = {
+        "prior_close_extension": True,
+        "range_expansion": True,
+        "vwap_dispersion": True,
+        "directional_displacement": directional_displacement,
+    }
+    detector._regime_score = sum(detector._regime_factors.values())
+    detector._ema9 = ema20 + 10.0
+    detector._ema20 = ema20
+    detector._bbw_history = [1.0] * 20
+    detector._cumulative_volume = 100_000.0
+    detector._cumulative_tp_volume = vwap * 100_000.0
+    detector._cumulative_tp2_volume = (vwap ** 2 + vwap_std ** 2) * 100_000.0
+    last_ts = base_candles[-1].timestamp
+    for offset, iv_val in ((3, 14.8), (2, 14.9), (1, 15.0), (0, 15.1)):
+        detector._iv_history.append((last_ts - timedelta(minutes=offset), iv_val, strike))
+    return detector
+
+
+def _rising_breakout_base(
+    start_time: datetime = datetime(2026, 11, 19, 10, 28),
+    start_price: float = 25200.0,
+    end_price: float = 25260.0,
+) -> list[OHLCVCandle]:
+    candles = []
+    step = (end_price - start_price) / 24.0
+    for i in range(25):
+        ts = start_time + timedelta(minutes=i)
+        px = start_price + i * step
+        candles.append(
+            OHLCVCandle(
+                ts,
+                open=px - 1.0,
+                high=px + 2.0,
+                low=max(px - 2.0, 25245.0 if i >= 5 else px - 2.0),
+                close=px,
+                volume=1000,
+                vwap=25225.0,
+            )
+        )
+    return candles
+
+
+def test_breakout_rejects_overextended_climax_2177():
+    """Replay #2177 and verify each anti-chase & directional-regime breakout gate."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+
+    # 1. Exact #2177 replay: +91.9 pts above VWAP, vwap_zscore=1.65, directional_displacement=False
+    base_2177 = _rising_breakout_base(start_price=25290.0, end_price=25305.0)
+    detector_2177 = _setup_breakout_detector(
+        base_2177,
+        vwap=25228.7,
+        vwap_std=91.9 / 1.65,
+        ema20=25295.0,
+        directional_displacement=False,
+        strike=25350.0,
+    )
+    candle_2177 = OHLCVCandle(
+        datetime(2026, 11, 19, 10, 53),
+        open=25302.0,
+        high=25322.0,
+        low=25301.0,
+        close=25320.6,
+        volume=2000,
+        vwap=25228.7,
+    )
+    assert (
+        detector_2177._check_breakout(
+            candle_2177, levels=[], iv_current=15.3, strike=25350.0
+        )
+        is None
+    )
+
+    # Baseline valid breakout candidate (confirming helper passes all other gates)
+    base = _rising_breakout_base()
+    candidate = OHLCVCandle(
+        datetime(2026, 11, 19, 10, 53),
+        open=25260.0,
+        high=25272.0,
+        low=25259.0,
+        close=25270.0,
+        volume=1500,
+        vwap=25225.0,
+    )
+    baseline = _setup_breakout_detector(
+        base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=True
+    )
+    baseline._candles.append(candidate)
+    assert (
+        baseline._check_breakout(candidate, levels=[], iv_current=15.3, strike=25250.0)
+        is not None
+    )
+
+    # 2. directional_displacement=False alone rejects breakout
+    no_disp = _setup_breakout_detector(
+        base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=False
+    )
+    no_disp._candles.append(candidate)
+    assert no_disp._check_breakout(candidate, levels=[], iv_current=15.3, strike=25250.0) is None
+
+    # 3. Downward base window (base[-1].close < base[0].open) rejects breakout
+    down_base = list(base)
+    down_base[0] = replace(down_base[0], open=25265.0)
+    down_det = _setup_breakout_detector(
+        down_base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=True
+    )
+    down_det._candles.append(candidate)
+    assert down_det._check_breakout(candidate, levels=[], iv_current=15.3, strike=25250.0) is None
+
+    # 4. Red/flat breakout candle (candle.close <= candle.open) rejects breakout
+    red_candle = replace(candidate, open=25272.0, close=25270.0)
+    red_det = _setup_breakout_detector(
+        base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=True
+    )
+    red_det._candles.append(red_candle)
+    assert red_det._check_breakout(red_candle, levels=[], iv_current=15.3, strike=25250.0) is None
+
+    # 5. vwap_zscore > 1.45 (with extension 45.0 <= 65.0) rejects breakout
+    high_z = _setup_breakout_detector(
+        base, vwap=25225.0, vwap_std=25.0, ema20=25250.0, directional_displacement=True
+    )
+    high_z._candles.append(candidate)
+    assert high_z._check_breakout(candidate, levels=[], iv_current=15.3, strike=25250.0) is None
+
+    # 6. VWAP extension > 65.0 pts (with vwap_zscore = 70 / 60 = 1.17 <= 1.45) rejects breakout
+    overextended = _setup_breakout_detector(
+        base, vwap=25200.0, vwap_std=60.0, ema20=25250.0, directional_displacement=True
+    )
+    overextended._candles.append(candidate)
+    assert overextended._check_breakout(candidate, levels=[], iv_current=15.3, strike=25250.0) is None
+
+
+def test_breakout_rejects_close_overhead_resistance_and_allows_clear_room():
+    """Breakout within 25 pts below PDH/OI wall resistance is rejected; >= 25 pts passes."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    base = _rising_breakout_base()
+    candidate = OHLCVCandle(
+        datetime(2026, 11, 19, 10, 53),
+        open=25260.0,
+        high=25272.0,
+        low=25259.0,
+        close=25270.0,
+        volume=1500,
+        vwap=25225.0,
+    )
+
+    for source in ("PDH", "OI_WALL"):
+        detector = _setup_breakout_detector(
+            base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=True
+        )
+        detector._candles.append(candidate)
+        close_resistance = [ResistanceLevel(price=25285.0, source=source, strength=3)]
+        assert (
+            detector._check_breakout(
+                candidate, levels=close_resistance, iv_current=15.3, strike=25250.0
+            )
+            is None
+        )
+
+    # Resistance >= 25 pts overhead or below close does not block breakout
+    clear_detector = _setup_breakout_detector(
+        base, vwap=25225.0, vwap_std=40.0, ema20=25250.0, directional_displacement=True
+    )
+    clear_detector._candles.append(candidate)
+    clear_levels = [
+        ResistanceLevel(price=25260.0, source="PDH", strength=2),
+        ResistanceLevel(price=25300.0, source="OI_WALL", strength=3),
+    ]
+    sig = clear_detector._check_breakout(
+        candidate, levels=clear_levels, iv_current=15.3, strike=25250.0
+    )
+    assert sig is not None
+    assert sig.setup_type == SetupType.TREND_EXPANSION_BREAKOUT

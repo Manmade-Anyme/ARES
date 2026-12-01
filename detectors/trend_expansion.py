@@ -289,6 +289,11 @@ class TrendExpansionDetector:
         if len(previous_candles) < TREND_EXPANSION_LOOKBACK_CANDLES:
             return None
         base_candles = previous_candles[-TREND_EXPANSION_LOOKBACK_CANDLES:]
+        if (
+            self._regime_factors.get("directional_displacement") is not True
+            or base_candles[-1].close < base_candles[0].open
+        ):
+            return None
         range_high = max(c.high for c in base_candles)
         if self._cumulative_volume <= 0:
             return None
@@ -306,12 +311,22 @@ class TrendExpansionDetector:
         bbw_expansion = self._bbw_expansion(bbw)
 
         if not (
-            candle.close > range_high + settings.trend_expansion_breakout_buffer_pts
+            candle.close > candle.open
+            and candle.close > range_high + settings.trend_expansion_breakout_buffer_pts
             and candle.close > vwap
             and candle.close > self._ema20
-            and vwap_zscore >= settings.trend_expansion_min_breakout_vwap_zscore
+            and settings.trend_expansion_min_breakout_vwap_zscore
+            <= vwap_zscore
+            <= settings.trend_expansion_max_breakout_vwap_zscore
+            and (candle.close - vwap) <= settings.trend_expansion_max_vwap_extension_pts
             and candle.volume >= settings.trend_expansion_min_volume_ratio * volume_sma
             and bbw_expansion >= settings.trend_expansion_min_bbw_expansion
+        ):
+            return None
+
+        if any(
+            0 < (level.price - candle.close) < settings.trend_expansion_min_overhead_room_pts
+            for level in levels
         ):
             return None
 
