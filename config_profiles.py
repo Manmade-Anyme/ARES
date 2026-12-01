@@ -88,6 +88,8 @@ class TuningConfig:
     # Engine
     poll_interval_seconds: int = 60
     signal_cooldown_minutes: int = 10
+    signal_earliest_entry_time_ist: str = "09:45"
+    executable_setup_types: tuple[str, ...] = ("OI_WALL_REJECTION", "TREND_CONTINUATION")
     candle_buffer_size: int = 30
     iv_buffer_size: int = 10
 
@@ -140,6 +142,8 @@ class TuningConfig:
     oi_wall_persistence_snapshots: int = 3
     oi_wall_min_excursion_pts: float = 20.0
     oi_wall_retest_distance_pts: float = 20.0
+    oi_wall_consumed_cooldown_minutes: int = 60
+    oi_wall_max_vwap_overextension_pts: float = 45.0
     oi_wall_enable_watchlist_alert: bool = True
 
     # Exhaustion Detector
@@ -198,7 +202,7 @@ class TuningConfig:
     continuation_min_score: int = 2
 
     # IV-Gated Dynamic Breakout Detector (Zero static time boundaries)
-    iv_breakout_enabled: bool = True
+    iv_breakout_enabled: bool = False
     iv_breakout_lookback_candles: int = 25
     iv_breakout_max_base_range_pts: float = 55.0
     iv_breakout_volume_ratio: float = 1.15
@@ -250,6 +254,7 @@ class TuningConfig:
     default_capital: float = 100000.0
     options_max_lots_cap: int = 10
     options_slippage_buffer_pts: float = 0.50
+    option_sl_noise_buffer_pts: float = 3.0
     options_holding_horizon_minutes: float = 15.0
     options_delta_min: float = 0.45
     options_delta_max: float = 0.55
@@ -293,4 +298,7 @@ EXPIRY_CONFIG = TuningConfig(
     continuation_regime_min_candles=10,
     continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
+
+    # Option SL noise buffer — wider 0DTE theta/spread allowance on expiry
+    option_sl_noise_buffer_pts=4.5,
 )

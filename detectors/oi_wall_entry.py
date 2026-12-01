@@ -3,6 +3,12 @@ from dataclasses import replace
 from typing import Optional, List, Dict, Any, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
 from config import settings
+from oi_watch_context import IST
+
+
+def _normalize_ist_timestamp(ts: datetime) -> datetime:
+    """Normalize naive (assumed IST) or aware timestamps to IST for elapsed comparisons."""
+    return ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
 
 
 class OIWallEntryFilter:
@@ -17,7 +23,7 @@ class OIWallEntryFilter:
     def __init__(self):
         self.state: str = "NO_WALL"
         self.current_wall_key: Optional[str] = None
-        self.consumed_wall_keys: Set[str] = set()
+        self.consumed_wall_timestamps: Dict[str, datetime] = {}
         self.initial_interaction_timestamp: Optional[datetime] = None
         self.initial_interaction_price: Optional[float] = None
         self.favourable_excursion_pts: float = 0.0
@@ -41,6 +47,11 @@ class OIWallEntryFilter:
                 self._delivered_watch = (self._latest_bias, self.retest_ready_timestamp)
             self._watchlist_emitted_keys.add(wall_key)
             self.latest_watchlist_event = None
+
+    @property
+    def consumed_wall_keys(self) -> Set[str]:
+        """Wall keys currently inside their consumed cooldown window."""
+        return set(self.consumed_wall_timestamps.keys())
 
     @property
     def latest_watch_observation(self) -> Optional[OIWallWatchObservation]:
@@ -126,7 +137,7 @@ class OIWallEntryFilter:
         self.current_wall_key = None
         self._latest_bias = None
         self.latest_expired_decision = None
-        self.consumed_wall_keys.clear()
+        self.consumed_wall_timestamps.clear()
         self._watchlist_emitted_keys.clear()
         self._last_candle = None
 
@@ -255,22 +266,35 @@ class OIWallEntryFilter:
 
         self._latest_bias = bias
 
-        # Check if wall has already been consumed in this session
-        if bias.wall_key in self.consumed_wall_keys:
-            self.state = "CONSUMED"
-            reason = "Wall already consumed in this session"
-            telemetry = self._build_telemetry(bias, entry_status="CONSUMED", filter_state="CONSUMED", candle=candle, rejection_reason=reason)
-            return OIWallEntryDecision(
-                status="CONSUMED",
-                wall_key=bias.wall_key,
-                decision_id=None,
-                bias=bias,
-                telemetry=telemetry,
-                trigger_price=None,
-                retest_timestamp=self.retest_timestamp,
-                rejection_reason=reason,
-                reference_price=bias.wall_strike,
-            )
+        # Check if wall is currently in consumed cooldown; re-arm after cooldown if outside retest_dist
+        consumed_at = self.consumed_wall_timestamps.get(bias.wall_key)
+        if consumed_at is not None:
+            cooldown_minutes = getattr(settings, "oi_wall_consumed_cooldown_minutes", 60)
+            elapsed_seconds = (
+                _normalize_ist_timestamp(candle.timestamp) - _normalize_ist_timestamp(consumed_at)
+            ).total_seconds()
+            outside_retest = abs(candle.close - bias.wall_strike) > settings.oi_wall_retest_distance_pts
+            if elapsed_seconds >= cooldown_minutes * 60 and outside_retest:
+                self.consumed_wall_timestamps.pop(bias.wall_key, None)
+                self._watchlist_emitted_keys.discard(bias.wall_key)
+                self._reset_candidate()
+                self.current_wall_key = bias.wall_key
+                self.state = "TRACKING"
+            else:
+                self.state = "CONSUMED"
+                reason = "Wall already consumed in this session"
+                telemetry = self._build_telemetry(bias, entry_status="CONSUMED", filter_state="CONSUMED", candle=candle, rejection_reason=reason)
+                return OIWallEntryDecision(
+                    status="CONSUMED",
+                    wall_key=bias.wall_key,
+                    decision_id=None,
+                    bias=bias,
+                    telemetry=telemetry,
+                    trigger_price=None,
+                    retest_timestamp=self.retest_timestamp,
+                    rejection_reason=reason,
+                    reference_price=bias.wall_strike,
+                )
 
         strike = bias.wall_strike
         is_bearish = (bias.direction == Direction.BEARISH)  # CE wall above spot
@@ -354,7 +378,17 @@ class OIWallEntryFilter:
                 rejected = (candle.close < candle.open) if is_bearish else (candle.close > candle.open)
                 
                 if retested and defended and rejected:
-                    if abs(candle.close - strike) > retest_dist:
+                    vwap = getattr(candle, "vwap", None)
+                    max_vwap_ext = getattr(settings, "oi_wall_max_vwap_overextension_pts", 45.0)
+                    overextended_vwap = False
+                    if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
+                        vwap_ext = (vwap - candle.close) if is_bearish else (candle.close - vwap)
+                        if vwap_ext > max_vwap_ext and bias.wall_oi_change_pct < 1.0:
+                            overextended_vwap = True
+
+                    if overextended_vwap:
+                        too_far_reason = "Overextended beyond VWAP on stale wall"
+                    elif abs(candle.close - strike) > retest_dist:
                         # Do not chase: keep the watch armed for a closer retest.
                         too_far_reason = "Retest close too far from wall"
                     else:
@@ -421,7 +455,11 @@ class OIWallEntryFilter:
             # Engine emission consumes the setup; Discord delivery is confirmed later.
             self.state = "CONSUMED"
             if decision.wall_key:
-                self.consumed_wall_keys.add(decision.wall_key)
+                consumed_at = (
+                    decision.retest_timestamp
+                    or (self._last_candle.timestamp if self._last_candle else datetime.now(timezone.utc))
+                )
+                self.consumed_wall_timestamps[decision.wall_key] = consumed_at
             telemetry = OIWallTelemetry(
                 bias=decision.bias,
                 entry_status="CONSUMED",
@@ -447,7 +485,7 @@ class OIWallEntryFilter:
                 reference_price=decision.reference_price,
             )
 
-        elif outcome in ("SUPPRESSED_BY_COOLDOWN", "SUPPRESSED_BY_PRIORITY"):
+        elif outcome in ("SUPPRESSED_BY_COOLDOWN", "SUPPRESSED_BY_PRIORITY", "SUPPRESSED_BY_OPENING_FILTER"):
             self.state = "RETEST_READY"
             self.retest_timestamp = None
             self.retest_ready_timestamp = decision.retest_timestamp

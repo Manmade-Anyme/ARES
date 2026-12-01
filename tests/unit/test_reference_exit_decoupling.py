@@ -73,7 +73,7 @@ async def test_reference_premium_exit_finalizes_after_ambiguity_grace():
     persisted = pm.analytics.rows[-1]
     assert persisted["active_state"] == "CLOSED"
     assert persisted["exit_reason"] == "STOPPED_OUT_AT_BE"
-    assert persisted["exit_price"] == 85.8
+    assert persisted["exit_price"] is None
     assert persisted["option_pnl_points"] == pytest.approx(6.2)
     alerts = opt["alert_events"]
     assert any(item.get("snapshot", {}).get("update_type") == "STOPPED_OUT_AT_BE"
@@ -153,7 +153,8 @@ async def test_half_committed_phase_closed_rows_are_reconciled_directly():
     assert writes["active_trades"]["state"] == "CLOSED"
     assert writes["active_trades"]["exit_type"] == "STOPPED_OUT_AT_BE"
     assert writes["trade_analytics"]["result_state"] == "STOPPED_OUT_AT_BE"
-    assert writes["active_trades"]["exit_price"] == 85.8
+    assert "exit_price" not in writes["active_trades"]
+    assert "exit_price" not in writes["trade_analytics"]
     assert opt["alert_events"]
 
 
@@ -206,5 +207,5 @@ async def test_exit_trigger_only_premium_close_is_not_misread_as_spot_index():
     assert trade["state"] == "CLOSED"
     assert opt["exit"]["stop_domain"] == "OPTION_PREMIUM"
     assert opt["exit"]["option_close"] == 85.8
-    assert pm.analytics.rows[-1]["exit_price"] == 85.8
+    assert pm.analytics.rows[-1]["exit_price"] is None
     assert pm.analytics.rows[-1]["exit_reason"] == "STOPPED_OUT_AT_BE"

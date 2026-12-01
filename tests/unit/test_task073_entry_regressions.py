@@ -24,7 +24,7 @@ def candle(side, minute, prices):
     sign = 1 if side == "CE" else -1
     opening, high, low, close = [24100 + sign * offset for offset in prices]
     return OHLCVCandle(
-        timestamp=datetime(2026, 9, 5, 9, 30) + timedelta(minutes=minute),
+        timestamp=datetime(2026, 9, 5, 10, 0) + timedelta(minutes=minute),
         open=opening, high=max(high, low), low=min(high, low), close=close,
         volume=1000,
     )

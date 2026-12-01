@@ -88,12 +88,12 @@ async def test_unfunded_signal_retains_prices_in_context_and_summary(response, s
     await process_options_calculation(signal, [make_row()], client, TuningConfig())
     context = signal.market_context['options_sizing']
     assert (context['entry_limit'], signal.option_sl, signal.option_target,
-            context['target_2']) == (100.05, 95.1, 110.4, 121.6)
+            context['target_2']) == (100.05, 90.4, 110.4, 121.6)
     assert context['suggested_lots'] == 0
     assert signal.options_sizing_status == status
     summary = option_sizing_summary(signal)
     assert 'Option Sizing: 0 lots' in summary
-    for price in ('100.05', '95.10', '110.40', '121.60'):
+    for price in ('100.05', '90.40', '110.40', '121.60'):
         assert price in summary
 
 
@@ -102,7 +102,7 @@ def test_complete_bracket_uses_signed_greeks_ticks_and_risk_floor(direction):
     bracket = build_option_bracket(make_signal(direction), [make_row()], 100000, TuningConfig())
     assert bracket.is_valid
     assert bracket.entry_limit == 100.05
-    assert bracket.catastrophic_opt_sl == 95.1
+    assert bracket.catastrophic_opt_sl == 90.4
     assert bracket.target_1 == 110.4
     assert bracket.target_2 == 121.6
     assert bracket.risk_loss_pts >= 5
@@ -149,7 +149,8 @@ def test_theta_rr_does_not_reject_prices_or_lot_suggestion(direction, capital):
 
 def test_low_premium_cannot_create_inverted_stop():
     bracket = build_option_bracket(make_signal(), [make_row(ce_ltp=1,ce_ask=1.05,ce_bid=.95)],100000,TuningConfig())
-    assert bracket.rejection_reason == 'INVALID_BRACKET_ORDERING'
+    assert bracket.rejection_reason == 'SL_TOO_TIGHT'
+    assert bracket.catastrophic_opt_sl < bracket.entry_limit
 
 
 def test_iv_velocity_samples_require_fresh_one_and_three_minute_same_strike_history():
@@ -514,12 +515,12 @@ def test_ordering_check_does_not_hide_calculated_prices_or_lots(spot_ordering):
     if spot_ordering:
         signal.stop_loss = 24005
     else:
-        row.update(ce_ltp=1, ce_ask=1.05, ce_bid=.95)
+        row.update(ce_ltp=0.05, ce_ask=0.05, ce_bid=0.05)
     signal.bracket = build_option_bracket(signal, [row], 100000, TuningConfig())
     assert signal.bracket.rejection_reason == 'INVALID_BRACKET_ORDERING'
-    assert signal.bracket.lots == 10
+    assert signal.bracket.lots == (8 if spot_ordering else 10)
     assert not signal.bracket.is_valid
-    assert '10 lots' in option_sizing_summary(signal)
+    assert ('8 lots' if spot_ordering else '10 lots') in option_sizing_summary(signal)
 
 
 def test_stale_deep_itm_with_detached_ltp_never_beats_atm_045_055_strike():
@@ -535,7 +536,7 @@ def test_stale_deep_itm_with_detached_ltp_never_beats_atm_045_055_strike():
     )
     atm_row = make_row(
         strike=25900, delta=.52, expiry_date='2026-12-01', underlying_spot=25890.45,
-        pe_ltp=185.0, pe_ask=185.5, pe_bid=184.5, pe_iv=15.0, pe_gamma=.0008,
+        pe_ltp=150.0, pe_ask=150.5, pe_bid=149.5, pe_iv=15.0, pe_gamma=.0008,
     )
     strike, opt_type, _, _, _ = find_optimal_strike('BEARISH', [deep_itm_stale, atm_row])
     assert (strike, opt_type) == (25900, 'PE')
@@ -585,7 +586,7 @@ def test_attach_options_sizing_preserves_detector_strike_on_invalid_data():
         signal, [make_row(strike=24050, ce_ltp=1, ce_ask=1.05, ce_bid=.95)], 100000, TuningConfig(),
     )
     assert bad_bracket.strike == 24050
-    assert bad_bracket.rejection_reason == 'INVALID_BRACKET_ORDERING'
+    assert bad_bracket.rejection_reason == 'SL_TOO_TIGHT'
     attach_options_sizing(signal, bad_bracket, TuningConfig())
     assert signal.options_sizing_status == 'INVALID_DATA'
     assert signal.strike_to_trade == 24000

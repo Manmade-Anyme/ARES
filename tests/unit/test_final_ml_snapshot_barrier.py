@@ -56,7 +56,7 @@ def sample():
 
 
 def make_collector(monkeypatch, database):
-    monkeypatch.setattr(collector_module, "create_client", lambda *_: database)
+    monkeypatch.setattr(collector_module, "create_client", lambda *_, **__: database)
     monkeypatch.setattr(collector_module.settings, "signal_schema_mode", "bridge")
     return collector_module.MLCollector("https://example.invalid", "test")
 

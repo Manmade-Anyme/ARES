@@ -33,7 +33,7 @@ def test_analytics_logger_configures_http1_client_on_real_supabase(monkeypatch):
     try:
         assert isinstance(session, httpx.Client)
         assert session._transport._pool._http2 is False
-        assert session.timeout == httpx.Timeout(30.0, connect=10.0)
+        assert session.timeout == httpx.Timeout(10.0, connect=10.0)
     finally:
         session.close()
 
@@ -220,7 +220,7 @@ def test_all_storage_and_position_clients_configure_http1_and_timeout(monkeypatc
             try:
                 assert isinstance(session, httpx.Client)
                 assert session._transport._pool._http2 is False
-                assert session.timeout == httpx.Timeout(30.0, connect=10.0)
+                assert session.timeout == httpx.Timeout(10.0, connect=10.0)
             finally:
                 session.close()
     finally:

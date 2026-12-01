@@ -190,7 +190,8 @@ class TestPositionManagerQuoteIntegration:
         monkeypatch.setattr("storage.create_client", mock_create)
 
         client = storage.get_supabase_client()
-        mock_create.assert_called_with("https://test.supabase.co", "test-service-key")
+        assert mock_create.call_args.args == ("https://test.supabase.co", "test-service-key")
+        assert mock_create.call_args.kwargs["options"].postgrest_client_timeout == 10
 
     @pytest.mark.asyncio
     async def test_sleep_with_tick_exits_flushes_buffered_ticks(self, monkeypatch):

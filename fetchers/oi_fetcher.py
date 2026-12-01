@@ -4,6 +4,7 @@ from typing import Dict, List, Tuple, Any, Optional
 
 from dhanhq import dhanhq
 
+from fetchers import get_dhan_executor
 from models import ATMStrikes, OptionRow
 from config import settings
 
@@ -76,7 +77,7 @@ class OIFetcher:
         for attempt in range(max_retries):
             try:
                 response = await loop.run_in_executor(
-                    None,
+                    get_dhan_executor(),
                     lambda: self.dhan.expiry_list(
                         under_security_id=int(settings.security_id),
                         under_exchange_segment=settings.exchange_segment
@@ -149,7 +150,7 @@ class OIFetcher:
         for attempt in range(max_retries):
             try:
                 response = await loop.run_in_executor(
-                    None,
+                    get_dhan_executor(),
                     lambda: self.dhan.option_chain(
                         under_security_id=int(settings.security_id),
                         under_exchange_segment=settings.exchange_segment,

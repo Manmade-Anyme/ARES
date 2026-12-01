@@ -32,7 +32,7 @@ import time
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
 from postgrest.exceptions import APIError
-from supabase import create_client, Client
+from supabase import ClientOptions, create_client, Client
 from supabase._sync.client import Client as SyncSupabaseClient
 
 from options_math import option_sizing_context, option_sizing_summary
@@ -61,6 +61,11 @@ def _is_transient_rpc_error(exc: Exception) -> bool:
     return False
 
 
+def _supabase_client_options() -> ClientOptions:
+    """Return Supabase client options enforcing a 10s PostgREST HTTP timeout."""
+    return ClientOptions(postgrest_client_timeout=10)
+
+
 def _configure_http1_client(client: Any) -> Any:
     """Use an HTTP/1.1 httpx.Client on real Supabase clients to avoid shared-HTTP/2 stream resets."""
     if (
@@ -70,7 +75,7 @@ def _configure_http1_client(client: Any) -> Any:
     ):
         client.options.httpx_client = httpx.Client(
             http2=False,
-            timeout=httpx.Timeout(30.0, connect=10.0),
+            timeout=httpx.Timeout(10.0, connect=10.0),
             follow_redirects=True,
         )
     return client
@@ -125,7 +130,7 @@ def get_supabase_client() -> Client:
     key = getattr(settings, "supabase_service_role_key", "") or getattr(settings, "supabase_key", "")
     if not url or not key:
         raise ValueError("Supabase URL and Key must be configured.")
-    return _configure_http1_client(create_client(url, key))
+    return _configure_http1_client(create_client(url, key, options=_supabase_client_options()))
 
 
 class Storage:
@@ -140,7 +145,8 @@ class Storage:
         """
         self.supabase: Client = _configure_http1_client(create_client(
             settings.supabase_url,
-            settings.supabase_key
+            settings.supabase_key,
+            options=_supabase_client_options(),
         ))
 
     async def log_signal(self, signal: AresSignal, spot: float) -> bool:
@@ -224,6 +230,7 @@ class AnalyticsLogger:
         self._option_backend_configured = bool(service_key)
         self.supabase: Client = _configure_http1_client(create_client(
             settings.supabase_url, service_key or settings.supabase_key,
+            options=_supabase_client_options(),
         ))
         self._entry_futures = {}
         self._supabase_lock = threading.RLock()
@@ -764,7 +771,9 @@ def load_dhan_credentials_from_supabase() -> None:
     from config import settings
 
     print("[+] Connecting to Supabase to fetch Dhan credentials...")
-    supabase = _configure_http1_client(create_client(settings.supabase_url, settings.supabase_key))
+    supabase = _configure_http1_client(
+        create_client(settings.supabase_url, settings.supabase_key, options=_supabase_client_options())
+    )
     response = supabase.table("api_keys").select("client_id, access_token").eq("provider", "DHAN").execute()
     if not response.data:
         raise ValueError("No DHAN credentials found in Supabase api_keys table")
@@ -941,7 +950,9 @@ class PredictionLogger:
                 raise ValueError(
                     "PredictionLogger requires supabase_service_role_key; anon key is not permitted."
                 )
-            self.supabase = _configure_http1_client(create_client(url, service_key))
+            self.supabase = _configure_http1_client(
+                create_client(url, service_key, options=_supabase_client_options())
+            )
 
         self._executor = ThreadPoolExecutor(
             max_workers=max_workers,

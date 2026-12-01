@@ -134,7 +134,8 @@ class PositionManager:
         self.candle_source = candle_source
         self.supabase: Client = _storage._configure_http1_client(create_client(
             settings.supabase_url,
-            settings.supabase_key
+            settings.supabase_key,
+            options=_storage._supabase_client_options(),
         ))
         self._supabase_lock = threading.RLock()
         try:
@@ -2656,12 +2657,13 @@ class PositionManager:
                 "trigger_source": evidence.get("source") or "stranded_reference_repair",
             }
             exited_fraction = float(opt.get("remaining_fraction", 1.0)) or 1.0
-            self._finalize_protective_option_exit(trade, protective, exited_fraction=exited_fraction)
+            spot = self._finalize_protective_option_exit(trade, protective, exited_fraction=exited_fraction)
             opt = trade["market_context"]["option_trailing"]
             opt["exit"]["exit_reason"] = reason
-            # Owner-visible exit price is the recorded premium mark/stop, while
-            # the spot index mark remains available under exit.index_price.
-            exit_price = float(premium_close)
+            # Never write option premium into the underlying spot exit_price column.
+            exit_price = spot if spot is not None else evidence.get("index_price")
+            if exit_price is not None:
+                exit_price = float(exit_price)
         else:
             trade["state"] = "CLOSED"
             index_price = evidence.get("index_price")
@@ -2704,11 +2706,24 @@ class PositionManager:
         opt = trade["market_context"]["option_trailing"]
         reason, event_at = evidence["reason"], evidence["event_at"]
         exit_state = opt.get("exit") if isinstance(opt.get("exit"), dict) else {}
-        exit_price = (exit_state.get("option_close") or exit_state.get("reference_exit_price")
-                      or evidence.get("option_close") or evidence.get("index_price")
-                      or exit_state.get("index_price") or trade.get("entry_price"))
-        if exit_price is None:
-            return None
+        domain = exit_state.get("stop_domain") or evidence.get("stop_domain")
+        if (domain == "OPTION_PREMIUM"
+                or exit_state.get("option_close") is not None
+                or evidence.get("option_close") is not None):
+            spot_exit = exit_state.get("index_price") or evidence.get("index_price")
+            if spot_exit is None and opt.get("accounting_formula_version") == "one_lot_reference_v1":
+                exit_leg = ((opt.get("accounting") or {}).get("legs") or {}).get("EXIT") or {}
+                spot_exit = exit_leg.get("spot_price")
+            exit_price = float(spot_exit) if spot_exit is not None else None
+        else:
+            raw_exit = (
+                exit_state.get("index_price")
+                or evidence.get("index_price")
+                or trade.get("entry_price")
+            )
+            if raw_exit is None:
+                return None
+            exit_price = float(raw_exit)
         if not exit_state:
             opt["exit"] = {**deepcopy(evidence), "reason": reason, "exit_reason": reason}
             exit_state = opt["exit"]
@@ -2742,14 +2757,17 @@ class PositionManager:
         opt["revision"] = int(opt.get("revision") or 1) + 1
         context = deepcopy(trade.get("market_context") or {})
         context["option_trailing"] = deepcopy(opt)
-        active_update = {"state": "CLOSED", "exit_price": float(exit_price),
+        active_update = {"state": "CLOSED",
                          "exit_type": reason, "exit_timestamp": event_at}
         analytics_update = {
-            "result_state": reason, "exit_price": float(exit_price),
+            "result_state": reason,
             "exit_timestamp": event_at, "score": score,
             "pnl_points": pnl_points, "option_pnl_points": option_pnl_points,
             "market_context": context,
         }
+        if exit_price is not None:
+            active_update["exit_price"] = exit_price
+            analytics_update["exit_price"] = exit_price
 
         def write():
             self._supabase_call(

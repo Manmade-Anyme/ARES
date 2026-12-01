@@ -332,7 +332,8 @@ class TestPredictionLogger(unittest.TestCase):
         mock_create.return_value = self.mock_client
         with patch.object(settings, "supabase_service_role_key", "valid-service-key"):
             logger = PredictionLogger(max_workers=1)
-            mock_create.assert_called_with(settings.supabase_url, "valid-service-key")
+            assert mock_create.call_args.args == (settings.supabase_url, "valid-service-key")
+            assert mock_create.call_args.kwargs["options"].postgrest_client_timeout == 10
             logger.shutdown(wait=True)
 
     def test_dispatch_error_suppression(self):

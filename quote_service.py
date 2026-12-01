@@ -641,14 +641,19 @@ def get_quote_service(supabase_client: Any = None, throttle_seconds: float = 1.0
             except Exception:
                 try:
                     from config import settings
-                    from supabase import create_client
+                    from supabase import ClientOptions, create_client
                     url = getattr(settings, "supabase_url", None)
                     key = (
                         getattr(settings, "supabase_service_role_key", None)
                         or getattr(settings, "supabase_key", None)
                     )
                     if url and key:
-                        supabase_client = create_client(url, key)
+                        from storage import _configure_http1_client
+                        supabase_client = _configure_http1_client(create_client(
+                            url,
+                            key,
+                            options=ClientOptions(postgrest_client_timeout=10),
+                        ))
                     else:
                         supabase_client = None
                 except Exception:

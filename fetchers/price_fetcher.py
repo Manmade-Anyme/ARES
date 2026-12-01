@@ -9,6 +9,7 @@ from typing import Optional, Tuple
 
 from dhanhq import dhanhq
 
+from fetchers import get_dhan_executor
 from models import OHLCVCandle
 from config import settings
 from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
@@ -476,7 +477,7 @@ class PriceFetcher:
         self._protective_active = getattr(self, "_protective_active", 0) + 1
         self._protective_last_request = monotonic_time.monotonic()
         try:
-            future = asyncio.get_running_loop().run_in_executor(None, request)
+            future = asyncio.get_running_loop().run_in_executor(get_dhan_executor(), request)
         except BaseException:
             self._protective_active -= 1
             raise
@@ -498,7 +499,7 @@ class PriceFetcher:
                     or now < getattr(self, "_reference_next_request", 0.0)):
                 raise ReferencePriceDeferred("Market protection has priority over reference evidence")
             self._reference_next_request = now + 1.05
-            return await asyncio.get_running_loop().run_in_executor(None, request)
+            return await asyncio.get_running_loop().run_in_executor(get_dhan_executor(), request)
 
     async def fetch_option_minutes(self, contract: dict, event_at, *, observed_at=None):
         """Fetch completed 1m closes for the original contract and event date.
@@ -700,7 +701,7 @@ class PriceFetcher:
         for attempt in range(max_retries):
             try:
                 response = await loop.run_in_executor(
-                    None,
+                    get_dhan_executor(),
                     lambda: self.dhan.historical_daily_data(
                         security_id=settings.security_id,
                         exchange_segment=settings.exchange_segment,

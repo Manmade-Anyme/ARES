@@ -8,6 +8,7 @@ from typing import Any, Iterable, Optional, Tuple
 
 from config import settings
 from config_profiles import TuningConfig
+from fetchers import get_dhan_executor
 from models import AresSignal, OptionGreeks, OptionOrderBracket
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -86,7 +87,11 @@ def calculate_affordable_lots(capital: float, premium: float, lot_size: int) -> 
 async def fetch_dhan_capital(dhan_client: Any) -> Optional[float]:
     """Return actual finite balance, preserving zero; never use an unverified default."""
     try:
-        response = await asyncio.to_thread(dhan_client.get_fund_limits)
+        loop = asyncio.get_running_loop()
+        response = await asyncio.wait_for(
+            loop.run_in_executor(get_dhan_executor(), dhan_client.get_fund_limits),
+            timeout=10.0,
+        )
         if not isinstance(response, dict) or response.get('status') != 'success':
             return None
         data = response.get('data')
@@ -170,6 +175,9 @@ def _select_contract(direction: str, full_chain: list, as_of: Optional[date] = N
                 or gamma < 0 or vega < 0 or iv <= 0):
             continue
         row_spot = row.get('underlying_spot')
+        if spot is not None and _finite(spot) and spot > 0:
+            if abs(float(strike) - float(spot)) > max_atm_distance:
+                continue
         ref_spot = row_spot if _finite(row_spot) and row_spot > 0 else (
             spot if _finite(spot) and spot > 0 else None
         )
@@ -252,9 +260,11 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     cap = config.options_max_lots_cap
     buffer = config.options_slippage_buffer_pts
     horizon = config.options_holding_horizon_minutes
-    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, config.risk_per_trade_pct))
+    noise_buffer_base = getattr(config, 'option_sl_noise_buffer_pts', 3.0)
+    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, noise_buffer_base, config.risk_per_trade_pct))
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
-            or buffer < 0 or horizon < 0 or not 0 < config.risk_per_trade_pct <= 100
+            or buffer < 0 or horizon < 0 or noise_buffer_base < 0
+            or not 0 < config.risk_per_trade_pct <= 100
             or _validated_strike_window(config) is None):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
     selected = _select_contract(
@@ -270,6 +280,11 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     bullish = option_type == 'CE'
     geometry = (signal.stop_loss < signal.trigger_price < signal.target_1 < signal.target_2
                 if bullish else signal.stop_loss > signal.trigger_price > signal.target_1 > signal.target_2)
+    spot_sl_dist = abs(signal.trigger_price - signal.stop_loss)
+    if geometry and spot_sl_dist > 0:
+        adverse_move = (signal.trigger_price - spot) if bullish else (spot - signal.trigger_price)
+        if adverse_move >= 0.5 * spot_sl_dist:
+            return replace(bracket, rejection_reason='INVALID_BRACKET_STALE_SPOT')
     side = option_type.lower()
     ask, bid = row.get(f'{side}_ask'), row.get(f'{side}_bid')
     # A missing ask can use the documented LTP cap, but a crossed or malformed
@@ -280,12 +295,18 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
         return replace(bracket, rejection_reason='INVALID_DATA')
     entry_raw = min(ask, premium + buffer) if ask is not None else premium + buffer
     spread = ask - bid if ask is not None and bid is not None else buffer
-    projected = [premium + calculate_greek_premium_translation(level - spot, greeks.delta, greeks.gamma)
-                 for level in (signal.stop_loss, signal.target_1, signal.target_2)]
-    if not all(_finite(value) for value in (entry_raw, spread, *projected)):
+    effective_spot_sl_dist = max(abs(spot - signal.stop_loss), spot_sl_dist)
+    noise_buffer = float(noise_buffer_base) + (1.5 if bracket.iv_feed_warning == 'IV_FEED_STALE' else 0.0)
+    raw_opt_sl_drop = abs(greeks.delta) * effective_spot_sl_dist + spread + noise_buffer
+    sl_raw = max(0.05, premium - raw_opt_sl_drop)
+    projected_targets = [
+        premium + calculate_greek_premium_translation(level - spot, greeks.delta, greeks.gamma)
+        for level in (signal.target_1, signal.target_2)
+    ]
+    if not all(_finite(value) for value in (entry_raw, spread, sl_raw, *projected_targets)):
         return replace(bracket, rejection_reason='INVALID_DATA')
     try:
-        entry, sl, t1, t2 = [round_to_tick(value) for value in (entry_raw, *projected)]
+        entry, sl, t1, t2 = [round_to_tick(value) for value in (entry_raw, sl_raw, *projected_targets)]
         # Buy limits may never round above the ask/slippage ceiling.
         if entry > entry_raw:
             entry = float((Decimal(str(entry_raw)) / Decimal('.05')).quantize(
@@ -301,7 +322,7 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
                       expected_move_straddle=_straddle_expected_move(full_chain, spot, row['expiry_date']))
     # The theoretical gamma benefit may never enlarge allocation. Include the
     # entry premium uplift and adverse executable exit spread before sizing.
-    risk_loss = max(abs(greeks.delta) * abs(spot - signal.stop_loss), entry - sl + spread)
+    risk_loss = max(abs(greeks.delta) * effective_spot_sl_dist, entry - sl + spread)
     projected_t1 = premium + project_option_premium(signal.target_1 - spot, greeks, horizon / 375.0)
     bracket = replace(bracket, risk_loss_pts=risk_loss,
                       projected_target_1=projected_t1 if _finite(projected_t1) else None)
@@ -311,6 +332,8 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     bracket = replace(bracket, lots=lots, uncapped_suggested_lots=suggested, affordable_lots=affordable)
     if not geometry or not .05 <= sl < entry < t1 < t2:
         return replace(bracket, rejection_reason='INVALID_BRACKET_ORDERING')
+    if (entry - sl) < max(4.0, 0.08 * entry):
+        return replace(bracket, rejection_reason='SL_TOO_TIGHT')
     return replace(bracket, is_valid=lots > 0,
                    rejection_reason=(None if lots > 0 else 'NO_AVAILABLE_CAPITAL' if not capital_valid
                                      else 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'))
@@ -370,7 +393,10 @@ def attach_options_sizing(signal: AresSignal, bracket: OptionOrderBracket, confi
     signal.option_delta = bracket.greeks.delta if bracket.greeks else None
     signal.option_sl = bracket.catastrophic_opt_sl if bracket.greeks else None
     signal.option_target = bracket.target_1 if bracket.greeks else None
-    if bracket.strike and signal.options_sizing_status != 'INVALID_DATA':
+    window = _validated_strike_window(config)
+    if (bracket.strike and signal.options_sizing_status != 'INVALID_DATA'
+            and window is not None and _finite(signal.trigger_price)
+            and abs(float(bracket.strike) - float(signal.trigger_price)) <= window[2]):
         signal.strike_to_trade = bracket.strike
         signal.option_type = bracket.option_type
     signal.market_context['options_sizing'] = option_sizing_context(signal)
