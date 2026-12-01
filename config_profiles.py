@@ -247,6 +247,9 @@ class TuningConfig:
     trend_expansion_min_volume_ratio: float = 0.95
     trend_expansion_min_bbw_expansion: float = 1.0
     trend_expansion_min_breakout_vwap_zscore: float = 0.8
+    trend_expansion_max_breakout_vwap_zscore: float = 1.45
+    trend_expansion_max_vwap_extension_pts: float = 65.0
+    trend_expansion_min_overhead_room_pts: float = 25.0
     trend_expansion_breakout_buffer_pts: float = 2.0
     trend_expansion_max_trades_per_day: int = 2
     trend_expansion_target_2_fallback_pts: float = 70.0

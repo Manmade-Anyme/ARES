@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Cap `TREND_EXPANSION_BREAKOUT` Extension, Require Directional Regime & Overhead Clearance (`TASK-214`):**
+  - **Root causes fixed**:
+    - Live `TREND_EXPANSION_BREAKOUT` went `0/1` (`100% SL_HIT`, `-28.70` Spot pts) on Trade `#2177` (`2026-11-19 10:53 IST` `BULLISH` `25350 CE`), firing at `99.8%` of day high after a `+216.25 pt` rally (`+91.9 pts` above VWAP, `vwap_zscore = 1.65`) while `regime_factors` had `range_expansion = False` and `directional_displacement = False`.
+    - `detectors/trend_expansion.py` (`_check_breakout`) enforced `vwap_zscore >= 0.8` with no upper z-score ceiling, no VWAP-distance cap, no directional displacement / bullish candle check, and no check for overhead `levels` blocking T1.
+  - **Changes**:
+    - `config_profiles.py`: Added `trend_expansion_max_breakout_vwap_zscore: float = 1.45`, `trend_expansion_max_vwap_extension_pts: float = 65.0`, and `trend_expansion_min_overhead_room_pts: float = 25.0` to `TuningConfig` (inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+    - `detectors/trend_expansion.py` (`_check_breakout`): Required `self._regime_factors.get("directional_displacement") is True` and `base_candles[-1].close >= base_candles[0].open`, bullish breakout candle (`candle.close > candle.open`), bounded `vwap_zscore <= trend_expansion_max_breakout_vwap_zscore`, `(candle.close - vwap) <= trend_expansion_max_vwap_extension_pts`, and structural overhead clearance (`0 < (level.price - candle.close) < trend_expansion_min_overhead_room_pts` rejects breakout).
+  - **Tests**: Added `#2177` overextended-climax replay (plus individual directional, candle-color, z-score, VWAP-distance, and overhead `PDH`/`OI_WALL` resistance clearance tests) in `tests/unit/test_trend_expansion_detector.py` and config profile assertions in `tests/unit/test_config_profiles.py`; adjusted synthetic `_session_candles()` and late-session breakout fixtures to maintain realistic non-climax z-scores and rising bases (`2,931 passed, 48 subtests passed`).
+
 - **Harden `TREND_EXPANSION_RECLAIM` Impulse, Candle Confirmation & Reference Gate (`TASK-213`):**
   - **Root causes fixed**:
     - Live `TREND_EXPANSION_RECLAIM` went `0/3` (`100% SL_HIT`, `-51.95` Spot pts) with `directional_displacement = False` on all 3 trades (`#0966`, `#6030`, `#1360`), triggered by morning gap (`prior_close_extension`) + opening range (`range_expansion` / `vwap_dispersion`) without an actual directional trend.

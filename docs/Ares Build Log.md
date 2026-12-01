@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Cap `TREND_EXPANSION_BREAKOUT` Extension & Require Directional Regime (TASK-214)
+
+Fixed top-tick exhaustion chasing and missing directional/structural gates in `TREND_EXPANSION_BREAKOUT` observed in live Trade `#2177` (`2026-11-19 10:53 IST` BULLISH `25350 CE`, `0/1`, `100% SL_HIT`, `-28.70` Spot pts, `-17.75` 1-lot option pts):
+- **Late Climax Chasing (`#2177`)**: Fired at `99.8%` of day high (`25321.05` after `+216.25` rally), `+91.9 pts` above VWAP (`vwap_zscore = 1.65`) because `_check_breakout` had only a lower `vwap_zscore >= 0.8` bound and no VWAP-distance cap.
+- **Missing Directional Regime & Candle Gate**: `regime_factors` had `range_expansion = False` and `directional_displacement = False`, passing `2/4` via `prior_close_extension` + `vwap_dispersion`, and `_check_breakout` did not verify `candle.close > candle.open` or upward base progression.
+- **Unchecked Overhead Resistance**: `_check_breakout` did not verify clearance below overhead `levels` (`PDH` / `CE` OI wall) blocking T1.
+
+**Decisions & Changes**
+- `config_profiles.py`: Added `trend_expansion_max_breakout_vwap_zscore = 1.45`, `trend_expansion_max_vwap_extension_pts = 65.0`, and `trend_expansion_min_overhead_room_pts = 25.0` to `TuningConfig`.
+- `detectors/trend_expansion.py`: Updated `_check_breakout` to require `directional_displacement is True` and `base_candles[-1].close >= base_candles[0].open`, bullish breakout candle (`candle.close > candle.open`), `vwap_zscore <= 1.45`, `(candle.close - vwap) <= 65.0`, and no `levels` entry with `0 < (level.price - candle.close) < 25.0`.
+- **Verification**: Added `#2177` climax replay, isolated gate checks, and overhead `PDH`/`OI_WALL` clearance regressions in `tests/unit/test_trend_expansion_detector.py` plus profile assertions in `tests/unit/test_config_profiles.py`; updated synthetic breakout fixtures in `tests/unit/test_trend_expansion_detector.py` (`2,931 passed, 48 subtests passed`).
+
 ## 2026-12-01 · Harden `TREND_EXPANSION_RECLAIM` Impulse, Candle Confirmation & Reference Gate (TASK-213)
 
 Fixed 4 production defects in `TREND_EXPANSION_RECLAIM` observed in live Supabase `active_trades` / `trade_analytics` (`0/3`, `100% SL_HIT`, `-51.95` Spot pts, `-34.40` 1-lot option pts across `#0966`, `#6030`, `#1360`):
