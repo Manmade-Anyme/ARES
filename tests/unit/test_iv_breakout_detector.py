@@ -933,3 +933,91 @@ def test_iv_breakout_requires_bullish_candle_and_true_ema20():
     sig = detector.update(c_red, avg_volume=1000000, iv_current=13.2, strike=24350.0)
     assert sig is None
     assert detector.fired_today is False
+
+    # True 20-span EMA vs 20-bar SMA divergence:
+    # 25 earlier high-close bars (24600) + 25 lower base bars (24355) keeps
+    # true EMA20 (~24374.6) above 24370 even though 20-bar SMA (~24355.75) is below 24370.
+    ema_detector = IVBreakoutDetector()
+    for m in range(25):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=24595.0,
+            high=24605.0,
+            low=24590.0,
+            close=24600.0,
+            volume=1000000,
+            vwap=24595.0,
+        )
+        ema_detector.update(c, avg_volume=1000000, iv_current=13.0, strike=24350.0)
+
+    for m in range(25, 50):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=24350.0,
+            high=24365.0,
+            low=24340.0,
+            close=24355.0,
+            volume=1000000,
+            vwap=24355.0,
+        )
+        ema_detector.update(c, avg_volume=1000000, iv_current=13.0, strike=24350.0)
+
+    t_bo = date_now + timedelta(minutes=50)
+    c_bo = OHLCVCandle(
+        timestamp=t_bo,
+        open=24360.0,
+        high=24375.0,
+        low=24358.0,
+        close=24370.0,
+        volume=1300000,
+        vwap=24356.0,
+    )
+    sig_ema = ema_detector.update(c_bo, avg_volume=1000000, iv_current=13.2, strike=24350.0)
+    assert sig_ema is None
+    assert ema_detector.fired_today is False
+
+
+def test_ares_engine_honors_iv_breakout_execution_eligible(monkeypatch):
+    """Engine stamps execution_eligible from settings.iv_breakout_execution_eligible."""
+    from config import settings
+    from models import OptionRow, ATMStrikes
+
+    def _run_breakout(eligible_flag: bool):
+        monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
+        monkeypatch.setattr(settings._tuning, "iv_breakout_execution_eligible", eligible_flag)
+        engine = AresEngine()
+        date_now = IST.localize(datetime(2026, 11, 5, 9, 50))
+        for m in range(26):
+            t = date_now + timedelta(minutes=m)
+            c = OHLCVCandle(
+                timestamp=t, open=24350.0, high=24365.0, low=24340.0, close=24355.0,
+                volume=1000000, vwap=24355.0,
+            )
+            atm = ATMStrikes(
+                spot_price=24355.0,
+                ce=OptionRow(strike=24350, option_type="CE", iv=13.0),
+                pe=OptionRow(strike=24350, option_type="PE", iv=13.0),
+            )
+            engine.tick(c, full_chain=[], atm=atm)
+
+        t_bo = date_now + timedelta(minutes=26)
+        c_bo = OHLCVCandle(
+            timestamp=t_bo, open=24360.0, high=24375.0, low=24358.0, close=24370.0,
+            volume=1300000, vwap=24356.0,
+        )
+        atm_bo = ATMStrikes(
+            spot_price=24370.0,
+            ce=OptionRow(strike=24350, option_type="CE", iv=13.2),
+            pe=OptionRow(strike=24350, option_type="PE", iv=13.2),
+        )
+        return engine.tick(c_bo, full_chain=[], atm=atm_bo)
+
+    sig_default = _run_breakout(False)
+    assert sig_default is not None
+    assert sig_default.market_context["execution_eligible"] is False
+
+    sig_enabled = _run_breakout(True)
+    assert sig_enabled is not None
+    assert sig_enabled.market_context["execution_eligible"] is True

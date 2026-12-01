@@ -13,7 +13,8 @@ Fixed four root causes behind the live `IV_GATED_BREAKOUT` failure on Trade `#56
 **Decisions & Changes**
 - `config_profiles.py`: Preserved `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"] = SetupLevels(30.0, 35.0, 70.0)`; added `iv_breakout_min_overhead_room_pts = 35.0`, `iv_breakout_block_midday_lull = True`, `iv_breakout_max_iv_percentile = 92.0`, and `iv_breakout_execution_eligible = False` to `TuningConfig`.
 - `detectors/iv_breakout.py`: Converted tz-aware timestamps to `Asia/Kolkata` in `_parse_time`; replaced SMA with true 20-span EMA (`alpha = 2.0 / 21.0`) and required `candle.close > candle.open`; added `"MIDDAY_THETA_LULL"` (`12:00 <= IST HH:MM < 13:30`), `"OVERHEAD_RESISTANCE_TOO_CLOSE"`, and `"IV_PEAK_CRUSH_RISK"` (`len(iv_history) >= 20`, `iv_pct >= 92.0`, `vwap_zscore < 1.5`) gates before setting `self.fired_today = True`; stamped `signal.market_context["execution_eligible"]`.
-- **Verification**: Added Trade `#5602` replay regressions and bullish-candle check in `tests/unit/test_iv_breakout_detector.py`; full suite `python -m pytest tests/ -q` passed (`2,935 passed, 48 subtests passed`).
+- `engine.py`: Added `SetupType.IV_GATED_BREAKOUT` eligibility check honoring `settings.iv_breakout_execution_eligible`.
+- **Verification**: Added Trade `#5602` replay regressions, bullish-candle + true EMA20 vs SMA divergence check, and `AresEngine` `iv_breakout_execution_eligible` check in `tests/unit/test_iv_breakout_detector.py`; full suite `python -m pytest tests/ -q` passed (`2,936 passed, 48 subtests passed`).
 
 ## 2026-12-01 · Cap `TREND_EXPANSION_BREAKOUT` Extension & Require Directional Regime (TASK-214)
 
