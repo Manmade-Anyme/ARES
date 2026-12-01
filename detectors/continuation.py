@@ -188,6 +188,9 @@ class TrendContinuationDetector:
         direction = state.direction
         bull = direction == Direction.BULLISH
 
+        if candle.vwap > 0 and abs(candle.close - candle.vwap) > settings.continuation_max_vwap_extension_pts:
+            return None
+
         # 1. Shallow pullback: price never broke back across VWAP during the retrace.
         shallow_pullback = (
             state.pullback_extreme > candle.vwap if bull else state.pullback_extreme < candle.vwap
@@ -197,12 +200,14 @@ class TrendContinuationDetector:
         # 3. Strong regime: persisted well past the bare arming minimum.
         strong_regime = state.regime_candles >= 2 * settings.continuation_regime_min_candles
         # 4. Room to run: the nearest opposing structural level is far enough
-        #    away to be worth the trade (reuses the shared target-selection bar).
+        #    away to be worth the trade (mandatory hard gate + score point).
         opposing = [lvl.price for lvl in levels if (lvl.price > candle.close if bull else lvl.price < candle.close)]
         room_to_run = (
             not opposing
             or min(abs(p - candle.close) for p in opposing) >= settings.structural_target_min_distance_pts
         )
+        if not room_to_run:
+            return None
 
         score = sum([shallow_pullback, resume_volume, strong_regime, room_to_run])
         if score < settings.continuation_min_score:
@@ -246,5 +251,6 @@ class TrendContinuationDetector:
             timestamp=candle.timestamp,
             strike_to_trade=strike_to_trade,
             option_type=option_type,
+            market_context={"recommended_exit_policy": "BOOK_FULL_AT_T1_SINGLE_LOT"},
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal

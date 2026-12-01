@@ -147,3 +147,19 @@ class TestEngineWiring(unittest.TestCase):
         result = engine.tick(make_candle(), [], make_atm(), 0.0, [], 24200.0, 24000.0)
         self.assertIsNone(result)
         engine.continuation_detector.update.assert_not_called()
+
+    def test_continuation_per_type_levels_and_recommended_exit_policy_preserved(self):
+        sig = make_continuation_signal()
+        sig.market_context["recommended_exit_policy"] = "BOOK_FULL_AT_T1_SINGLE_LOT"
+        self.engine.breakout_detector.update = MagicMock(return_value=None)
+        self.engine.oi_wall_detector.update = MagicMock(return_value=None)
+        self.engine.continuation_detector.update = MagicMock(return_value=sig)
+        self.engine.exhaustion_detector.update = MagicMock(return_value=None)
+
+        result = self.engine.tick(make_candle(close=24115.0, vwap=24100.0), [], make_atm(), 0.0, [], 24200.0, 24000.0)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.stop_loss, 24115.0 - 18.0)
+        self.assertEqual(result.target_1, 24115.0 + 22.0)
+        self.assertEqual(result.target_2, 24115.0 + 55.0)
+        self.assertEqual(result.market_context.get("recommended_exit_policy"), "BOOK_FULL_AT_T1_SINGLE_LOT")
+        self.assertTrue(result.market_context.get("execution_eligible"))
