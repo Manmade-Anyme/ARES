@@ -2,6 +2,20 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-01 · Harden `TREND_EXPANSION_RECLAIM` Impulse, Candle Confirmation & Reference Gate (TASK-213)
+
+Fixed 4 production defects in `TREND_EXPANSION_RECLAIM` observed in live Supabase `active_trades` / `trade_analytics` (`0/3`, `100% SL_HIT`, `-51.95` Spot pts, `-34.40` 1-lot option pts across `#0966`, `#6030`, `#1360`):
+- **Missing Directional Displacement Gate**: Morning gap + opening range satisfied `regime_score >= 2` with `directional_displacement = False` on all 3 trades (`09:45–09:48 IST`).
+- **Non-Chronological Impulse (`#6030`)**: `_check_reclaim` only checked `impulse_high > impulse_open` without confirming `low_idx < high_idx`, mistaking an opening spike followed by a `-105 pt` selloff for a bullish impulse.
+- **Red Breakdown Reclaim (`#1360`)**: `_check_reclaim` checked `candle.close > vwap` without candle body/close-position confirmation, firing `BULLISH` on a `-11.7 pt` red candle (`open=26021.1 -> close=26009.4`, low `25997.15`).
+- **Reference Leak**: `_build_signal` did not set `execution_eligible` on `MANUAL_SIGNAL_REFERENCE`, and `SignalDispatcher.dispatch` did not block `signal_mode == "MANUAL_SIGNAL_REFERENCE"` explicitly.
+
+**Decisions & Changes**
+- `config_profiles.py`: Added `trend_expansion_reclaim_max_pullback_bars = 8`, `trend_expansion_reclaim_max_t1_pts = 35.0`, and `trend_expansion_execution_eligible = False` to `TuningConfig`.
+- `detectors/trend_expansion.py`: Added `_sweep_bars` state and `_reset_sweep()`; updated `_check_reclaim` to require `directional_displacement is True` + net positive window close, enforce chronological `low_idx < high_idx`, expire sweeps after `trend_expansion_reclaim_max_pullback_bars`, enforce green upper-half reclaim close, and cap `target_1` at `min(impulse_high, candle.close + 35.0)`; stamped `execution_eligible` in `_build_signal`.
+- `execution/signal_dispatch.py`: Blocked `signal_mode == "MANUAL_SIGNAL_REFERENCE"` alongside `execution_eligible is False` with `NON_EXECUTABLE_SETUP`.
+- **Verification**: Added `#6030`, `#1360`, `directional_displacement == False`, sweep expiry, and `SignalDispatcher` `MANUAL_SIGNAL_REFERENCE` regression tests in `tests/unit/test_trend_expansion_detector.py`; full suite `python -m pytest tests/ -q` passed (`2,928 passed, 48 subtests passed`).
+
 ## 2026-12-01 · Exhaustion Reversal Polarity, Min Score Gate & Climax SL Fix (TASK-211)
 
 Fixed 3 production defects in `EXHAUSTION_REVERSAL` observed in live Supabase `active_trades` / `trade_analytics` (`0/2`, `100% SL_HIT`, `-14.00` Spot pts):

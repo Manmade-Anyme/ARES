@@ -4,6 +4,18 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Harden `TREND_EXPANSION_RECLAIM` Impulse, Candle Confirmation & Reference Gate (`TASK-213`):**
+  - **Root causes fixed**:
+    - Live `TREND_EXPANSION_RECLAIM` went `0/3` (`100% SL_HIT`, `-51.95` Spot pts) with `directional_displacement = False` on all 3 trades (`#0966`, `#6030`, `#1360`), triggered by morning gap (`prior_close_extension`) + opening range (`range_expansion` / `vwap_dispersion`) without an actual directional trend.
+    - `detectors/trend_expansion.py` (`_check_reclaim`) computed `max(high) - min(low)` without verifying chronological order (`low_idx < high_idx`), allowing `#6030` (`2026-11-27 09:46`) to treat a `09:15` opening spike followed by a `-105 pt` selloff as a bullish pullback.
+    - `_check_reclaim` checked `candle.close > vwap` without requiring a bullish candle body or upper-half close, allowing `#1360` (`2026-12-01 09:48`) to fire `BULLISH` on a `-11.7 pt` red breakdown candle (`open=26021.1 -> close=26009.4`).
+    - `_build_signal` omitted `execution_eligible` on `MANUAL_SIGNAL_REFERENCE` signals, and `SignalDispatcher.dispatch` only checked `execution_eligible is False` rather than also rejecting `signal_mode == "MANUAL_SIGNAL_REFERENCE"`.
+  - **Changes**:
+    - `config_profiles.py`: Added `trend_expansion_reclaim_max_pullback_bars: int = 8`, `trend_expansion_reclaim_max_t1_pts: float = 35.0`, and `trend_expansion_execution_eligible: bool = False` to `TuningConfig`.
+    - `detectors/trend_expansion.py`: Added `_sweep_bars` tracking + `_reset_sweep()` helper; updated `_check_reclaim` to require `directional_displacement is True` and `impulse_candles[-1].close > impulse_candles[0].open`, enforce `low_idx < high_idx` chronological upward impulse, expire sweeps exceeding `trend_expansion_reclaim_max_pullback_bars`, confirm bullish reclaim candles (`close > open` and `(close - low) >= 0.5 * (high - low)`), and cap `target_1` at `min(impulse_high, candle.close + trend_expansion_reclaim_max_t1_pts)`; stamped `execution_eligible` in `_build_signal`.
+    - `execution/signal_dispatch.py`: Rejected signals with `signal_mode == "MANUAL_SIGNAL_REFERENCE"` alongside `execution_eligible is False` (`NON_EXECUTABLE_SETUP`).
+  - **Tests**: Added `#6030`, `#1360`, `directional_displacement == False`, sweep expiry, and `SignalDispatcher` `MANUAL_SIGNAL_REFERENCE` regressions in `tests/unit/test_trend_expansion_detector.py` (`2,928 passed, 48 subtests passed`).
+
 - **Exhaustion Reversal Polarity, Min Score Gate & Climax SL Fix (`TASK-211`):**
   - **Root causes fixed**:
     - `detectors/exhaustion.py` classified direction purely from `candle.close > candle.open` (`BEARISH` on green doji, `BULLISH` on red doji), causing live Trade `#5645` (top climax red doji `+148.5` pts above VWAP) to emit `BULLISH` (`26000 CE`) and Trade `#9340` (bottom absorption green doji `-38.1` pts below VWAP) to emit `BEARISH` (`25850 PE`).

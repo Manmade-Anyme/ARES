@@ -25,7 +25,11 @@ class SignalDispatcher:
         self._signals = {}
 
     async def dispatch(self, signal, spot, full_chain, atm=None):
-        if getattr(signal, "market_context", None) and signal.market_context.get("execution_eligible") is False:
+        market_context = getattr(signal, "market_context", None)
+        if market_context and (
+            market_context.get("execution_eligible") is False
+            or market_context.get("signal_mode") == "MANUAL_SIGNAL_REFERENCE"
+        ):
             signal.trade_binding_status = "NON_EXECUTABLE_SETUP"
             return False
         if signal.bracket is None or not signal.bracket.is_valid:

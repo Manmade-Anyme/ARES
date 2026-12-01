@@ -412,6 +412,7 @@ def test_regime_range_expansion_uses_the_rolling_window_including_current_candle
 def test_reclaim_uses_recent_impulse_at_any_time_of_day():
     settings.apply_profile(NON_EXPIRY_CONFIG)
     detector = TrendExpansionDetector()
+    detector._regime_factors = {"directional_displacement": True}
     detector._candles = [
         OHLCVCandle(
             datetime(2026, 11, 5, 14, 0) + timedelta(minutes=i),
@@ -639,3 +640,282 @@ def test_trend_expansion_breakout_fails_closed_without_valid_iv(iv_current):
         )
 
     assert result is None
+
+
+def _setup_reclaim_detector(
+    impulse_candles: list[OHLCVCandle],
+    *,
+    vwap: float,
+    ema9: float,
+    ema20: float,
+    directional_displacement: bool = True,
+) -> TrendExpansionDetector:
+    detector = TrendExpansionDetector()
+    detector._session_date = impulse_candles[0].timestamp.date()
+    detector._candles = list(impulse_candles)
+    detector._regime_evaluated = True
+    detector._regime_score = 3
+    detector._regime_factors = {
+        "prior_close_extension": True,
+        "range_expansion": True,
+        "vwap_dispersion": False,
+        "directional_displacement": directional_displacement,
+    }
+    detector._ema9 = ema9
+    detector._ema20 = ema20
+    detector._cumulative_volume = 100_000.0
+    detector._cumulative_tp_volume = vwap * 100_000.0
+    detector._cumulative_tp2_volume = (vwap ** 2 + 100.0) * 100_000.0
+    return detector
+
+
+def test_reclaim_rejects_non_chronological_opening_spike_selloff_6030():
+    """Replay #6030: opening spike high before selloff low must not qualify as upward impulse."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 11, 27, 9, 15)
+    # Bar 0 opens at 25830, spikes to 25909.15, then sells off to 25804.0 at bar 22 before bouncing to 25834.
+    candles = []
+    for i in range(25):
+        ts = start_time + timedelta(minutes=i)
+        if i == 0:
+            candles.append(OHLCVCandle(ts, 25830.0, 25909.15, 25825.0, 25895.0, 1000, vwap=25860.0))
+        elif i < 22:
+            px = 25895.0 - i * 4.0
+            candles.append(OHLCVCandle(ts, px + 2.0, px + 4.0, px - 2.0, px, 1000, vwap=25860.0))
+        elif i == 22:
+            candles.append(OHLCVCandle(ts, 25812.0, 25814.0, 25804.0, 25808.0, 1000, vwap=25850.0))
+        else:
+            px = 25810.0 + (i - 22) * 12.0
+            candles.append(OHLCVCandle(ts, px - 5.0, px + 2.0, px - 6.0, px, 1000, vwap=25850.0))
+
+    detector = _setup_reclaim_detector(
+        candles, vwap=25850.0, ema9=25855.0, ema20=25850.0, directional_displacement=True
+    )
+    detector._dipped_below_vwap = True
+    detector._sweep_low = 25845.0
+
+    bounce = OHLCVCandle(
+        datetime(2026, 11, 27, 9, 46),
+        open=25848.0, high=25868.0, low=25846.0, close=25865.0, volume=1000, vwap=25850.0,
+    )
+    sig = detector._check_reclaim(bounce, levels=[], allow_signal=True)
+
+    assert sig is None
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+
+
+def test_reclaim_rejects_red_breakdown_candle_1360_and_caps_t1_on_green_reclaim():
+    """Replay #1360: red breakdown close above VWAP is rejected; valid green reclaim caps T1 and marks non-executable."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 12, 1, 9, 15)
+    # Chronological impulse: low 25940 at bar 0 -> high 26080 at bar 20 -> pullback to 26020 at bar 24.
+    candles = []
+    for i in range(25):
+        ts = start_time + timedelta(minutes=i)
+        if i <= 20:
+            low = 25940.0 + i * 6.0
+            high = 25950.0 + i * 6.5
+            candles.append(OHLCVCandle(ts, low + 2.0, high, low, high - 2.0, 1000, vwap=25998.5))
+        else:
+            px = 26070.0 - (i - 20) * 12.5
+            candles.append(OHLCVCandle(ts, px + 3.0, px + 5.0, px - 3.0, px, 1000, vwap=25998.5))
+
+    detector = _setup_reclaim_detector(
+        candles, vwap=25998.5, ema9=26015.0, ema20=26005.0, directional_displacement=True
+    )
+    # Dip candle sets sweep below VWAP (retrace = 26080 - 25990 = 90 / 140 = 64.3%, within 35%-68%)
+    dip = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 47),
+        open=26005.0, high=26006.0, low=25990.0, close=25995.0, volume=1000, vwap=25998.5,
+    )
+    assert detector._check_reclaim(dip, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is True
+
+    # #1360 red breakdown candle: close 26009.4 > vwap 25998.5, but open 26021.1 > close 26009.4
+    red_breakdown = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 48),
+        open=26021.1, high=26021.1, low=25997.15, close=26009.4, volume=1000, vwap=25998.5,
+    )
+    assert detector._check_reclaim(red_breakdown, levels=[], allow_signal=True) is None
+
+    # Green upper-wick rejection candle closing in lower half ((26002-25998)/(26020-25998) = 0.18 < 0.5)
+    shooting_star = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 49),
+        open=26000.0, high=26020.0, low=25998.0, close=26002.0, volume=1000, vwap=25998.5,
+    )
+    assert detector._check_reclaim(shooting_star, levels=[], allow_signal=True) is None
+
+    # Valid green bullish reclaim candle closing in upper half of range
+    green_reclaim = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 50),
+        open=26000.0, high=26015.0, low=25998.0, close=26012.0, volume=1000, vwap=25998.5,
+    )
+    sig = detector._check_reclaim(green_reclaim, levels=[], allow_signal=True)
+    assert sig is not None
+    assert sig.setup_type == SetupType.TREND_EXPANSION_RECLAIM
+    assert sig.target_1 == pytest.approx(26012.0 + settings.trend_expansion_reclaim_max_t1_pts)
+    assert sig.market_context["execution_eligible"] is False
+
+
+def test_reclaim_resets_stale_sweep_when_regime_or_impulse_invalidates():
+    """Active sweep must reset when directional_displacement drops or regime falls below minimum."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 12, 1, 9, 15)
+    candles = [
+        OHLCVCandle(
+            start_time + timedelta(minutes=i),
+            25940.0 + i * 5.0,
+            25950.0 + i * 5.0,
+            25935.0 + i * 5.0,
+            25948.0 + i * 5.0,
+            1000,
+            vwap=25995.0,
+        )
+        for i in range(25)
+    ]
+    detector = _setup_reclaim_detector(
+        candles, vwap=25995.0, ema9=26010.0, ema20=26000.0, directional_displacement=True
+    )
+
+    dip = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 40),
+        open=25998.0, high=26000.0, low=25985.0, close=25990.0, volume=1000, vwap=25995.0,
+    )
+    assert detector._check_reclaim(dip, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is True
+    assert detector._sweep_bars == 1
+
+    # Lose directional_displacement -> stale sweep resets immediately
+    detector._regime_factors["directional_displacement"] = False
+    next_bar = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 41),
+        open=25992.0, high=25994.0, low=25988.0, close=25991.0, volume=1000, vwap=25995.0,
+    )
+    assert detector._check_reclaim(next_bar, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+    assert detector._sweep_bars == 0
+
+    # Also verify update() resets sweep when regime score drops below min_regime_score
+    detector._dipped_below_vwap = True
+    detector._sweep_low = 25985.0
+    detector._sweep_bars = 2
+    assert detector.update(
+        OHLCVCandle(datetime(2026, 12, 1, 9, 42), 25991.0, 25995.0, 25989.0, 25993.0, 1000),
+        pdc=None,
+    ) is None
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+    assert detector._sweep_bars == 0
+
+
+def test_reclaim_rejects_when_directional_displacement_is_false():
+    """Morning gap + range expansion without directional displacement must not trigger reclaim."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 11, 27, 9, 15)
+    # Morning gap above pdc=25800 with range >= 85 pts (25905..25995), but net displacement < 45 pts.
+    candles = []
+    for i in range(25):
+        ts = start_time + timedelta(minutes=i)
+        if i <= 2:
+            candles.append(OHLCVCandle(ts, 25950.0, 25955.0, 25905.0, 25930.0, 1000, vwap=25948.0))
+        elif i <= 20:
+            px = 25930.0 + (i - 2) * 3.5
+            candles.append(OHLCVCandle(ts, px - 2.0, px + 2.0, px - 3.0, px, 1000, vwap=25948.0))
+        else:
+            px = 25955.0 + (i - 21) * 1.0
+            candles.append(OHLCVCandle(ts, px - 1.0, px + 2.0, px - 2.0, px, 1000, vwap=25948.0))
+
+    detector = TrendExpansionDetector()
+    for candle in candles:
+        detector.update(candle, pdc=25800.0, allow_signal=False)
+
+    assert detector._regime_score >= 2
+    assert detector._regime_factors["directional_displacement"] is False
+
+    dip = OHLCVCandle(
+        datetime(2026, 11, 27, 9, 40),
+        open=25952.0, high=25953.0, low=25942.0, close=25945.0, volume=1000, vwap=25948.0,
+    )
+    detector.update(dip, pdc=25800.0, allow_signal=True)
+
+    reclaim = OHLCVCandle(
+        datetime(2026, 11, 27, 9, 41),
+        open=25945.0, high=25965.0, low=25944.0, close=25962.0, volume=1000, vwap=25948.0,
+    )
+    sig = detector.update(reclaim, pdc=25800.0, allow_signal=True)
+    assert detector._regime_factors["directional_displacement"] is False
+    assert sig is None
+
+
+def test_reclaim_sweep_expires_after_max_pullback_bars():
+    """Active sweep below VWAP must expire after trend_expansion_reclaim_max_pullback_bars."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    start_time = datetime(2026, 12, 1, 9, 15)
+    candles = [
+        OHLCVCandle(
+            start_time + timedelta(minutes=i),
+            25940.0 + i * 5.0,
+            25950.0 + i * 5.0,
+            25935.0 + i * 5.0,
+            25948.0 + i * 5.0,
+            1000,
+            vwap=25995.0,
+        )
+        for i in range(25)
+    ]
+    detector = _setup_reclaim_detector(
+        candles, vwap=25995.0, ema9=26010.0, ema20=26000.0, directional_displacement=True
+    )
+
+    dip = OHLCVCandle(
+        datetime(2026, 12, 1, 9, 40),
+        open=25998.0, high=26000.0, low=25985.0, close=25990.0, volume=1000, vwap=25995.0,
+    )
+    assert detector._check_reclaim(dip, levels=[], allow_signal=True) is None
+    assert detector._dipped_below_vwap is True
+
+    max_bars = settings.trend_expansion_reclaim_max_pullback_bars
+    for offset in range(1, max_bars + 1):
+        bar = OHLCVCandle(
+            datetime(2026, 12, 1, 9, 40) + timedelta(minutes=offset),
+            open=25992.0, high=25994.0, low=25988.0, close=25991.0, volume=1000, vwap=25995.0,
+        )
+        assert detector._check_reclaim(bar, levels=[], allow_signal=True) is None
+
+    assert detector._dipped_below_vwap is False
+    assert detector._sweep_low == float("inf")
+    assert detector._sweep_bars == 0
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_rejects_manual_signal_reference_without_execution_eligible():
+    """SignalDispatcher must reject MANUAL_SIGNAL_REFERENCE even if execution_eligible is unset."""
+    from types import SimpleNamespace
+    from execution.order_manager import OrderManager
+    from execution.signal_dispatch import SignalDispatcher
+
+    signal = AresSignal(
+        setup_type=SetupType.TREND_EXPANSION_RECLAIM,
+        direction=Direction.BULLISH,
+        trigger_price=26012.0,
+        entry_zone=(26007.0, 26017.0),
+        stop_loss=25987.0,
+        target_1=26047.0,
+        target_2=26082.0,
+        confidence="MEDIUM",
+        reasons=["test"],
+        timestamp=datetime(2026, 12, 1, 9, 49),
+        strike_to_trade=26000,
+        option_type="CE",
+        use_detector_levels=True,
+        market_context={"signal_mode": "MANUAL_SIGNAL_REFERENCE"},
+    )
+    signal.bracket = SimpleNamespace(is_valid=True)
+    dispatcher = SignalDispatcher(OrderManager(), SimpleNamespace(active_trades=[]))
+
+    dispatched = await dispatcher.dispatch(signal, spot=26012.0, full_chain=[])
+
+    assert dispatched is False
+    assert signal.trade_binding_status == "NON_EXECUTABLE_SETUP"
