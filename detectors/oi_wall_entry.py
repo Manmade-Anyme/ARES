@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from typing import Optional, List, Dict, Any, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
@@ -266,15 +266,15 @@ class OIWallEntryFilter:
 
         self._latest_bias = bias
 
-        # Check if wall is currently in consumed cooldown; re-arm after cooldown if outside retest_dist
+        # Check if wall is currently in consumed cooldown; re-arm after cooldown if price moved away >= min_excursion
         consumed_at = self.consumed_wall_timestamps.get(bias.wall_key)
         if consumed_at is not None:
-            cooldown_minutes = getattr(settings, "oi_wall_consumed_cooldown_minutes", 60)
-            elapsed_seconds = (
+            cooldown_minutes = settings.oi_wall_rearm_cooldown_minutes
+            elapsed = (
                 _normalize_ist_timestamp(candle.timestamp) - _normalize_ist_timestamp(consumed_at)
-            ).total_seconds()
-            outside_retest = abs(candle.close - bias.wall_strike) > settings.oi_wall_retest_distance_pts
-            if elapsed_seconds >= cooldown_minutes * 60 and outside_retest:
+            )
+            moved_away = abs(candle.close - bias.wall_strike) >= settings.oi_wall_min_excursion_pts
+            if cooldown_minutes > 0 and elapsed >= timedelta(minutes=cooldown_minutes) and moved_away:
                 self.consumed_wall_timestamps.pop(bias.wall_key, None)
                 self._watchlist_emitted_keys.discard(bias.wall_key)
                 self._reset_candidate()
@@ -379,11 +379,13 @@ class OIWallEntryFilter:
                 
                 if retested and defended and rejected:
                     vwap = getattr(candle, "vwap", None)
-                    max_vwap_ext = getattr(settings, "oi_wall_max_vwap_overextension_pts", 45.0)
+                    max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
+                    stale_oi_floor = settings.oi_wall_stale_oi_change_floor_pct
+                    oi_change_pct = bias.wall_oi_change_pct if bias.wall_oi_change_pct is not None else 0.0
                     overextended_vwap = False
                     if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
                         vwap_ext = (vwap - candle.close) if is_bearish else (candle.close - vwap)
-                        if vwap_ext > max_vwap_ext and bias.wall_oi_change_pct < 1.0:
+                        if vwap_ext > max_vwap_ext and oi_change_pct < stale_oi_floor:
                             overextended_vwap = True
 
                     if overextended_vwap:

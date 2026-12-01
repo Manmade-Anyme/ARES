@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Harden `OI_WALL_REJECTION` with Cooldown Re-Arming & Stale Counter-VWAP Guard (`TASK-216`):**
+  - **Root causes fixed**:
+    - Trade `#6363` (`2026-12-01 10:34 IST` BEARISH `25950 PE`) shorted at `25936.9` (`49.5 pts` below session VWAP `25986.4`) into a stagnant `26000 CE` wall (`+0.08%` OI change) after the down-move was already exhausted (`-₹747.50` SL); the prior VWAP guard hardcoded `1.0%` OI floor and used non-canonical config names (`oi_wall_consumed_cooldown_minutes` / `oi_wall_max_vwap_overextension_pts`).
+    - Consumed wall re-arming checked `abs(close - wall_strike) > oi_wall_retest_distance_pts` instead of `>= oi_wall_min_excursion_pts` and failed to lock permanently when cooldown was set to `0`.
+  - **Changes**:
+    - `config_profiles.py`: Replaced `oi_wall_consumed_cooldown_minutes` and `oi_wall_max_vwap_overextension_pts` with `oi_wall_rearm_cooldown_minutes: int = 60` (`0` = permanent session lock), `oi_wall_max_favorable_vwap_extension_pts: float = 45.0`, and `oi_wall_stale_oi_change_floor_pct: float = 1.0` on `TuningConfig` (inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+    - `detectors/oi_wall_entry.py`: Updated `consumed_wall_timestamps` re-arming (preserving `.consumed_wall_keys` property) to require `cooldown_minutes > 0`, `elapsed >= timedelta(minutes=cooldown_minutes)`, and `abs(candle.close - bias.wall_strike) >= settings.oi_wall_min_excursion_pts`; updated `QUALIFIED` VWAP overextension check to use `oi_wall_max_favorable_vwap_extension_pts` (`45.0`) and `oi_wall_stale_oi_change_floor_pct` (`1.0%`) symmetrically for `BEARISH` and `BULLISH` rejections.
+  - **Tests**: Added Trade `#6363` regression (`49.5 pts` below VWAP + `0.08%` OI change rejected, configurable OI floor, symmetric `BULLISH` guard), `61m` + `oi_wall_min_excursion_pts` re-arming, and `0`-minute permanent lock tests in `tests/unit/test_task073_oi_wall_entry.py` plus profile assertions in `tests/unit/test_config_profiles.py` (`2,940 passed, 48 subtests passed`).
+
 - **Add Overhead Resistance, Midday Lull, Peak-IV Guards & True EMA20 to `IV_GATED_BREAKOUT` (`TASK-215`):**
   - **Root causes fixed**:
     - Live `IV_GATED_BREAKOUT` went `0/1` (`100% SL_HIT`, `-20.05` Spot pts, `-11.95` 1-lot option pts) on Trade `#5602` (`2026-11-16 12:08 IST` BULLISH `25300 CE`, 1 DTE).

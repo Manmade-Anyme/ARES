@@ -100,6 +100,12 @@ class TestTuningConfig:
         assert NON_EXPIRY_CONFIG.oi_wall_enable_watchlist_alert is True
         assert EXPIRY_CONFIG.oi_wall_enable_watchlist_alert is True
 
+    def test_oi_wall_hardening_defaults_in_all_profiles(self):
+        for cfg in (TuningConfig(), NON_EXPIRY_CONFIG, EXPIRY_CONFIG):
+            assert cfg.oi_wall_rearm_cooldown_minutes == 60
+            assert cfg.oi_wall_max_favorable_vwap_extension_pts == 45.0
+            assert cfg.oi_wall_stale_oi_change_floor_pct == 1.0
+
     def test_non_expiry_inherits_all_defaults(self):
         """NON_EXPIRY_CONFIG should be a clean default instance with zero overrides."""
         base = TuningConfig()
