@@ -394,3 +394,14 @@ def test_failed_breakout_signal_marks_execution_ineligible(breakout_detector, sa
     signal = breakout_detector.update(candle2, 100000.0, 0.0, 150, 100, 100, 100, sample_levels)
     assert signal is not None
     assert signal.market_context["execution_eligible"] is False
+
+
+def test_parse_ist_time_valid_and_invalid():
+    from datetime import time
+    from oi_watch_context import parse_ist_time
+
+    assert parse_ist_time("09:45") == time(9, 45)
+    assert parse_ist_time(" 09:45 ") == time(9, 45)
+    assert parse_ist_time("25:99") is None
+    assert parse_ist_time("invalid") is None
+    assert parse_ist_time(None) is None

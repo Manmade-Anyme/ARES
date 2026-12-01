@@ -11,6 +11,17 @@ CONTEXT_VERSION = "oi-watch-v1"
 IST = ZoneInfo("Asia/Kolkata")
 
 
+def parse_ist_time(value: Any) -> time | None:
+    """Parse an HH:MM config string into a datetime.time, or None when invalid/disabled."""
+    if not isinstance(value, str) or ":" not in value:
+        return None
+    parts = value.strip().split(":", 1)
+    try:
+        return time(int(parts[0]), int(parts[1]))
+    except (TypeError, ValueError):
+        return None
+
+
 def _get(value: Any, name: str, default=None):
     return value.get(name, default) if isinstance(value, dict) else getattr(value, name, default)
 

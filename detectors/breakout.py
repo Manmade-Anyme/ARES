@@ -1,22 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime, time
 from math import isfinite
-from typing import Optional, List, Any
+from typing import Optional, List
 
 from models import OHLCVCandle, ResistanceLevel, AresSignal, SetupType, Direction, confidence_from_score
 from config import settings
-from oi_watch_context import IST
-
-
-def _parse_ist_time(value: Any) -> Optional[time]:
-    """Parse HH:MM config string into a datetime.time, or None when invalid."""
-    if not isinstance(value, str) or ":" not in value:
-        return None
-    parts = value.strip().split(":", 1)
-    try:
-        return time(int(parts[0]), int(parts[1]))
-    except (TypeError, ValueError):
-        return None
+from oi_watch_context import IST, parse_ist_time
 
 
 @dataclass
@@ -171,7 +160,7 @@ class FailedBreakoutDetector:
                 return None
 
         if closed_back and isinstance(candle.timestamp, datetime) and candle.timestamp.tzinfo is not None:
-            earliest_time = _parse_ist_time(getattr(settings, "breakout_earliest_signal_ist", "09:45"))
+            earliest_time = parse_ist_time(getattr(settings, "breakout_earliest_signal_ist", "09:45"))
             local_time = candle.timestamp.astimezone(IST).time()
             if earliest_time is not None and time(9, 15) <= local_time < earliest_time:
                 self.active = None
