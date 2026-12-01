@@ -650,7 +650,7 @@ def test_opening_filter_warms_buffers_and_does_not_consume_oi_wall_before_0945()
     assert "CE:25950" in engine.oi_wall_filter.consumed_wall_keys
 
 
-def test_oi_wall_consumed_cooldown_rearms_after_60_minutes_when_outside_retest_dist():
+def test_oi_wall_consumed_cooldown_rearms_after_60_minutes_when_moved_min_excursion():
     flt = OIWallEntryFilter()
     t0 = datetime(2026, 12, 1, 10, 0, tzinfo=IST)
     bias = _make_bias(ts=t0)
@@ -672,12 +672,12 @@ def test_oi_wall_consumed_cooldown_rearms_after_60_minutes_when_outside_retest_d
     dec30 = flt.update(bias, _make_candle(t30, 25910.0, 25915.0, 25905.0, 25910.0), [])
     assert dec30.status == "CONSUMED"
 
-    # After 60 mins, if still inside retest_dist (<= 20 pts), stays CONSUMED
+    # After 60 mins, if less than oi_wall_min_excursion_pts (10 pts < 20 pts from 25950), stays CONSUMED
     t65 = t0 + timedelta(minutes=65)
     dec_inside = flt.update(bias, _make_candle(t65, 25942.0, 25945.0, 25938.0, 25940.0), [])
     assert dec_inside.status == "CONSUMED"
 
-    # After 60 mins AND outside retest_dist (> 20 pts from 25950), re-arms to TRACKING
+    # After 60 mins AND >= oi_wall_min_excursion_pts (38 pts >= 20 pts from 25950), re-arms to TRACKING
     t66 = t0 + timedelta(minutes=66)
     dec_rearm = flt.update(bias, _make_candle(t66, 25915.0, 25920.0, 25910.0, 25912.0), [])
     assert dec_rearm.status == "WAITING"

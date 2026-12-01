@@ -383,6 +383,12 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.assertEqual(dec_floor.status, "WAITING")
         self.assertIn("VWAP", dec_floor.rejection_reason or "")
 
+        # wall_oi_change_pct=None is treated as 0.0 and rejected when extended past VWAP
+        flt_none, none_bias = self._arm_retest_ready(strike=25950.0, direction=Direction.BEARISH, oi_change_pct=None)
+        dec_none = flt_none.update(bias=none_bias, candle=c_fresh, levels=[])
+        self.assertEqual(dec_none.status, "WAITING")
+        self.assertIn("VWAP", dec_none.rejection_reason or "")
+
     def test_symmetric_stale_counter_vwap_bullish_extension_rejected(self):
         retest_ts = self.t0 + timedelta(minutes=5)
         # PE:26050 wall, close = 26060.0 is +50.0 pts above VWAP 26010.0 (> 45.0)
@@ -404,7 +410,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         dec_fresh = flt_fresh.update(bias=fresh_bias, candle=candle, levels=[])
         self.assertEqual(dec_fresh.status, "QUALIFIED")
 
-    def test_consumed_wall_rearms_after_61m_and_min_excursion_or_locks_when_zero(self):
+    def test_consumed_wall_rearms_after_61m_and_min_excursion(self):
         flt, bias = self._arm_retest_ready(strike=26000.0, direction=Direction.BEARISH, oi_change_pct=5.0)
         t_qual = self.t0 + timedelta(minutes=5)
         c_qual = OHLCVCandle(
@@ -452,8 +458,12 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.assertIn(flt.state, ("TRACKING", "PERSISTENT"))
         self.assertIsNone(flt.initial_interaction_timestamp)
 
-        # Setting oi_wall_rearm_cooldown_minutes=0 permanently locks the wall
+    def test_consumed_wall_permanent_lock_when_cooldown_zero(self):
         flt_lock, bias_lock = self._arm_retest_ready(strike=26000.0, direction=Direction.BEARISH, oi_change_pct=5.0)
+        t_qual = self.t0 + timedelta(minutes=5)
+        c_qual = OHLCVCandle(
+            timestamp=t_qual, open=25992.0, high=25995.0, low=25982.0, close=25985.0, volume=1000
+        )
         dec_lock_q = flt_lock.update(bias=bias_lock, candle=c_qual, levels=[])
         self.assertEqual(dec_lock_q.status, "QUALIFIED")
         flt_lock.acknowledge(dec_lock_q, "EMITTED")

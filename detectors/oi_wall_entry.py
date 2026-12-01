@@ -269,7 +269,7 @@ class OIWallEntryFilter:
         # Check if wall is currently in consumed cooldown; re-arm after cooldown if price moved away >= min_excursion
         consumed_at = self.consumed_wall_timestamps.get(bias.wall_key)
         if consumed_at is not None:
-            cooldown_minutes = getattr(settings, "oi_wall_rearm_cooldown_minutes", 60)
+            cooldown_minutes = settings.oi_wall_rearm_cooldown_minutes
             elapsed = (
                 _normalize_ist_timestamp(candle.timestamp) - _normalize_ist_timestamp(consumed_at)
             )
@@ -379,8 +379,8 @@ class OIWallEntryFilter:
                 
                 if retested and defended and rejected:
                     vwap = getattr(candle, "vwap", None)
-                    max_vwap_ext = getattr(settings, "oi_wall_max_favorable_vwap_extension_pts", 45.0)
-                    stale_oi_floor = getattr(settings, "oi_wall_stale_oi_change_floor_pct", 1.0)
+                    max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
+                    stale_oi_floor = settings.oi_wall_stale_oi_change_floor_pct
                     oi_change_pct = bias.wall_oi_change_pct if bias.wall_oi_change_pct is not None else 0.0
                     overextended_vwap = False
                     if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
