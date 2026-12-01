@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Add Overhead Resistance, Midday Lull, Peak-IV Guards & True EMA20 to `IV_GATED_BREAKOUT` (`TASK-215`):**
+  - **Root causes fixed**:
+    - Live `IV_GATED_BREAKOUT` went `0/1` (`100% SL_HIT`, `-20.05` Spot pts, `-11.95` 1-lot option pts) on Trade `#5602` (`2026-11-16 12:08 IST` BULLISH `25300 CE`, 1 DTE).
+    - `detectors/iv_breakout.py` (`update`) accepted `levels` and ignored it completely: `#5602` entered at `25269.05` aiming for `+35.0 pt` T1 (`25304.05`) while `PDH` sat `22.7 pts` overhead (`25291.75`), causing Spot to stall at `25294.55` and reverse.
+    - Fired during the midday lunch lull (`12:08 IST`) into `100th` percentile session IV (`15.26%`) with weak momentum (`vwap_zscore = 0.82`), bleeding across an `81.8m` hold into Option SL (`69.00`).
+    - `ema20` used an unweighted SMA (`sum(closes) / len(closes)`) instead of a 20-period EMA (`alpha = 2.0 / 21.0`), did not verify `candle.close > candle.open`, and `_parse_time` did not convert tz-aware timestamps to `Asia/Kolkata`.
+  - **Changes**:
+    - `config_profiles.py`: Kept `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"] = SetupLevels(30.0, 35.0, 70.0)` unchanged; added `iv_breakout_min_overhead_room_pts = 35.0`, `iv_breakout_block_midday_lull = True`, `iv_breakout_max_iv_percentile = 92.0`, and `iv_breakout_execution_eligible = False` to `TuningConfig`.
+    - `detectors/iv_breakout.py`: Normalized `_parse_time` to `Asia/Kolkata` (`ZoneInfo("Asia/Kolkata")`); replaced SMA approximation with true 20-span EMA (`alpha = 2.0 / 21.0`) and required bullish breakout candle (`candle.close > candle.open`); added `"MIDDAY_THETA_LULL"` (`12:00 <= IST HH:MM < 13:30`), `"OVERHEAD_RESISTANCE_TOO_CLOSE"` (`min(overhead) < 35.0` when `levels` is non-empty), and `"IV_PEAK_CRUSH_RISK"` (`len(iv_history) >= 20`, `iv_pct >= 92.0`, `vwap_zscore < 1.5`) gates before setting `self.fired_today = True`; stamped `signal.market_context["execution_eligible"] = bool(settings.iv_breakout_execution_eligible)`.
+  - **Tests**: Added Trade `#5602` replay regressions (`OVERHEAD_RESISTANCE_TOO_CLOSE`, `MIDDAY_THETA_LULL` including UTC conversion, `IV_PEAK_CRUSH_RISK`) and bullish candle / true EMA20 test in `tests/unit/test_iv_breakout_detector.py` (`2,935 passed, 48 subtests passed`).
+
 - **Cap `TREND_EXPANSION_BREAKOUT` Extension, Require Directional Regime & Overhead Clearance (`TASK-214`):**
   - **Root causes fixed**:
     - Live `TREND_EXPANSION_BREAKOUT` went `0/1` (`100% SL_HIT`, `-28.70` Spot pts) on Trade `#2177` (`2026-11-19 10:53 IST` `BULLISH` `25350 CE`), firing at `99.8%` of day high after a `+216.25 pt` rally (`+91.9 pts` above VWAP, `vwap_zscore = 1.65`) while `regime_factors` had `range_expansion = False` and `directional_displacement = False`.

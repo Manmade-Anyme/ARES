@@ -217,7 +217,7 @@ class TuningConfig:
     continuation_resume_volume_ratio: float = 1.2
     continuation_min_score: int = 2
 
-    # IV-Gated Dynamic Breakout Detector (Zero static time boundaries)
+    # IV-Gated Dynamic Breakout Detector
     iv_breakout_enabled: bool = False
     iv_breakout_lookback_candles: int = 25
     iv_breakout_max_base_range_pts: float = 55.0
@@ -225,6 +225,10 @@ class TuningConfig:
     iv_breakout_buffer_pts: float = 2.0
     iv_breakout_min_zscore: float = 0.8
     iv_breakout_min_warmup_candles: int = 15
+    iv_breakout_min_overhead_room_pts: float = 35.0
+    iv_breakout_block_midday_lull: bool = True
+    iv_breakout_max_iv_percentile: float = 92.0
+    iv_breakout_execution_eligible: bool = False
 
     # Gated Trend Expansion strategy (PR #157). Signals are manual spot
     # references only; no broker entry order is submitted by this detector.
