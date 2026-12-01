@@ -761,3 +761,263 @@ def test_iv_breakout_missing_iv_fails_closed():
     sig_nan = detector.update(c_bo, avg_volume=1000000, iv_current=float("nan"), strike=24350.0)
     assert sig_nan is None
     assert detector.latest_rejection_reason == "NO_IV_DATA"
+
+
+def test_iv_breakout_rejects_overhead_resistance_too_close():
+    """Trade #5602 replay: reject breakout when PDH/resistance sits < 35 pts overhead."""
+    from models import ResistanceLevel
+
+    detector = IVBreakoutDetector()
+    date_now = datetime(2026, 11, 16, 10, 0, tzinfo=IST)
+
+    for m in range(26):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=25248.0,
+            high=25260.0,
+            low=25240.0,
+            close=25250.0,
+            volume=1000000,
+            vwap=25250.0,
+        )
+        detector.update(c, avg_volume=1000000, iv_current=13.0, strike=25300.0)
+
+    t_bo = date_now + timedelta(minutes=26)
+    c_bo = OHLCVCandle(
+        timestamp=t_bo,
+        open=25260.0,
+        high=25272.0,
+        low=25258.0,
+        close=25269.05,
+        volume=1300000,
+        vwap=25252.0,
+    )
+
+    pdh_close = [ResistanceLevel(price=25291.75, source="PDH", strength=3)]
+    sig_blocked = detector.update(
+        c_bo, avg_volume=1000000, iv_current=13.2, levels=pdh_close, strike=25300.0
+    )
+    assert sig_blocked is None
+    assert detector.latest_rejection_reason == "OVERHEAD_RESISTANCE_TOO_CLOSE"
+    assert detector.fired_today is False
+
+    pdh_clear = [ResistanceLevel(price=25310.0, source="PDH", strength=3)]
+    sig_clear = detector.update(
+        c_bo, avg_volume=1000000, iv_current=13.2, levels=pdh_clear, strike=25300.0
+    )
+    assert sig_clear is not None
+    assert sig_clear.market_context["execution_eligible"] is False
+
+
+def test_iv_breakout_rejects_midday_theta_lull():
+    """Trade #5602 replay: block 12:00 <= IST HH:MM < 13:30 (including UTC-aware conversion)."""
+    import pytz
+
+    detector = IVBreakoutDetector()
+    date_now = IST.localize(datetime(2026, 11, 16, 11, 42))
+
+    for m in range(26):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=25248.0,
+            high=25260.0,
+            low=25240.0,
+            close=25250.0,
+            volume=1000000,
+            vwap=25250.0,
+        )
+        detector.update(c, avg_volume=1000000, iv_current=13.0, strike=25300.0)
+
+    # 12:08 IST
+    t_bo_ist = date_now + timedelta(minutes=26)
+    c_bo_ist = OHLCVCandle(
+        timestamp=t_bo_ist,
+        open=25260.0,
+        high=25272.0,
+        low=25258.0,
+        close=25269.05,
+        volume=1300000,
+        vwap=25252.0,
+    )
+    sig = detector.update(c_bo_ist, avg_volume=1000000, iv_current=13.2, strike=25300.0)
+    assert sig is None
+    assert detector.latest_rejection_reason == "MIDDAY_THETA_LULL"
+    assert detector.fired_today is False
+
+    # Same instant represented in UTC (06:38 UTC == 12:08 IST)
+    t_bo_utc = t_bo_ist.astimezone(pytz.UTC)
+    c_bo_utc = OHLCVCandle(
+        timestamp=t_bo_utc,
+        open=25260.0,
+        high=25272.0,
+        low=25258.0,
+        close=25269.05,
+        volume=1300000,
+        vwap=25252.0,
+    )
+    sig_utc = detector.update(c_bo_utc, avg_volume=1000000, iv_current=13.2, strike=25300.0)
+    assert sig_utc is None
+    assert detector.latest_rejection_reason == "MIDDAY_THETA_LULL"
+    assert detector.fired_today is False
+
+
+def test_iv_breakout_rejects_peak_iv_climax_with_weak_zscore():
+    """Trade #5602 replay: reject >= 92nd percentile session IV when vwap_zscore < 1.5."""
+    detector = IVBreakoutDetector()
+    date_now = IST.localize(datetime(2026, 11, 16, 10, 0))
+
+    # 26 candles with oscillating closes (~std ~18-20) and steadily rising IV (13.0 -> 15.1)
+    for m in range(26):
+        t = date_now + timedelta(minutes=m)
+        close_px = 25250.0 + (20.0 if m % 2 == 0 else -20.0)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=close_px - 2.0,
+            high=25275.0,
+            low=25225.0,
+            close=close_px,
+            volume=1000000,
+            vwap=25250.0,
+        )
+        iv_val = 13.0 + (m * 0.084)  # reaches 15.10 at m=25
+        detector.update(c, avg_volume=1000000, iv_current=iv_val, strike=25300.0)
+
+    # Breakout candle: close=25280 vs vwap=25260.0 => zscore ~ 0.97 (>= 0.8, < 1.5), IV=15.26 (100th pct)
+    t_bo = date_now + timedelta(minutes=26)
+    c_bo = OHLCVCandle(
+        timestamp=t_bo,
+        open=25268.0,
+        high=25284.0,
+        low=25266.0,
+        close=25280.0,
+        volume=1300000,
+        vwap=25260.0,
+    )
+    sig = detector.update(c_bo, avg_volume=1000000, iv_current=15.26, strike=25300.0)
+    assert sig is None
+    assert detector.latest_rejection_reason == "IV_PEAK_CRUSH_RISK"
+    assert detector.fired_today is False
+
+
+def test_iv_breakout_requires_bullish_candle_and_true_ema20():
+    """Requires close > open on breakout candle and uses true 20-span EMA."""
+    detector = IVBreakoutDetector()
+    date_now = IST.localize(datetime(2026, 11, 16, 10, 0))
+
+    for m in range(26):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=24350.0,
+            high=24365.0,
+            low=24340.0,
+            close=24355.0,
+            volume=1000000,
+            vwap=24355.0,
+        )
+        detector.update(c, avg_volume=1000000, iv_current=13.0, strike=24350.0)
+
+    # Gap-up red candle closing above base_high + buffer (24367), but close < open
+    t_red = date_now + timedelta(minutes=26)
+    c_red = OHLCVCandle(
+        timestamp=t_red,
+        open=24378.0,
+        high=24380.0,
+        low=24368.0,
+        close=24370.0,
+        volume=1300000,
+        vwap=24356.0,
+    )
+    sig = detector.update(c_red, avg_volume=1000000, iv_current=13.2, strike=24350.0)
+    assert sig is None
+    assert detector.fired_today is False
+
+    # True 20-span EMA vs 20-bar SMA divergence:
+    # 25 earlier high-close bars (24600) + 25 lower base bars (24355) keeps
+    # true EMA20 (~24374.6) above 24370 even though 20-bar SMA (~24355.75) is below 24370.
+    ema_detector = IVBreakoutDetector()
+    for m in range(25):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=24595.0,
+            high=24605.0,
+            low=24590.0,
+            close=24600.0,
+            volume=1000000,
+            vwap=24595.0,
+        )
+        ema_detector.update(c, avg_volume=1000000, iv_current=13.0, strike=24350.0)
+
+    for m in range(25, 50):
+        t = date_now + timedelta(minutes=m)
+        c = OHLCVCandle(
+            timestamp=t,
+            open=24350.0,
+            high=24365.0,
+            low=24340.0,
+            close=24355.0,
+            volume=1000000,
+            vwap=24355.0,
+        )
+        ema_detector.update(c, avg_volume=1000000, iv_current=13.0, strike=24350.0)
+
+    t_bo = date_now + timedelta(minutes=50)
+    c_bo = OHLCVCandle(
+        timestamp=t_bo,
+        open=24360.0,
+        high=24375.0,
+        low=24358.0,
+        close=24370.0,
+        volume=1300000,
+        vwap=24356.0,
+    )
+    sig_ema = ema_detector.update(c_bo, avg_volume=1000000, iv_current=13.2, strike=24350.0)
+    assert sig_ema is None
+    assert ema_detector.fired_today is False
+
+
+def test_ares_engine_honors_iv_breakout_execution_eligible(monkeypatch):
+    """Engine stamps execution_eligible from settings.iv_breakout_execution_eligible."""
+    from config import settings
+    from models import OptionRow, ATMStrikes
+
+    def _run_breakout(eligible_flag: bool):
+        monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
+        monkeypatch.setattr(settings._tuning, "iv_breakout_execution_eligible", eligible_flag)
+        engine = AresEngine()
+        date_now = IST.localize(datetime(2026, 11, 5, 9, 50))
+        for m in range(26):
+            t = date_now + timedelta(minutes=m)
+            c = OHLCVCandle(
+                timestamp=t, open=24350.0, high=24365.0, low=24340.0, close=24355.0,
+                volume=1000000, vwap=24355.0,
+            )
+            atm = ATMStrikes(
+                spot_price=24355.0,
+                ce=OptionRow(strike=24350, option_type="CE", iv=13.0),
+                pe=OptionRow(strike=24350, option_type="PE", iv=13.0),
+            )
+            engine.tick(c, full_chain=[], atm=atm)
+
+        t_bo = date_now + timedelta(minutes=26)
+        c_bo = OHLCVCandle(
+            timestamp=t_bo, open=24360.0, high=24375.0, low=24358.0, close=24370.0,
+            volume=1300000, vwap=24356.0,
+        )
+        atm_bo = ATMStrikes(
+            spot_price=24370.0,
+            ce=OptionRow(strike=24350, option_type="CE", iv=13.2),
+            pe=OptionRow(strike=24350, option_type="PE", iv=13.2),
+        )
+        return engine.tick(c_bo, full_chain=[], atm=atm_bo)
+
+    sig_default = _run_breakout(False)
+    assert sig_default is not None
+    assert sig_default.market_context["execution_eligible"] is False
+
+    sig_enabled = _run_breakout(True)
+    assert sig_enabled is not None
+    assert sig_enabled.market_context["execution_eligible"] is True

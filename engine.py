@@ -416,6 +416,11 @@ class AresEngine:
                     bool(getattr(settings, "exhaustion_execution_eligible", False))
                     and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
                 )
+            elif signal.setup_type == SetupType.IV_GATED_BREAKOUT:
+                is_eligible = (
+                    bool(getattr(settings, "iv_breakout_execution_eligible", False))
+                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                )
             else:
                 is_eligible = (
                     signal.setup_type.value in executable_setups

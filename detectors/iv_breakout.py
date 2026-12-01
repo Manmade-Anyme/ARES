@@ -2,14 +2,15 @@
 IV-Gated Dynamic Breakout Detector
 ==================================
 Identifies genuine dynamic range breakouts confirmed by expanding Call IV,
-while rejecting vol-crush bull traps and late-stage exhaustion traps.
-Operates dynamically across all market sessions without static time boundaries.
+while rejecting overhead-capped setups, midday theta-bleed windows,
+vol-crush bull traps, and peak-IV climax traps.
 """
 
 from collections import deque
 from datetime import datetime
 import math
 from typing import Optional, List, Dict, Any, Tuple
+from zoneinfo import ZoneInfo
 
 from models import (
     OHLCVCandle,
@@ -21,11 +22,13 @@ from models import (
 from config import settings
 from options_math import evaluate_iv_velocity, select_iv_velocity_samples
 
+IST_TZ = ZoneInfo("Asia/Kolkata")
+
 
 class IVBreakoutDetector:
     """
-    Detects dynamic consolidation base breakouts gated by Call IV velocity and VWAP momentum.
-    Zero static time-of-day constraints.
+    Detects dynamic consolidation base breakouts gated by Call IV velocity,
+    VWAP momentum, overhead structural clearance, and session IV regime.
     """
 
     def __init__(self, calibration_policy=None):
@@ -46,13 +49,16 @@ class IVBreakoutDetector:
         self.latest_rejection_reason = None
 
     def _parse_time(self, candle: OHLCVCandle) -> Tuple[Optional[Any], str]:
-        """Defensively extract session date and HH:MM time string."""
+        """Defensively extract IST session date and HH:MM time string."""
         ts = getattr(candle, "timestamp", None)
         if isinstance(ts, datetime):
-            return ts.date(), ts.strftime("%H:%M")
+            dt = ts.astimezone(IST_TZ) if ts.tzinfo is not None else ts
+            return dt.date(), dt.strftime("%H:%M")
         if isinstance(ts, str):
             try:
                 dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    dt = dt.astimezone(IST_TZ)
                 return dt.date(), dt.strftime("%H:%M")
             except Exception:
                 return None, ts[11:16] if len(ts) >= 16 else "12:00"
@@ -160,11 +166,15 @@ class IVBreakoutDetector:
 
         vwap_zscore = (candle.close - vwap_val) / rolling_std
 
-        # 20 EMA approximation from recent closes
-        closes = [c.close for c in recent]
-        ema20 = sum(closes) / len(closes) if closes else candle.close
+        # True 20-span EMA over session candle history closes
+        closes = [c.close for c in history_list]
+        alpha = 2.0 / 21.0
+        ema20 = closes[0]
+        for price in closes[1:]:
+            ema20 = alpha * price + (1.0 - alpha) * ema20
 
         is_breakout = (
+            candle.close > candle.open and
             candle.close > (base_high + buffer_pts) and
             candle.close > vwap_val and
             candle.close > ema20 and
@@ -174,6 +184,24 @@ class IVBreakoutDetector:
 
         if not is_breakout:
             return None
+
+        # 1b. Midday theta-bleed window gate (12:00 <= IST HH:MM < 13:30)
+        _, hhmm = self._parse_time(candle)
+        if getattr(settings, "iv_breakout_block_midday_lull", True) and "12:00" <= hhmm < "13:30":
+            self.latest_rejection_reason = "MIDDAY_THETA_LULL"
+            return None
+
+        # 1c. Overhead structural resistance clearance gate
+        if levels:
+            min_overhead_room = getattr(settings, "iv_breakout_min_overhead_room_pts", 35.0)
+            overhead = [
+                lvl.price - candle.close
+                for lvl in levels
+                if getattr(lvl, "price", None) is not None and lvl.price > candle.close
+            ]
+            if overhead and min(overhead) < min_overhead_room:
+                self.latest_rejection_reason = "OVERHEAD_RESISTANCE_TOO_CLOSE"
+                return None
 
         # 2. IV Microstructure Velocity Gate
         # Fail-closed: require valid IV data confirmation before emitting signal
@@ -204,7 +232,19 @@ class IVBreakoutDetector:
             self.latest_rejection_reason = iv_reason
             return None
 
-        # 3. Construct Signal
+        # 2b. Session IV percentile climax gate
+        iv_values = [
+            entry[1] for entry in self.iv_history
+            if entry[1] is not None and math.isfinite(entry[1]) and entry[1] > 0
+        ]
+        if len(iv_values) >= 20 and max(iv_values) > min(iv_values):
+            iv_pct = (sum(1 for v in iv_values if v <= iv_current) / len(iv_values)) * 100.0
+            max_iv_pct = getattr(settings, "iv_breakout_max_iv_percentile", 92.0)
+            if iv_pct >= max_iv_pct and vwap_zscore < 1.5:
+                self.latest_rejection_reason = "IV_PEAK_CRUSH_RISK"
+                return None
+
+        # 3. Construct Signal (only lock fired_today after all gates pass)
         self.fired_today = True
         strike_to_trade = int(round(candle.close / settings.strike_interval) * settings.strike_interval)
         entry_zone = (
@@ -231,6 +271,9 @@ class IVBreakoutDetector:
             timestamp=candle.timestamp,
             strike_to_trade=strike_to_trade,
             option_type="CE"
+        )
+        signal.market_context["execution_eligible"] = bool(
+            getattr(settings, "iv_breakout_execution_eligible", False)
         )
 
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal
