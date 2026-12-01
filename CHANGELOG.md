@@ -4,6 +4,16 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Exhaustion Reversal Polarity, Min Score Gate & Climax SL Fix (`TASK-211`):**
+  - **Root causes fixed**:
+    - `detectors/exhaustion.py` classified direction purely from `candle.close > candle.open` (`BEARISH` on green doji, `BULLISH` on red doji), causing live Trade `#5645` (top climax red doji `+148.5` pts above VWAP) to emit `BULLISH` (`26000 CE`) and Trade `#9340` (bottom absorption green doji `-38.1` pts below VWAP) to emit `BEARISH` (`25850 PE`).
+    - `_build_signal` emitted `score = 0/4` and `1/4` noise signals with no minimum confluence gate and no `execution_eligible = False` shadow marker.
+    - `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` used `SetupLevels(10.0, 18.0, 40.0)`, causing immediate wick stop-outs during `>= 2.5x` volume climaxes.
+  - **Changes**:
+    - Updated `_PER_TYPE_LEVELS_DEFAULT["EXHAUSTION_REVERSAL"]` in `config_profiles.py` to `SetupLevels(18.0, 24.0, 45.0)` and added `exhaustion_min_extension_pts = 30.0`, `exhaustion_min_wick_ratio = 0.30`, `exhaustion_min_score = 2`, and `exhaustion_execution_eligible = False` across `TuningConfig`, `NON_EXPIRY_CONFIG`, and `EXPIRY_CONFIG`.
+    - Updated `ExhaustionDetector` (`detectors/exhaustion.py`) to track rolling `close_history` (with session-date reset), require VWAP (or rolling mean close) extension `>= 30.0` pts paired with `>= 0.30` rejection wick on the exhausted side, enforce `score >= settings.exhaustion_min_score`, and stamp `signal.market_context["execution_eligible"] = bool(settings.exhaustion_execution_eligible)`.
+  - **Tests**: Added live trade `#5645` and `#9340` replay regressions, mid-range/wrong-side wick rejection, rolling close fallback & session reset, and `SignalDispatcher` `NON_EXECUTABLE_SETUP` gating tests in `tests/unit/test_exhaustion.py`; updated `tests/unit/test_per_type_levels.py`, `tests/unit/test_config_profiles.py`, and `tests/unit/test_task175_sl_config_obs.py`. Verified 2913 passed on `python -m pytest tests/ -q`.
+
 - **Production Forensics Fixes: Midday Freeze, Option SL Compression, Opening Chop Gating & Spot `exit_price` (`TASK-20261201`):**
   - **Root causes fixed**:
     - **P0 Midday Production Freeze**: `main._sleep_with_tick_exits` incremented `elapsed += step` ignoring callback wall-clock time (multiplying stalls 30x) and ran `_monitor_completed_atr` even with 0 open/pending trades; `main.run` called `oi_fetcher.get_nearest_expiry()` and `oi_fetcher.fetch_chain()` without `asyncio.wait_for` timeouts; Dhan fetchers shared Python's default 5-thread `ThreadPoolExecutor(None)` with synchronous Supabase HTTP calls that lacked a 10s PostgREST timeout.

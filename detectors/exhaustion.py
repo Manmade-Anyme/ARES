@@ -19,12 +19,14 @@ class ExhaustionDetector:
 
     def __init__(self, calibration_policy=None):
         """
-        Initialize the volume history deque (last N periods, from
-        exhaustion_volume_history_size) to compute a moving average of volume.
+        Initialize the volume and close history deques (last N periods, from
+        exhaustion_volume_history_size) to compute moving baselines.
         The size is read at construction, so detectors must be created after
         the config profile is applied (main.py already does this).
         """
         self.volume_history = deque(maxlen=settings.exhaustion_volume_history_size)
+        self.close_history = deque(maxlen=settings.exhaustion_volume_history_size)
+        self._last_session_date = None
         self.calibration_policy = calibration_policy
 
     def update(self, candle: OHLCVCandle, iv_current: Optional[float], iv_prev: Optional[float], levels: List[ResistanceLevel]) -> Optional[AresSignal]:
@@ -40,7 +42,15 @@ class ExhaustionDetector:
         Returns:
             An AresSignal if the exhaustion pattern is detected, otherwise None.
         """
+        candle_date = candle.timestamp.date() if getattr(candle, "timestamp", None) is not None else None
+        if candle_date is not None and self._last_session_date is not None and candle_date != self._last_session_date:
+            self.volume_history.clear()
+            self.close_history.clear()
+        if candle_date is not None:
+            self._last_session_date = candle_date
+
         self.volume_history.append(candle.volume)
+        self.close_history.append(candle.close)
         
         # Need enough history to establish a reliable average volume
         if len(self.volume_history) < settings.exhaustion_min_candles:
@@ -55,7 +65,7 @@ class ExhaustionDetector:
         body = abs(candle.close - candle.open)
         candle_range = candle.high - candle.low
         
-        if candle_range == 0:
+        if candle_range <= 0:
             doji_like = False
         else:
             doji_like = (body / candle_range) < settings.exhaustion_body_ratio
@@ -68,12 +78,29 @@ class ExhaustionDetector:
         )
         
         if volume_climax and doji_like:
-            # Determine direction
-            if candle.close > candle.open:
+            # Polarity requires price extension away from session VWAP (or rolling
+            # mean close fallback) paired with a rejection wick on the exhausted side.
+            vwap = getattr(candle, "vwap", 0.0)
+            anchor = vwap if (vwap and vwap > 0) else mean(self.close_history)
+            upper_wick = candle.high - max(candle.open, candle.close)
+            lower_wick = min(candle.open, candle.close) - candle.low
+
+            bearish_qualified = (
+                (candle.high - anchor) >= settings.exhaustion_min_extension_pts
+                and (upper_wick / candle_range) >= settings.exhaustion_min_wick_ratio
+            )
+            bullish_qualified = (
+                (anchor - candle.low) >= settings.exhaustion_min_extension_pts
+                and (lower_wick / candle_range) >= settings.exhaustion_min_wick_ratio
+            )
+
+            if bearish_qualified and not bullish_qualified:
                 direction = Direction.BEARISH
-            else:
+            elif bullish_qualified and not bearish_qualified:
                 direction = Direction.BULLISH
-                
+            else:
+                return None
+
             return self._build_signal(
                 candle=candle,
                 direction=direction,
@@ -91,7 +118,7 @@ class ExhaustionDetector:
         avg_vol: float,
         iv_spiked: bool,
         levels: List[ResistanceLevel]
-    ) -> AresSignal:
+    ) -> Optional[AresSignal]:
         """
         Constructs the AresSignal for an Exhaustion Reversal.
         
@@ -128,6 +155,8 @@ class ExhaustionDetector:
                     break
                     
         score = sum([extreme_volume, extreme_doji, iv_panic, near_level])
+        if score < settings.exhaustion_min_score:
+            return None
         confidence = confidence_from_score(score, max_score=4)
         
         time_str = candle.timestamp.strftime("%I:%M%p").lower()
@@ -170,4 +199,5 @@ class ExhaustionDetector:
             strike_to_trade=strike_to_trade,
             option_type=option_type
         )
+        signal.market_context["execution_eligible"] = bool(settings.exhaustion_execution_eligible)
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal
