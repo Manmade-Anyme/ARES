@@ -691,8 +691,8 @@ class PriceFetcher:
         """
         loop = asyncio.get_running_loop()
         
-        # Calculate dates for the last 7 days to ensure we capture the last trading session
-        now = datetime.now()
+        # Calculate dates for the last 7 days in IST to capture the last trading session.
+        now = datetime.now(IST)
         to_date = now.strftime("%Y-%m-%d")
         from_date = (now - timedelta(days=7)).strftime("%Y-%m-%d")
 
@@ -736,7 +736,7 @@ class PriceFetcher:
         # Typically, Dhan's historical_daily_data returns data up to the last closed session.
         # We verify if the last entry is for today.
         last_ts = timestamps[-1]
-        last_date = datetime.fromtimestamp(last_ts).date()
+        last_date = datetime.fromtimestamp(last_ts, tz=IST).date()
         today_date = now.date()
         
         # If the last entry is today, we take the one before it (the actual "previous" day)

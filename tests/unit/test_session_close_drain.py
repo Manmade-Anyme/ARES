@@ -856,7 +856,7 @@ async def test_near_close_wait_is_clipped_so_scheduling_overhead_cannot_skip_fin
     current = [start]
     sleeps = []
     fetched = []
-    ctx.clock.now.side_effect = lambda: current[0]
+    ctx.clock.now.side_effect = lambda _tz=None: current[0]
     monkeypatch.setattr(main, "_session_now", lambda: current[0])
 
     async def price(*args, **kwargs):

@@ -11,6 +11,11 @@ CONTEXT_VERSION = "oi-watch-v1"
 IST = ZoneInfo("Asia/Kolkata")
 
 
+def normalize_ist_timestamp(ts: datetime) -> datetime:
+    """Normalize naive (assumed IST) or timezone-aware timestamps to IST."""
+    return ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
+
+
 def parse_ist_time(value: Any) -> time | None:
     """Parse an HH:MM config string into a datetime.time, or None when invalid/disabled."""
     if not isinstance(value, str) or ":" not in value:
@@ -46,7 +51,7 @@ def _timestamp(value):
     if not isinstance(value, datetime):
         raise ValueError("watch observation requires a datetime")
     # Existing candle contract uses naive exchange-local timestamps.
-    return (value.replace(tzinfo=IST) if value.tzinfo is None else value).astimezone(IST)
+    return normalize_ist_timestamp(value)
 
 
 def parse_candle_timestamp(value):

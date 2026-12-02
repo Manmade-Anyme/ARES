@@ -210,9 +210,9 @@ def test_iv_breakout_buffer_observed_during_cooldown(monkeypatch):
     from models import OptionRow, ATMStrikes
     monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
-    engine.last_signal_time = datetime.now()  # Put engine into active cooldown
-
     t = IST.localize(datetime(2026, 11, 5, 10, 0))
+    engine.last_signal_time = t - timedelta(minutes=2)  # Put engine into active cooldown
+
     c = OHLCVCandle(timestamp=t, open=24350.0, high=24460.0, low=24340.0, close=24360.0, volume=1000000, vwap=24360.0)
     atm = ATMStrikes(spot_price=24360.0, ce=OptionRow(strike=24350, option_type="CE", iv=13.0), pe=OptionRow(strike=24350, option_type="PE", iv=13.0))
 
@@ -230,9 +230,9 @@ def test_iv_breakout_buffer_continuity_under_multi_candle_cooldown_and_recovery(
     from config import settings
     monkeypatch.setattr(settings._tuning, "iv_breakout_enabled", True)
     engine = AresEngine()
-    engine.last_signal_time = datetime.now()  # Active cooldown
-
     date_now = IST.localize(datetime(2026, 11, 5, 9, 30))
+    engine.last_signal_time = date_now - timedelta(minutes=1)  # Active cooldown
+
     candles = []
     # 25 base candles fed during engine cooldown
     for m in range(25):
@@ -256,8 +256,9 @@ def test_iv_breakout_buffer_continuity_under_multi_candle_cooldown_and_recovery(
     assert engine.iv_breakout_detector.candle_history[-1].timestamp == candles[-1].timestamp
     assert engine.iv_breakout_detector.iv_history[-1][0] == candles[-1].timestamp
 
-    # Advance cooldown clock to expire cooldown
-    engine.last_signal_time = datetime.now() - timedelta(minutes=settings.signal_cooldown_minutes + 1)
+    # Advance cooldown clock relative to the prior bar so 26 bars stay suppressed,
+    # or jump back before date_now so minute 25 clears the cooldown window.
+    engine.last_signal_time = date_now + timedelta(minutes=25) - timedelta(minutes=settings.signal_cooldown_minutes + 1)
 
     # Minute 25 consolidation candle
     t_25 = date_now + timedelta(minutes=25)

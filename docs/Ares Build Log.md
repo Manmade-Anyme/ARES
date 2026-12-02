@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-03 · Candle-Timestamp Signal Cooldown & Explicit IST Clocks (TASK-20261203)
+
+Resolved two time-handling audit items (`#5` and `#6` from the 2026-12-02 E2E audit):
+- **Wall-Clock Signal Cooldown in `engine.py`**: `AresEngine.tick` compared and stored `datetime.now()`, making cooldown depend on process speed during historical replay and poll latency live.
+- **Host-Timezone Assumptions Across Runtime Clocks**: `main._session_now`, `main.run`, `OIFetcher.get_nearest_expiry`, `PriceFetcher.fetch_previous_day_context` (including `fromtimestamp(last_ts)`), `ml_signal` runners, and `Dockerfile` omitted explicit `IST` (`Asia/Kolkata`).
+
+**Decisions & Changes**
+- `oi_watch_context.py` / `detectors/oi_wall_entry.py`: Added shared `normalize_ist_timestamp(ts)` helper and reused it across `OIWallEntryFilter` and `AresEngine`.
+- `engine.py`: Normalized `candle.timestamp` into IST for both cooldown gating and `last_signal_time` storage (falling back to `datetime.now(IST)` only when mock candles lack a `datetime` timestamp).
+- `main.py`, `fetchers/oi_fetcher.py`, `fetchers/price_fetcher.py`, `ml_signal/{collector,live,signal_consumer}.py`, `Dockerfile`: Switched remaining non-UTC `datetime.now()` / `fromtimestamp()` calls to `IST` and added `ENV TZ=Asia/Kolkata` in `Dockerfile`.
+- **Verification**: Updated legacy synthetic-vs-wall-clock mocks in `tests/unit/{test_iv_breakout_detector,test_engine_oi_wall_entry,test_session_close_drain,test_task211_ml_coverage}.py`, added `tests/unit/test_task20261203_ist_cooldown.py`, verified `147 passed` under `TZ=UTC` and `2,965 passed, 9 warnings, 59 subtests passed` across `tests/unit`.
+
 ## 2026-12-02 · Cap `SL_TOO_TIGHT` Cushion Floor & Show Bracket Strike in Alerts (TASK-20261202d)
 
 Diagnosed `#4163` (`13:55:06 IST`) Discord alert showing `25600 CE` with `₹198.85` (`25650 CE` prices) and `option_trailing = null` (same root cause as `#8069` at `10:10 IST`):

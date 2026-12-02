@@ -9,6 +9,7 @@ from supabase import ClientOptions, create_client, Client
 
 from config import settings
 from models import SetupType
+from oi_watch_context import IST
 from storage import _configure_http1_client, to_utc_iso
 from .config import MLConfig, DEFAULT_CONFIG, CURRENT_FEATURE_VERSION
 from .features import (
@@ -154,7 +155,7 @@ class MLCollector:
 
         oi_totals = self._compute_totals_from_chain(full_chain)
         level_prices = self._levels_to_prices(levels)
-        ts = timestamp or (candle.timestamp if hasattr(candle, "timestamp") else datetime.now())
+        ts = timestamp or (candle.timestamp if hasattr(candle, "timestamp") else datetime.now(IST))
         if isinstance(ts, str):
             if ts.endswith("Z") or ts.endswith("z"):
                 ts = ts[:-1] + "+00:00"

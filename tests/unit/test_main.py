@@ -706,12 +706,12 @@ def test_tick_feed_is_live_false_when_real_feed_stalled():
 
 def _patch_run_dependencies(monkeypatch, *, candle_result=None, candle_error=None, feed=None):
     from datetime import datetime
-    fixed_now = datetime(2026, 11, 27, 11, 30, 0)
+    fixed_now = datetime(2026, 11, 27, 11, 30, 0, tzinfo=main.IST)
 
     class FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            return fixed_now.astimezone(tz) if tz else fixed_now
+            return fixed_now.astimezone(tz) if tz else fixed_now.replace(tzinfo=None)
 
     monkeypatch.setattr(main, "datetime", FixedDatetime)
     monkeypatch.setattr(main, "_session_now", lambda: fixed_now)

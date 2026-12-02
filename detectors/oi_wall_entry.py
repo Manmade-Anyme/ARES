@@ -3,12 +3,7 @@ from dataclasses import replace
 from typing import Optional, List, Dict, Any, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
 from config import settings
-from oi_watch_context import IST
-
-
-def _normalize_ist_timestamp(ts: datetime) -> datetime:
-    """Normalize naive (assumed IST) or aware timestamps to IST for elapsed comparisons."""
-    return ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
+from oi_watch_context import IST, normalize_ist_timestamp as _normalize_ist_timestamp
 
 
 class OIWallEntryFilter:

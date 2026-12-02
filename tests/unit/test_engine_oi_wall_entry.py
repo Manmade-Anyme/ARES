@@ -107,7 +107,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         )
 
         # Set engine in cooldown
-        self.engine.last_signal_time = datetime.now() - timedelta(minutes=2)
+        self.engine.last_signal_time = self.t0 - timedelta(minutes=2)
 
         candle = self._make_candle(24075.0)
         atm = self._make_atm(24075.0)

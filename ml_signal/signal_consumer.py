@@ -17,6 +17,7 @@ from typing import Optional, Set
 from supabase import create_client, Client
 
 from config import settings
+from oi_watch_context import IST
 from .config import MLConfig, DEFAULT_CONFIG
 from .predictor import SignalPredictor
 from .discord import send_prediction_alert
@@ -60,7 +61,7 @@ class SignalConsumer:
             return []
 
         def _query():
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = datetime.now(IST).strftime("%Y-%m-%d")
             response = (
                 self._supabase.table("ares_signals")
                 .select("*")
@@ -166,7 +167,7 @@ class SignalConsumer:
                         all_ce_oi=None,
                         all_pe_oi=None,
                         levels=[],
-                        timestamp=signal.get("timestamp", datetime.now()),
+                        timestamp=signal.get("timestamp", datetime.now(IST)),
                         spot=spot,
                         pdh=None,
                         pdl=None,
