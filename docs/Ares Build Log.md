@@ -2,6 +2,16 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-02 · Fix `LevelFetcher.build_levels` Dropping Standing OI Walls (TASK-20261202b)
+
+Diagnosed live `2026-12-02` Dhan option chain + `ml_collection` (`167` snapshots): `LevelFetcher.build_levels` returned only `PDH/PDL` (`support_present = 3/167 = 1.8%`) despite `70L–133L` OI walls at `25500–26000`.
+- **Root Cause**: `fetchers/level_fetcher.py` was never updated when `OIWallDetector` moved to `oi_wall_arm_min_oi_change_pct = 1.0%` + sticky tracking; it still required 1-minute snapshot-to-snapshot `oi_change_pct > 5.0%`, dropping ~98% of standing OI walls (masked on prior days when Spot traded above `PDL`, exposed on today's gap-down below `PDL`).
+
+**Decisions & Changes**
+- `fetchers/level_fetcher.py` (`build_levels`): Removed the 1-minute `oi_change_pct > settings.oi_wall_min_oi_change_pct` filter so standing OI walls (`oi > oi_wall_threshold` within `level_scan_range`) are always included in `levels` for opposing-level/overhead gates (`TASK-214/215/217`), `T2` resolution, and ML `structure_features`.
+- `detectors/continuation.py` (`update`): Excluded OI wall sources (`not str(lvl.source).lower().startswith("oi_wall")`) from `near_level` pullback arming so dense 50-pt standing OI walls do not arm `state.in_pullback` far from VWAP or preempt valid VWAP regimes, while keeping static structural level (`prev_day_high`, `prev_day_low`, `SUPPORT`, `RESISTANCE`) pullback arming and opposing OI wall `room_to_run` (`< structural_target_min_distance_pts`) hard gating in `_build_signal` intact.
+- **Verification**: Added `tests/unit/test_level_fetcher.py` (`100%` statement/branch coverage on `fetchers/level_fetcher.py`, 38/38 stmts, 20/20 branches) and added OI-wall pullback exclusion, static-level arming, and opposing-wall `room_to_run` tests in `tests/unit/test_continuation.py` (`57 passed, 11 subtests passed` on targeted continuation/level suites; `detectors/continuation.py` `96%` total branch coverage, `100%` on `near_level`); full suite passed (`2,955 passed, 59 subtests passed`).
+
 ## 2026-12-02 · Fix Option Accounting Recovery Statement Timeout (`57014`) (TASK-20261202)
 
 Resolved live Fly.io `postgrest.exceptions.APIError` `57014` (`canceling statement due to statement timeout`) observed at `10:10:21 IST` during `execution/reference_recovery.py::run_reference_recovery` → `storage.py::list_incomplete_option_accounting`:

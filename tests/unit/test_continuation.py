@@ -411,3 +411,118 @@ class TestContinuationStateMachine(unittest.TestCase):
         resume = candle(24155.0, 0.0, open_=24151.0, volume=150000, minute=n + 2)
         signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
         self.assertIsNotNone(signal)
+
+    def test_oi_wall_levels_do_not_arm_pullback_away_from_vwap(self):
+        """TASK-20261202b: standing OI wall levels within pullback band must not
+        arm in_pullback when price is far from VWAP, nor preempt a later VWAP pullback."""
+        n = settings.continuation_regime_min_candles
+        for source in ("oi_wall_ce", "oi_wall_pe", "OI_WALL", "OI_WALL_CE", "OI_WALL_PE"):
+            with self.subTest(direction="BULLISH", source=source):
+                det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+                for i in range(n):
+                    det.update(candle(24150.0, 24100.0, minute=i), avg_volume=100000, levels=[],
+                               pdh=self.pdh, pdl=self.pdl)
+                self.assertTrue(det.state.armed)
+
+                # 48 pts above VWAP (> 10 pt band) but only 2 pts from OI wall
+                wall = [ResistanceLevel(price=24150.0, source=source, strength=2)]
+                result = det.update(candle(24148.0, 24100.0, minute=n), avg_volume=100000, levels=wall,
+                                    pdh=self.pdh, pdl=self.pdl)
+                self.assertIsNone(result)
+                self.assertIsNotNone(det.state)
+                self.assertFalse(det.state.in_pullback)
+                self.assertEqual(det.state.pullback_candles, 0)
+
+        for source in ("oi_wall_pe", "oi_wall_ce"):
+            with self.subTest(direction="BEARISH", source=source):
+                pdh, pdl = 24200.0, 23900.0
+                det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+                for i in range(n):
+                    det.update(candle(24000.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+                               pdh=pdh, pdl=pdl)
+                self.assertTrue(det.state.armed)
+
+                wall = [ResistanceLevel(price=24000.0, source=source, strength=2)]
+                result = det.update(candle(24002.0, 24050.0, minute=n), avg_volume=100000, levels=wall,
+                                    pdh=pdh, pdl=pdl)
+                self.assertIsNone(result)
+                self.assertIsNotNone(det.state)
+                self.assertFalse(det.state.in_pullback)
+                self.assertEqual(det.state.pullback_candles, 0)
+
+        # Brushing a standing OI wall away from VWAP must not hijack a later real VWAP pullback
+        self._run_regime(n, close=24150.0, vwap=24100.0)
+        wall = [ResistanceLevel(price=24150.0, source="oi_wall_ce", strength=2)]
+        self.det.update(candle(24148.0, 24100.0, minute=n), avg_volume=100000, levels=wall,
+                        pdh=self.pdh, pdl=self.pdl)
+        self.assertFalse(self.det.state.in_pullback)
+
+        pullback = candle(24098.0, 24100.0, open_=24105.0, low=24096.0, minute=n + 1)
+        self.det.update(pullback, avg_volume=100000, levels=wall, pdh=self.pdh, pdl=self.pdl)
+        self.assertTrue(self.det.state.in_pullback)
+
+        first = candle(24110.0, 24100.0, open_=24098.0, volume=150000, minute=n + 2)
+        self.det.update(first, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        resume = candle(24115.0, 24100.0, open_=24108.0, volume=150000, minute=n + 3)
+        signal = self.det.update(resume, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNotNone(signal)
+
+    def test_static_structural_levels_still_arm_pullback_away_from_vwap(self):
+        """Static structural levels (PDH/PDL/SUPPORT/RESISTANCE) still arm in_pullback."""
+        n = settings.continuation_regime_min_candles
+        cases = [
+            ("prev_day_high", 24200.0, 24196.0, 24100.0, 24200.0, 24000.0),
+            ("prev_day_low", 24000.0, 24004.0, 24100.0, 24200.0, 24000.0),
+            ("SUPPORT", 24150.0, 24148.0, 24100.0, 24200.0, 24000.0),
+            ("RESISTANCE", 23965.0, 23966.0, 24050.0, 24200.0, 23900.0),
+        ]
+        for source, lvl_price, probe_close, vwap, pdh, pdl in cases:
+            with self.subTest(source=source):
+                det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+                for i in range(n):
+                    det.update(candle(probe_close, vwap, minute=i), avg_volume=100000, levels=[],
+                               pdh=pdh, pdl=pdl)
+                self.assertTrue(det.state.armed)
+                self.assertGreater(abs(probe_close - vwap), settings.continuation_pullback_vwap_pts)
+
+                lvl = [ResistanceLevel(price=lvl_price, source=source, strength=3)]
+                det.update(candle(probe_close, vwap, minute=n), avg_volume=100000, levels=lvl,
+                           pdh=pdh, pdl=pdl)
+                self.assertTrue(det.state.in_pullback)
+
+    def test_opposing_oi_wall_levels_still_enforce_room_to_run_gate(self):
+        """Opposing oi_wall_ce / oi_wall_pe still enforce room_to_run (< 20pt) in _build_signal."""
+        n = settings.continuation_regime_min_candles
+        # Bullish blocked by close overhead oi_wall_ce after real VWAP pullback
+        self._run_regime(2 * n, close=24150.0, vwap=24100.0)
+        self.det.update(candle(24098.0, 24100.0, open_=24105.0, low=24096.0, minute=2 * n),
+                        avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertTrue(self.det.state.in_pullback)
+        self.det.update(candle(24110.0, 24100.0, open_=24098.0, volume=200000, minute=2 * n + 1),
+                        avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        ce_wall = [ResistanceLevel(price=24125.0, source="oi_wall_ce", strength=2)]
+        bull_sig = self.det.update(
+            candle(24115.0, 24100.0, open_=24108.0, volume=200000, minute=2 * n + 2),
+            avg_volume=100000, levels=ce_wall, pdh=self.pdh, pdl=self.pdl,
+        )
+        self.assertIsNone(bull_sig)
+        self.assertIsNone(self.det.state)
+
+        # Bearish blocked by close underlying oi_wall_pe after real VWAP pullback
+        pdh, pdl = 24200.0, 23900.0
+        bear_det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+        for i in range(2 * n):
+            bear_det.update(candle(24010.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+                            pdh=pdh, pdl=pdl)
+        bear_det.update(candle(24052.0, 24050.0, open_=24045.0, high=24058.0, low=24044.0, minute=2 * n),
+                        avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        self.assertTrue(bear_det.state.in_pullback)
+        bear_det.update(candle(24040.0, 24050.0, open_=24048.0, volume=200000, minute=2 * n + 1),
+                        avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        pe_wall = [ResistanceLevel(price=24015.0, source="oi_wall_pe", strength=2)]
+        bear_sig = bear_det.update(
+            candle(24030.0, 24050.0, open_=24038.0, volume=200000, minute=2 * n + 2),
+            avg_volume=100000, levels=pe_wall, pdh=pdh, pdl=pdl,
+        )
+        self.assertIsNone(bear_sig)
+        self.assertIsNone(bear_det.state)
