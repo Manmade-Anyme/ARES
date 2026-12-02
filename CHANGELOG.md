@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Reject Favorable Stale-Spot Drift & Inverted Option R:R in `options_math` (`TASK-20261202c`):**
+  - **Root causes fixed**:
+    - Live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger 25614.50`, `SL 25598.50`, `T1 25639.50`) waited on `fetch_chain` until `12:51:41` while `underlying_spot` jumped `+17.25 pts` to `25631.75` (`+69%` of T1 distance). `options_math.build_option_bracket` only checked `adverse_move >= 0.5 * spot_sl_dist`, allowing the stale chain to double option SL (`193.60 -> 173.75`, `-19.85 pts`) and shrink option T1 (`193.60 -> 197.20`, `+3.60 pts`, `0.18` R:R).
+    - Sub-threshold favorable drift (`< 0.5 * spot_t1_dist`, e.g., `0.45x`) combined with spread and noise buffers could still produce an inverted option bracket (`(t1 - entry) < 0.5 * (entry - sl)`) without rejection.
+  - **Changes**:
+    - `options_math.py` (`build_option_bracket`): Extended `INVALID_BRACKET_STALE_SPOT` using exact `Decimal` differences to also reject favorable spot drift `>= 0.5 * abs(target_1 - trigger_price)`; added an `INSUFFICIENT_OPTION_RR` guard after `SL_TOO_TIGHT` rejecting `(t1 - entry) < 0.5 * (entry - sl)` (mapping to `INVALID_DATA` via `attach_options_sizing` while preserving diagnostic bracket prices).
+  - **Tests**: Added `#4353` replay, symmetric `BULLISH`/`BEARISH` favorable stale-spot (`0.50` reject / `0.49` non-stale-spot), `0.45x`-drift `INSUFFICIENT_OPTION_RR` + `INVALID_DATA` status, and exact `0.5` R:R boundary/one-tick-below tests in `tests/unit/test_options_math.py` (`175 passed` targeted, `2,956 passed, 48 subtests passed` full suite).
+
 - **Eliminate Statement Timeouts (`57014`) in Option Accounting Recovery RPC (`TASK-20261202`):**
   - **Root cause fixed**:
     - Live Fly.io logs (`2026-12-02 10:10:21 IST`) showed `Reference accounting recovery query failed` with Postgres `code: 57014` (`canceling statement due to statement timeout`) in `list_incomplete_option_accounting`.

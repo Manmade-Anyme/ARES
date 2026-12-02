@@ -281,9 +281,14 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     geometry = (signal.stop_loss < signal.trigger_price < signal.target_1 < signal.target_2
                 if bullish else signal.stop_loss > signal.trigger_price > signal.target_1 > signal.target_2)
     spot_sl_dist = abs(signal.trigger_price - signal.stop_loss)
-    if geometry and spot_sl_dist > 0:
-        adverse_move = (signal.trigger_price - spot) if bullish else (spot - signal.trigger_price)
-        if adverse_move >= 0.5 * spot_sl_dist:
+    if geometry:
+        d_spot, d_trig = Decimal(str(spot)), Decimal(str(signal.trigger_price))
+        d_adverse = (d_trig - d_spot) if bullish else (d_spot - d_trig)
+        d_sl_dist = abs(d_trig - Decimal(str(signal.stop_loss)))
+        d_t1_dist = abs(Decimal(str(signal.target_1)) - d_trig)
+        # Reject stale chains whether spot drifted halfway toward SL or halfway toward T1.
+        if ((d_sl_dist > 0 and d_adverse >= Decimal('0.5') * d_sl_dist)
+                or (d_t1_dist > 0 and -d_adverse >= Decimal('0.5') * d_t1_dist)):
             return replace(bracket, rejection_reason='INVALID_BRACKET_STALE_SPOT')
     side = option_type.lower()
     ask, bid = row.get(f'{side}_ask'), row.get(f'{side}_bid')
@@ -334,6 +339,9 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
         return replace(bracket, rejection_reason='INVALID_BRACKET_ORDERING')
     if (entry - sl) < max(4.0, 0.08 * entry):
         return replace(bracket, rejection_reason='SL_TOO_TIGHT')
+    d_entry = Decimal(str(entry))
+    if (Decimal(str(t1)) - d_entry) < Decimal('0.5') * (d_entry - Decimal(str(sl))):
+        return replace(bracket, rejection_reason='INSUFFICIENT_OPTION_RR')
     return replace(bracket, is_valid=lots > 0,
                    rejection_reason=(None if lots > 0 else 'NO_AVAILABLE_CAPITAL' if not capital_valid
                                      else 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'))
