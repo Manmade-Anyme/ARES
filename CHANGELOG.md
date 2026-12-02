@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Cap `SL_TOO_TIGHT` Cushion Floor & Display Bracket Strike in Alerts (`TASK-20261202d`):**
+  - **Root causes fixed**:
+    - Live `#4163` (`13:55 IST`) and `#8069` (`10:10 IST`) on 6-DTE options (`~₹198–₹202`) had `0.08 * entry ≈ ₹15.91–₹16.18`, exceeding a valid `16pt` spot SL's option drop (`~₹11.55` at delta `0.51` + spread + `3.0` noise) and false-rejecting every 6-DTE `OI_WALL_REJECTION` bracket as `SL_TOO_TIGHT` (`options_sizing_status = "INVALID_DATA"`).
+    - Because `attach_options_sizing` preserves `signal.strike_to_trade` on `INVALID_DATA` (leaving `25600 CE`), while `alerts._option_bracket_fields` omitted `bracket.strike` from `📄 Contract`, Discord showed `⚡ Trade: 25600 CE` right above `25650 CE`'s `₹198.85` prices, and `PositionManager` skipped `option_trailing` + `option_reference`.
+  - **Changes**:
+    - `options_math.py` (`build_option_bracket`): Capped the percentage floor in `SL_TOO_TIGHT` using exact `Decimal` math: `max(Decimal('4.0'), min(Decimal('8.0'), Decimal('0.08') * d_entry))` — preserving 0DTE `₹50–₹100` (`₹4–₹8`) and tiny-premium (`< 4.0`) floors while stopping false rejections on ₹150–₹250+ 5–7 DTE options.
+    - `alerts.py` (`_option_bracket_fields`): Always prefixes `📄 Contract` with `{bracket.strike} {bracket.option_type} | ` when present on the bracket.
+  - **Tests**: Added `#4163`/`#8069` 6-DTE `BULLISH`/`BEARISH` regression and `8.00`/`7.90` boundary tests in `tests/unit/test_options_math.py`, plus `📄 Contract` strike-prefix tests in `tests/unit/test_options_alert_reporting.py` (`231 passed` targeted, `2,964 passed, 59 subtests passed` full suite).
+
 - **Reject Favorable Stale-Spot Drift in `options_math` (`TASK-20261202c`):**
   - **Root cause fixed**:
     - Live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger 25614.50`, `SL 25598.50`, `T1 25639.50`) waited on `fetch_chain` until `12:51:41` while `underlying_spot` jumped `+17.25 pts` to `25631.75` (`+69%` of T1 distance). `options_math.build_option_bracket` only checked `adverse_move >= 0.5 * spot_sl_dist`, allowing the stale chain to anchor option SL at `25598.50` (`193.60 -> 173.75`, `-19.85 pts`) and shrink option T1 (`193.60 -> 197.20`, `+3.60 pts`).

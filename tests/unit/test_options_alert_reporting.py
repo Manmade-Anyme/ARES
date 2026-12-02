@@ -287,3 +287,26 @@ async def test_manual_lifecycle_without_option_quote_does_not_invent_zero_premiu
     description = client.post.call_args.kwargs['json']['embeds'][0]['description']
     assert '₹ unavailable' in description
     assert '₹ 0.00' not in description
+
+
+@pytest.mark.asyncio
+async def test_alert_contract_field_includes_bracket_strike_when_present():
+    """Discord and text alerts must always display the bracket's actual strike alongside security_id."""
+    signal = signal_with_bracket()
+    signal.strike_to_trade = 25600
+    signal.option_type = 'CE'
+    signal.bracket.strike = 25650
+    signal.bracket.option_type = 'CE'
+    signal.bracket.security_id = '42747'
+    signal.bracket.expiry_date = '2026-12-08'
+
+    text_msg = format_signal(signal, 25612.30)
+    assert '25650 CE | 42747 | Expiry 2026-12-08' in text_msg
+
+    client = AsyncMock()
+    client.post.return_value = MagicMock()
+    with patch('alerts.settings.discord_webhook_url', 'http://example.invalid'), patch('httpx.AsyncClient') as factory:
+        factory.return_value.__aenter__.return_value = client
+        assert await send_discord(signal, 25612.30)
+    fields = {field['name']: field['value'] for field in client.post.call_args.kwargs['json']['embeds'][0]['fields']}
+    assert fields['📄 Contract'] == '25650 CE | 42747 | Expiry 2026-12-08'

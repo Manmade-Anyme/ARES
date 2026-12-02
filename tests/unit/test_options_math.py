@@ -702,3 +702,55 @@ def test_low_static_option_t1_rr_is_allowed(direction):
     )
     attach_options_sizing(gamma_signal, gamma_bracket, TuningConfig())
     assert gamma_signal.options_sizing_status == 'VALID'
+
+
+@pytest.mark.parametrize('direction', [Direction.BULLISH, Direction.BEARISH])
+def test_high_premium_6dte_16pt_spot_sl_not_rejected_as_sl_too_tight(direction):
+    """Live #4163 / #8069 (6-DTE ~₹200 options): 8% floor capped at 8.0 pts avoids SL_TOO_TIGHT."""
+    sign = 1 if direction == Direction.BULLISH else -1
+    opt_type = 'CE' if sign == 1 else 'PE'
+    trigger = 25612.30
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, direction, trigger, (trigger - 5.0, trigger + 5.0),
+        trigger - sign * 16.0, trigger + sign * 25.0, trigger + sign * 37.70,
+        'MEDIUM', [], datetime(2026, 12, 2, 13, 55), 25600, opt_type,
+    )
+    row = make_row(
+        strike=25650, delta=0.50595, expiry_date='2026-12-08', underlying_spot=25612.30,
+        ce_ltp=198.60, ce_bid=198.65, ce_ask=198.85, ce_gamma=0.00081, ce_iv=14.70,
+        pe_ltp=198.60, pe_bid=198.65, pe_ask=198.85, pe_gamma=0.00081, pe_iv=14.70,
+    )
+    # 11.55pt SL drop (>= 8.0pt cap) must pass both with low capital (reference) and funded capital.
+    ref_bracket = build_option_bracket(signal, [row], 149.38, TuningConfig())
+    assert ref_bracket.rejection_reason == 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'
+    assert round(ref_bracket.entry_limit - ref_bracket.catastrophic_opt_sl, 2) == 11.55
+
+    funded_bracket = build_option_bracket(signal, [row], 100000.0, TuningConfig())
+    assert funded_bracket.is_valid
+    assert funded_bracket.rejection_reason is None
+
+    attach_options_sizing(signal, ref_bracket, TuningConfig())
+    assert signal.options_sizing_status == 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'
+    assert signal.strike_to_trade == 25650
+
+
+def test_sl_too_tight_8pt_cap_boundary_on_high_premium():
+    """On entry=200.0, drop=8.00 passes while drop=7.95 rejects as SL_TOO_TIGHT."""
+    # drop = 0.50 * spot_sl_dist + 0.10 (spread) + 3.00 (noise) -> spot_sl_dist=9.8 => drop=8.00; 9.6 => 7.90
+    row = make_row(
+        strike=25650, delta=0.50, expiry_date='2026-12-08', underlying_spot=25650.0,
+        ce_ltp=200.0, ce_bid=199.90, ce_ask=200.0, ce_gamma=0.0, ce_iv=14.0,
+    )
+    ok_sig = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25650.0, (25645.0, 25655.0),
+        25650.0 - 9.8, 25675.0, 25700.0, 'HIGH', [], datetime(2026, 12, 2, 13, 55), 25650, 'CE',
+    )
+    ok_bracket = build_option_bracket(ok_sig, [row], 100000.0, TuningConfig())
+    assert ok_bracket.is_valid
+    assert round(ok_bracket.entry_limit - ok_bracket.catastrophic_opt_sl, 2) == 8.00
+
+    tight_sig = replace(ok_sig, stop_loss=25650.0 - 9.6)
+    tight_bracket = build_option_bracket(tight_sig, [row], 100000.0, TuningConfig())
+    assert not tight_bracket.is_valid
+    assert tight_bracket.rejection_reason == 'SL_TOO_TIGHT'
+    assert round(tight_bracket.entry_limit - tight_bracket.catastrophic_opt_sl, 2) == 7.90

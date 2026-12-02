@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-02 · Cap `SL_TOO_TIGHT` Cushion Floor & Show Bracket Strike in Alerts (TASK-20261202d)
+
+Diagnosed `#4163` (`13:55:06 IST`) Discord alert showing `25600 CE` with `₹198.85` (`25650 CE` prices) and `option_trailing = null` (same root cause as `#8069` at `10:10 IST`):
+- **Unbounded `0.08 * entry` `SL_TOO_TIGHT` Floor**: On 6-DTE options (`~₹198.85`), `8% = ₹15.91` exceeded a valid `16pt` spot SL's option drop (`₹11.55`), false-rejecting as `SL_TOO_TIGHT` (`INVALID_DATA`).
+- **Strike-vs-Price Split & Dropped Protection**: `INVALID_DATA` caused `attach_options_sizing` to leave `signal.strike_to_trade = 25600` and caused `PositionManager` to skip `option_trailing` / `option_reference`, while `alerts._option_bracket_fields` printed `security_id` without `bracket.strike`.
+
+**Decisions & Changes**
+- `options_math.py` (`build_option_bracket`): Capped the `SL_TOO_TIGHT` floor at `8.0 pts` using `Decimal` (`max(Decimal('4.0'), min(Decimal('8.0'), Decimal('0.08') * d_entry))`) so 5–7 DTE options with valid `16pt+` spot SLs pass and activate `option_premium_protection_v2` + strike sync.
+- `alerts.py` (`_option_bracket_fields`): Prefixed `📄 Contract` with `{bracket.strike} {bracket.option_type} | ` when present.
+- **Verification**: Added `#4163`/`#8069` 6-DTE `BULLISH`/`BEARISH` + `8.00`/`7.90` boundary tests in `tests/unit/test_options_math.py` and alert contract-strike tests in `tests/unit/test_options_alert_reporting.py` (`231 passed` targeted, `2,964 passed, 59 subtests passed` full suite).
+
 ## 2026-12-02 · Reject Favorable Stale-Spot Drift in `options_math` (TASK-20261202c)
 
 Fixed late favorable-drift quote staleness observed in live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger=25614.50`, `SL=25598.50`, `T1=25639.50`):

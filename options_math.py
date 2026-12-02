@@ -337,7 +337,11 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     bracket = replace(bracket, lots=lots, uncapped_suggested_lots=suggested, affordable_lots=affordable)
     if not geometry or not .05 <= sl < entry < t1 < t2:
         return replace(bracket, rejection_reason='INVALID_BRACKET_ORDERING')
-    if (entry - sl) < max(4.0, 0.08 * entry):
+    # Cap the 8% cushion floor at 8.0 pts so 5-7 DTE options (~₹200+) with valid 16pt
+    # spot SLs are not rejected as SL_TOO_TIGHT (TASK-20261202d).
+    d_entry = Decimal(str(entry))
+    min_sl_drop = max(Decimal('4.0'), min(Decimal('8.0'), Decimal('0.08') * d_entry))
+    if (d_entry - Decimal(str(sl))) < min_sl_drop:
         return replace(bracket, rejection_reason='SL_TOO_TIGHT')
     return replace(bracket, is_valid=lots > 0,
                    rejection_reason=(None if lots > 0 else 'NO_AVAILABLE_CAPITAL' if not capital_valid
