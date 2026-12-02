@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Include Standing OI Walls in `LevelFetcher.build_levels` Without 5% 1-Minute Spike Gate (`TASK-20261202b`):**
+  - **Root cause fixed**:
+    - `fetchers/level_fetcher.py` (`build_levels`) had not been updated since `MANM-154` (Sep 24) and still required `oi_change_pct > settings.oi_wall_min_oi_change_pct` (`5.0%`) on 1-minute snapshot-to-snapshot OI change from `OIFetcher`. Standing 70L–133L OI walls almost never spike `+5%` in a single minute, so `build_levels` dropped ~98% of OI walls (masked on prior days when Spot traded above `PDL`, exposed on `2026-12-02` gap-down below `PDL` where `dist_to_nearest_support` was present in only `3/167` snapshots).
+    - This left `TREND_CONTINUATION`, `FAILED_BREAKOUT`, `TREND_EXPANSION`, `IV_GATED_BREAKOUT` opposing-level/overhead gates, `T2` structural targets, and `ml_collection.structure_features` blind to standing OI walls.
+  - **Changes**:
+    - `fetchers/level_fetcher.py`: Removed the 1-minute `ce_oi_change_pct` / `pe_oi_change_pct > settings.oi_wall_min_oi_change_pct` requirement in `build_levels` so any strike within `level_scan_range` with standing `ce_oi > oi_wall_threshold` (resistance) or `pe_oi > oi_wall_threshold` (support) is included cleanly, including on tick 1 when `oi_change_pct` is `None`.
+  - **Tests**: Added `tests/unit/test_level_fetcher.py` (`100%` statement and branch coverage on `fetchers/level_fetcher.py`); full suite `python3 -m pytest tests/ -q` passed (`2,951 passed, 48 subtests passed`).
+
 - **Eliminate Statement Timeouts (`57014`) in Option Accounting Recovery RPC (`TASK-20261202`):**
   - **Root cause fixed**:
     - Live Fly.io logs (`2026-12-02 10:10:21 IST`) showed `Reference accounting recovery query failed` with Postgres `code: 57014` (`canceling statement due to statement timeout`) in `list_incomplete_option_accounting`.

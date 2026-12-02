@@ -2,6 +2,15 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-02 · Fix `LevelFetcher.build_levels` Dropping Standing OI Walls (TASK-20261202b)
+
+Diagnosed live `2026-12-02` Dhan option chain + `ml_collection` (`167` snapshots): `LevelFetcher.build_levels` returned only `PDH/PDL` (`support_present = 3/167 = 1.8%`) despite `70L–133L` OI walls at `25500–26000`.
+- **Root Cause**: `fetchers/level_fetcher.py` was never updated when `OIWallDetector` moved to `oi_wall_arm_min_oi_change_pct = 1.0%` + sticky tracking; it still required 1-minute snapshot-to-snapshot `oi_change_pct > 5.0%`, dropping ~98% of standing OI walls (masked on prior days when Spot traded above `PDL`, exposed on today's gap-down below `PDL`).
+
+**Decisions & Changes**
+- `fetchers/level_fetcher.py` (`build_levels`): Removed the 1-minute `oi_change_pct > settings.oi_wall_min_oi_change_pct` filter so standing OI walls (`oi > oi_wall_threshold` within `level_scan_range`) are always included in `levels` for opposing-level/overhead gates (`TASK-214/215/217`), `T2` resolution, and ML `structure_features`.
+- **Verification**: Added `tests/unit/test_level_fetcher.py` (`100%` statement/branch coverage on `fetchers/level_fetcher.py`, 38/38 stmts, 20/20 branches); full suite passed (`2,951 passed, 48 subtests passed`).
+
 ## 2026-12-02 · Fix Option Accounting Recovery Statement Timeout (`57014`) (TASK-20261202)
 
 Resolved live Fly.io `postgrest.exceptions.APIError` `57014` (`canceling statement due to statement timeout`) observed at `10:10:21 IST` during `execution/reference_recovery.py::run_reference_recovery` → `storage.py::list_incomplete_option_accounting`:
