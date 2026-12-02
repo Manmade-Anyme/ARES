@@ -7,7 +7,7 @@ from typing import Optional, List, Dict, Any
 
 from models import OHLCVCandle, ATMStrikes, AresSignal, ResistanceLevel, Direction, SetupType, OIWallBias, OIWallEntryDecision
 from config import settings
-from oi_watch_context import IST, parse_ist_time as _parse_ist_time
+from oi_watch_context import IST, normalize_ist_timestamp, parse_ist_time as _parse_ist_time
 from detectors.breakout import FailedBreakoutDetector
 from detectors.oi_wall import OIWallDetector
 from detectors.oi_wall_entry import OIWallEntryFilter
@@ -20,8 +20,7 @@ from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
 def _candle_ist_time(ts: datetime) -> time:
     """Return IST wall-clock time for naive (assumed IST) or timezone-aware candle timestamps."""
-    aware = ts.replace(tzinfo=IST) if ts.tzinfo is None else ts.astimezone(IST)
-    return aware.time()
+    return normalize_ist_timestamp(ts).time()
 
 
 
@@ -187,11 +186,16 @@ class AresEngine:
                 strike=atm.ce.strike if (atm and atm.ce) else None,
             )
 
-        # 2. Cooldown state. Evaluated here but applied *after* the stateful
-        # detectors have advanced (TASK-188) — see step 5a.
-        in_cooldown = bool(
-            self.last_signal_time
-            and (datetime.now() - self.last_signal_time)
+        # 2. Cooldown state measured against candle time so historical replays
+        # and slow polls obey bar timing. Evaluated here, applied at step 5a.
+        candle_ts = (
+            normalize_ist_timestamp(candle.timestamp)
+            if isinstance(getattr(candle, "timestamp", None), datetime)
+            else datetime.now(IST)
+        )
+        in_cooldown = (
+            isinstance(self.last_signal_time, datetime)
+            and (candle_ts - normalize_ist_timestamp(self.last_signal_time))
             < timedelta(minutes=settings.signal_cooldown_minutes)
         )
 
@@ -428,7 +432,7 @@ class AresEngine:
                     and signal.market_context.get("execution_eligible", True) is not False
                 )
             signal.market_context["execution_eligible"] = is_eligible
-            self.last_signal_time = datetime.now()
+            self.last_signal_time = candle_ts
 
         # 8. Return the result
         return signal

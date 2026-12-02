@@ -19,6 +19,7 @@ from dhanhq import dhanhq
 from supabase import create_client, Client
 
 from detectors.expiry_detector import days_to_expiry
+from oi_watch_context import IST
 from storage import PredictionLogger
 from .config import MLConfig, DEFAULT_CONFIG
 from .predictor import SignalPredictor
@@ -214,7 +215,7 @@ class LiveRunner:
         print(f"[ML Signal] Starting continuous prediction loop (poll={self.config.poll_interval_seconds}s)")
 
         while True:
-            now = datetime.now()
+            now = datetime.now(IST)
 
             try:
                 date_str = now.strftime("%Y-%m-%d")

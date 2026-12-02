@@ -4,6 +4,16 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Use Candle Timestamp for Signal Cooldown & Explicit IST Clocks (`TASK-20261203`):**
+  - **Root causes fixed**:
+    - `AresEngine.tick` (`engine.py`) recorded and compared `last_signal_time` against naive local wall-clock `datetime.now()` rather than `candle.timestamp`, causing fast historical replays to apply real-time cooldowns across bars minutes apart and slow polls to shrink effective cooldowns.
+    - Several runtime callers (`main._session_now`, `main.run`, `OIFetcher.get_nearest_expiry`, `PriceFetcher.fetch_previous_day_context`, `ml_signal.collector`, `ml_signal.live`, `ml_signal.signal_consumer`, and `Dockerfile`) used naive `datetime.now()` or `datetime.fromtimestamp()` without `IST`, relying implicitly on `fly.toml`'s `TZ='Asia/Kolkata'`.
+  - **Changes**:
+    - `oi_watch_context.py` / `detectors/oi_wall_entry.py`: Exposed shared `normalize_ist_timestamp(ts)` helper (reused by `OIWallEntryFilter` and `AresEngine`).
+    - `engine.py`: Normalized `candle.timestamp` (with `datetime.now(IST)` fallback only when mocks omit a `datetime` timestamp) and evaluated/stored `last_signal_time` in IST bar time.
+    - `main.py`, `fetchers/oi_fetcher.py`, `fetchers/price_fetcher.py`, `ml_signal/collector.py`, `ml_signal/live.py`, `ml_signal/signal_consumer.py`, `Dockerfile`: Used explicit `IST` (`Asia/Kolkata`) on clock reads/epoch conversions and mirrored `ENV TZ=Asia/Kolkata` in `Dockerfile`.
+  - **Tests**: Added candle-time replay, UTC/naive IST normalization, `TZ=UTC` host-clock expiry/PDH/PDC/consumer regressions in `tests/unit/test_task20261203_ist_cooldown.py` (`147 passed` targeted under `TZ=UTC`, `2,965 passed, 9 warnings, 59 subtests passed` full unit suite).
+
 - **Cap `SL_TOO_TIGHT` Cushion Floor & Display Bracket Strike in Alerts (`TASK-20261202d`):**
   - **Root causes fixed**:
     - Live `#4163` (`13:55 IST`) and `#8069` (`10:10 IST`) on 6-DTE options (`~₹198–₹202`) had `0.08 * entry ≈ ₹15.91–₹16.18`, exceeding a valid `16pt` spot SL's option drop (`~₹11.55` at delta `0.51` + spread + `3.0` noise) and false-rejecting every 6-DTE `OI_WALL_REJECTION` bracket as `SL_TOO_TIGHT` (`options_sizing_status = "INVALID_DATA"`).

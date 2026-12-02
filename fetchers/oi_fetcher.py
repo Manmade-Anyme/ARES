@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import math
 from typing import Dict, List, Tuple, Any, Optional
 
@@ -7,6 +8,7 @@ from dhanhq import dhanhq
 from fetchers import get_dhan_executor
 from models import ATMStrikes, OptionRow
 from config import settings
+from oi_watch_context import IST
 
 
 def _parse_float(val: Any) -> Optional[float]:
@@ -65,8 +67,7 @@ class OIFetcher:
         @returns {str} The nearest expiry date in YYYY-MM-DD format.
         @throws {ValueError} If the API response is malformed or empty.
         """
-        from datetime import datetime
-        now_date = datetime.now().date()
+        now_date = datetime.now(IST).date()
         
         if self._cached_expiry and self._last_expiry_fetch_date == now_date:
             return self._cached_expiry

@@ -449,7 +449,7 @@ async def test_live_run_processes_tiers_and_emits_summary(monkeypatch, capsys):
 
     class FixedDateTime:
         @classmethod
-        def now(cls):
+        def now(cls, tz=None):
             return next(times)
 
     class StopLoop(Exception):
@@ -516,7 +516,7 @@ async def test_live_run_processes_tiers_and_emits_summary(monkeypatch, capsys):
 async def test_live_run_candle_failure_waits_then_retries(monkeypatch):
     class FixedDateTime:
         @classmethod
-        def now(cls):
+        def now(cls, tz=None):
             return datetime(2026, 1, 2, 10)
 
     class StopLoop(Exception):

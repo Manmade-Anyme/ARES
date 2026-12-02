@@ -17,6 +17,7 @@ from fetchers.tick_feed import TickFeed
 from storage import Storage, PredictionLogger, load_dhan_credentials_from_supabase
 from position_manager import PositionManager
 from config import settings, detector_names, SESSION_DISPLAY
+from oi_watch_context import IST
 from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
 from detectors.expiry_detector import is_expiry_day_from_api, is_expiry_day_simple, days_to_expiry
 from alerts import send_discord, send_startup_alert, send_error_alert, dispatch_oi_wall_watch_alerts
@@ -619,7 +620,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
 
 
 def _session_now():
-    return datetime.now()
+    return datetime.now(IST)
 
 
 def _close_bounded_delay(requested_seconds):
@@ -1390,7 +1391,7 @@ async def run(shutdown_started=None):
     try:
         while True:
             await _retry_option_lifecycle_outbox(position_manager)
-            now = datetime.now()
+            now = datetime.now(IST)
             current_time = now.time()
             finalizing = False
             session_closed = False
