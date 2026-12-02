@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Eliminate Statement Timeouts (`57014`) in Option Accounting Recovery RPC (`TASK-20261202`):**
+  - **Root cause fixed**:
+    - Live Fly.io logs (`2026-12-02 10:10:21 IST`) showed `Reference accounting recovery query failed` with Postgres `code: 57014` (`canceling statement due to statement timeout`) in `list_incomplete_option_accounting`.
+    - Both `list_incomplete_option_accounting` and `sync_option_reference_ml_label` compared `m.trade_id::text = t.id::text` (and `m.trade_id::text = p_trade_id::text`), defeating btree index usage on `ml_collection(trade_id)` and forcing `O(closed_trades × ml_collection_rows)` sequential scans with `to_jsonb(m)` over wide 1-minute snapshots.
+  - **Changes**:
+    - `migrations/20261202_optimize_option_accounting_recovery.sql`: Added partial indexes `idx_ml_collection_trade_id_not_null` on `public.ml_collection (trade_id) WHERE trade_id IS NOT NULL` and `idx_trade_analytics_closed_option_trailing` on `public.trade_analytics (exit_timestamp, id)` for closed `one_lot_reference_v1` option-trailing rows; replaced `m.trade_id::text = ...::text` with native `uuid` equality (`m.trade_id = t.id` and `m.trade_id = p_trade_id`) in `list_incomplete_option_accounting` and `sync_option_reference_ml_label` while preserving `service_role`-only grants and `to_jsonb(m)` schema-variant compatibility.
+  - **Tests**: Updated `tests/integration/option_accounting_sql.mjs` to apply `20261202_optimize_option_accounting_recovery.sql` idempotently (2x), assert both partial indexes exist, verify neither RPC casts `trade_id::text`, and confirm via `EXPLAIN (FORMAT JSON)` that Postgres uses `idx_ml_collection_trade_id_not_null` over 2,000+ rows.
+
 - **Enforce Opposing-Level Clearance, VWAP Extension Cap & Tighter T1 Geometry on `TREND_CONTINUATION` (`TASK-217`):**
   - **Root causes fixed**:
     - Live Supabase data (`n=14`) showed `TREND_CONTINUATION` had the highest T1 touch rate (`8/14 = 57.1%`, `+15.15` Spot pts) yet lost `-85.15` 1-lot option pts (`-₹5,535`) because `7/8` (`87.5%`) of T1 hits reversed back to `STOPPED_OUT_AT_BE` on 1-lot runner tracking, while `6/14` hit `SL_HIT` (`25.0 pt` Spot SL = `SetupLevels(25.0, 25.0, 80.0)`).

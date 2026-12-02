@@ -22,7 +22,7 @@ try {
     GRANT USAGE ON SCHEMA public TO service_role,anon,authenticated;
     GRANT SELECT,UPDATE ON public.active_trades,public.trade_analytics,public.ml_collection TO service_role;`);
   for (const name of ['20261023_option_lifecycle_transition.sql', '20261029_option_trade_accounting.sql',
-    '20261104_option_premium_protection_v2.sql']) {
+    '20261104_option_premium_protection_v2.sql', '20261202_optimize_option_accounting_recovery.sql']) {
     const sql = await readFile(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
     await db.exec(sql); await db.exec(sql);
   }
@@ -277,6 +277,42 @@ try {
   assert.equal(new Date(analyticsAfterRouteAck.exit_timestamp).toISOString(), '2026-11-04T04:08:00.000Z');
   assert.equal(Number(analyticsAfterRouteAck.option_pnl_points), 5);
   await assert.rejects(() => v2Transition(4, 'v2-reopen-after-route-ack', v2Exit), /Terminal trade/);
+  // Verify TASK-20261202 recovery optimization: partial indexes exist, no trade_id::text cast, and planner uses index scan.
+  await db.exec('RESET ROLE;');
+  const indexes = (await q(
+    `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname IN ('idx_ml_collection_trade_id_not_null', 'idx_trade_analytics_closed_option_trailing')`
+  )).rows.map(r => r.indexname).sort();
+  assert.deepEqual(indexes, ['idx_ml_collection_trade_id_not_null', 'idx_trade_analytics_closed_option_trailing']);
+  for (const fn of ['list_incomplete_option_accounting', 'sync_option_reference_ml_label']) {
+    const src = (await q(`SELECT prosrc FROM pg_proc WHERE proname = $1 AND pronamespace = 'public'::regnamespace`, [fn])).rows[0].prosrc;
+    assert.equal(src.includes('trade_id::text'), false, `${fn} must not cast trade_id to text`);
+  }
+  await q(`INSERT INTO public.ml_collection(id, trade_id) SELECT g, NULL FROM generate_series(1000, 3000) AS g`);
+  await db.exec('ANALYZE public.ml_collection; ANALYZE public.trade_analytics; ANALYZE public.active_trades;');
+  const planRows = (await q(
+    `EXPLAIN (FORMAT JSON)
+     SELECT a.id FROM public.trade_analytics t JOIN public.active_trades a ON a.id = t.id
+     WHERE a.state IN ('CLOSED', 'STOPPED_OUT') AND t.result_state IS NOT NULL AND t.result_state <> 'OPEN'
+       AND t.market_context->'option_trailing'->>'phase' = 'CLOSED'
+       AND t.market_context->'option_trailing'->>'accounting_formula_version' = 'one_lot_reference_v1'
+       AND (t.pnl_points IS NULL OR NOT EXISTS (
+           SELECT 1 FROM public.ml_collection m
+           WHERE m.trade_id = t.id
+             AND m.trade_outcome = t.result_state
+             AND m.trade_score IS NOT DISTINCT FROM t.score
+             AND m.trade_pnl IS NOT DISTINCT FROM t.pnl_points
+       ))`
+  )).rows[0]['QUERY PLAN'];
+  const planJson = JSON.stringify(planRows);
+  assert.equal(planJson.includes('idx_ml_collection_trade_id_not_null'), true, `expected index scan on idx_ml_collection_trade_id_not_null, got: ${planJson}`);
+  const hasMlSeqScan = (node) => Boolean(
+    node && (
+      (node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'ml_collection')
+      || (Array.isArray(node.Plans) && node.Plans.some(hasMlSeqScan))
+    )
+  );
+  assert.equal(hasMlSeqScan(planRows[0].Plan), false, `unexpected Seq Scan on ml_collection in plan: ${planJson}`);
+  await db.exec('SET ROLE service_role;');
   await db.exec('RESET ROLE; REVOKE UPDATE ON public.trade_analytics FROM service_role; SET ROLE service_role;');
   assert.equal((await rpc('option_reference_accounting_capabilities', [])).ready, false);
   console.log('Option accounting isolated PostgreSQL checks passed');
