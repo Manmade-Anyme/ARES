@@ -481,7 +481,7 @@ def test_build_option_bracket_invalid_levels_and_geometry():
 def test_option_sizing_summary_invalid_bracket():
     signal = make_signal()
     signal.bracket = replace(build_option_bracket(signal, [make_row()], 100000, TuningConfig()),
-                             is_valid=False, rejection_reason="INSUFFICIENT_OPTION_RR")
+                             is_valid=False, rejection_reason="SL_TOO_TIGHT")
     assert "Limit 100.05" in option_sizing_summary(signal)
 
 
@@ -630,14 +630,16 @@ def test_favorable_stale_spot_guard_and_sub_half_boundary(direction):
     assert not bracket_half.is_valid
     assert bracket_half.rejection_reason == 'INVALID_BRACKET_STALE_SPOT'
 
-    # 0.49 * spot_t1_dist must NOT trigger stale-spot rejection.
+    # 0.49 * spot_t1_dist must NOT trigger stale-spot rejection and allows low option R:R.
     below_half_row = make_row(
         strike=25600, delta=0.50, expiry_date='2026-12-03',
         underlying_spot=round(trigger + sign * (0.49 * 25.10), 2),
         ce_ltp=150.0, ce_bid=149.5, ce_ask=150.5, pe_ltp=150.0, pe_bid=149.5, pe_ask=150.5,
     )
     bracket_049 = build_option_bracket(signal, [below_half_row], 100000, TuningConfig())
-    assert bracket_049.rejection_reason != 'INVALID_BRACKET_STALE_SPOT'
+    assert bracket_049.is_valid
+    assert bracket_049.rejection_reason is None
+    assert (bracket_049.target_1 - bracket_049.entry_limit) < 0.5 * (bracket_049.entry_limit - bracket_049.catastrophic_opt_sl)
 
     # With sufficient remaining R:R (1:4 spot geometry), 0.49 * spot_t1_dist produces a valid bracket.
     wide_signal = AresSignal(
@@ -652,59 +654,51 @@ def test_favorable_stale_spot_guard_and_sub_half_boundary(direction):
 
 
 @pytest.mark.parametrize('direction', [Direction.BULLISH, Direction.BEARISH])
-def test_inverted_option_rr_from_favorable_drift_is_rejected(direction):
+def test_low_static_option_t1_rr_is_allowed(direction):
+    """MANM-176 ADR: low static option T1 R:R (0.45x drift or gamma-blast setup) must remain valid."""
     sign = 1 if direction == Direction.BULLISH else -1
     opt_type = 'CE' if sign == 1 else 'PE'
+
+    # Case 1: 0.45x favorable drift (< 0.5 * spot_t1_dist) with (t1 - entry) < 0.5 * (entry - sl).
     trigger = 25614.50
-    signal = AresSignal(
+    drift_signal = AresSignal(
         SetupType.OI_WALL_REJECTION, direction, trigger, (trigger - 5.0, trigger + 5.0),
         trigger - sign * 16.0, trigger + sign * 25.0, trigger + sign * 50.0,
         'HIGH', [], datetime(2026, 12, 2, 12, 50), 25650, opt_type,
     )
-    # 0.45x favorable drift passes stale-spot guard (<0.5) but leaves inverted option R:R.
-    spot = trigger + sign * (0.45 * 25.0)
-    row = make_row(
-        strike=25600, delta=0.50, expiry_date='2026-12-03', underlying_spot=spot,
+    drift_row = make_row(
+        strike=25600, delta=0.50, expiry_date='2026-12-03',
+        underlying_spot=trigger + sign * (0.45 * 25.0),
         ce_ltp=150.0, ce_bid=149.50, ce_ask=150.50, ce_gamma=0.001,
         pe_ltp=150.0, pe_bid=149.50, pe_ask=150.50, pe_gamma=0.001,
     )
-    bracket = build_option_bracket(signal, [row], 100000, TuningConfig())
-    assert not bracket.is_valid
-    assert bracket.rejection_reason == 'INSUFFICIENT_OPTION_RR'
-    assert (bracket.target_1 - bracket.entry_limit) < 0.5 * (bracket.entry_limit - bracket.catastrophic_opt_sl)
+    drift_bracket = build_option_bracket(drift_signal, [drift_row], 100000, TuningConfig())
+    assert drift_bracket.is_valid
+    assert drift_bracket.rejection_reason is None
+    assert drift_bracket.lots > 0
+    assert (drift_bracket.target_1 - drift_bracket.entry_limit) < 0.5 * (
+        drift_bracket.entry_limit - drift_bracket.catastrophic_opt_sl
+    )
+    attach_options_sizing(drift_signal, drift_bracket, TuningConfig())
+    assert drift_signal.options_sizing_status == 'VALID'
 
-    attach_options_sizing(signal, bracket, TuningConfig())
-    assert signal.options_sizing_status == 'INVALID_DATA'
-    assert signal.strike_to_trade == 25650
-
-
-@pytest.mark.parametrize('direction', [Direction.BULLISH, Direction.BEARISH])
-def test_option_rr_half_boundary_passes_and_one_tick_below_rejects(direction):
-    sign = 1 if direction == Direction.BULLISH else -1
-    opt_type = 'CE' if sign == 1 else 'PE'
-    # entry=105.10, sl=90.00 (drop=0.5*23.8 + 0.10 + 3.0 = 15.0) -> risk=15.10, half=7.55.
-    # spot_t1_dist=15.3 -> t1=112.65 -> reward=7.55 == 0.5 * 15.10 (passes exact boundary).
-    signal = AresSignal(
-        SetupType.FAILED_BREAKOUT, direction, 25900.0, (25895.0, 25905.0),
-        25900.0 - sign * 23.8, 25900.0 + sign * 15.3, 25900.0 + sign * 40.0,
+    # Case 2: zero-drift gamma-blast setup with tight T1 and wide structural SL + runner T2.
+    gamma_signal = AresSignal(
+        SetupType.IV_GATED_BREAKOUT, direction, 25900.0, (25895.0, 25905.0),
+        25900.0 - sign * 24.0, 25900.0 + sign * 15.0, 25900.0 + sign * 70.0,
         'HIGH', [], datetime(2026, 12, 1, 10, 0), 25900, opt_type,
     )
-    row = make_row(
+    gamma_row = make_row(
         strike=25900, delta=0.50, expiry_date='2026-12-03', underlying_spot=25900.0,
-        ce_ltp=105.0, ce_bid=105.0, ce_ask=105.10, ce_gamma=0.0, ce_iv=14.0,
-        pe_ltp=105.0, pe_bid=105.0, pe_ask=105.10, pe_gamma=0.0, pe_iv=14.0,
+        ce_ltp=105.0, ce_bid=105.0, ce_ask=105.10, ce_gamma=0.001, ce_iv=14.0,
+        pe_ltp=105.0, pe_bid=105.0, pe_ask=105.10, pe_gamma=0.001, pe_iv=14.0,
     )
-    at_boundary = build_option_bracket(signal, [row], 100000, TuningConfig())
-    assert at_boundary.is_valid
-    assert at_boundary.rejection_reason is None
-    assert (at_boundary.entry_limit, at_boundary.catastrophic_opt_sl, at_boundary.target_1) == (105.10, 90.00, 112.65)
-
-    # One tick below boundary: t1=112.60 -> reward=7.50 < 7.55 -> INSUFFICIENT_OPTION_RR.
-    below_signal = replace(signal, target_1=25900.0 + sign * 15.2)
-    below_boundary = build_option_bracket(below_signal, [row], 100000, TuningConfig())
-    assert not below_boundary.is_valid
-    assert below_boundary.rejection_reason == 'INSUFFICIENT_OPTION_RR'
-    assert (below_boundary.entry_limit, below_boundary.catastrophic_opt_sl, below_boundary.target_1) == (105.10, 90.00, 112.60)
-
-    attach_options_sizing(below_signal, below_boundary, TuningConfig())
-    assert below_signal.options_sizing_status == 'INVALID_DATA'
+    gamma_bracket = build_option_bracket(gamma_signal, [gamma_row], 100000, TuningConfig())
+    assert gamma_bracket.is_valid
+    assert gamma_bracket.rejection_reason is None
+    assert gamma_bracket.lots > 0
+    assert (gamma_bracket.target_1 - gamma_bracket.entry_limit) < 0.5 * (
+        gamma_bracket.entry_limit - gamma_bracket.catastrophic_opt_sl
+    )
+    attach_options_sizing(gamma_signal, gamma_bracket, TuningConfig())
+    assert gamma_signal.options_sizing_status == 'VALID'

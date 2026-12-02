@@ -2,15 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
-## 2026-12-02 · Reject Favorable Stale-Spot Drift & Inverted Option R:R in `options_math` (TASK-20261202c)
+## 2026-12-02 · Reject Favorable Stale-Spot Drift in `options_math` (TASK-20261202c)
 
-Fixed late favorable-drift quote staleness and inverted option R:R brackets observed in live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger=25614.50`, `SL=25598.50`, `T1=25639.50`):
-- **Missed Favorable Stale-Spot Drift (`#4353`)**: While `fetch_chain` returned at `12:51:41`, chain `underlying_spot` jumped `+17.25 pts` to `25631.75` (`+69%` of the `+25 pt` T1 distance). Because `options_math.build_option_bracket` only checked `adverse_move >= 0.5 * spot_sl_dist`, it anchored option SL to `25598.50` (`193.60 -> 173.75`, `-19.85 pts`) and shrank option T1 (`193.60 -> 197.20`, `+3.60 pts` = `0.18` R:R).
-- **Inverted Option R:R on Sub-Threshold Drift**: Favorable drift `< 0.5 * spot_t1_dist` (e.g., `0.45x`) combined with bid-ask spread and `option_sl_noise_buffer_pts` could still widen option SL beyond `2x` the remaining option T1 reward without rejection.
+Fixed late favorable-drift quote staleness observed in live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger=25614.50`, `SL=25598.50`, `T1=25639.50`):
+- **Missed Favorable Stale-Spot Drift (`#4353`)**: While `fetch_chain` returned at `12:51:41`, chain `underlying_spot` jumped `+17.25 pts` to `25631.75` (`+69%` of the `+25 pt` T1 distance). Because `options_math.build_option_bracket` only checked `adverse_move >= 0.5 * spot_sl_dist`, it anchored option SL to `25598.50` (`193.60 -> 173.75`, `-19.85 pts`) and shrank option T1 (`193.60 -> 197.20`, `+3.60 pts`).
 
 **Decisions & Changes**
-- `options_math.py` (`build_option_bracket`): Extended `INVALID_BRACKET_STALE_SPOT` to also reject when favorable spot drift `>= 0.5 * abs(target_1 - trigger_price)`, and added an `INSUFFICIENT_OPTION_RR` guard after `SL_TOO_TIGHT` rejecting `(t1 - entry) < 0.5 * (entry - sl)` (both evaluated with exact `Decimal` differences to prevent IEEE-754 boundary drift); `attach_options_sizing` maps both rejections to `options_sizing_status = 'INVALID_DATA'`.
-- **Verification**: Added `#4353` regression, symmetric `BULLISH`/`BEARISH` favorable stale-spot (`0.50` / `0.49`), `0.45x`-drift `INSUFFICIENT_OPTION_RR`, and exact `0.5` R:R boundary/one-tick-below tests in `tests/unit/test_options_math.py` (`175 passed` targeted with `92%` branch coverage on `options_math.py` and `0` missing lines/branches in the new guards; full suite `python3 -m pytest tests/ -q` passed `2,956 passed, 9 warnings, 48 subtests passed`).
+- `options_math.py` (`build_option_bracket`): Extended `INVALID_BRACKET_STALE_SPOT` using exact `Decimal` differences (`d_spot`, `d_trig`, `d_sl_dist`, `d_t1_dist`) to reject favorable spot drift `>= 0.5 * abs(target_1 - trigger_price)` alongside adverse drift `>= 0.5 * abs(trigger_price - stop_loss)`; `attach_options_sizing` maps this rejection to `options_sizing_status = 'INVALID_DATA'`. Per `MANM-176` ADR, static option T1 R:R is never rejected so gamma-blast / sub-`0.5x`-drift setups remain tradable.
+- **Verification**: Added `#4353` regression, symmetric `BULLISH`/`BEARISH` favorable stale-spot (`0.50` reject / `0.49` valid bracket pass), and low static option T1 R:R pass tests (`0.45x` drift and zero-drift `IV_GATED_BREAKOUT` setup) in `tests/unit/test_options_math.py` (`184 passed` targeted with `92%` branch coverage on `options_math.py` and `0` missing lines/branches in the stale-spot guard; full suite `python3 -m pytest tests/ -q` passed `2,954 passed, 9 warnings, 48 subtests passed`).
 
 ## 2026-12-02 · Fix Option Accounting Recovery Statement Timeout (`57014`) (TASK-20261202)
 

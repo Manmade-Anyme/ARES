@@ -339,9 +339,6 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
         return replace(bracket, rejection_reason='INVALID_BRACKET_ORDERING')
     if (entry - sl) < max(4.0, 0.08 * entry):
         return replace(bracket, rejection_reason='SL_TOO_TIGHT')
-    d_entry = Decimal(str(entry))
-    if (Decimal(str(t1)) - d_entry) < Decimal('0.5') * (d_entry - Decimal(str(sl))):
-        return replace(bracket, rejection_reason='INSUFFICIENT_OPTION_RR')
     return replace(bracket, is_valid=lots > 0,
                    rejection_reason=(None if lots > 0 else 'NO_AVAILABLE_CAPITAL' if not capital_valid
                                      else 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'))
