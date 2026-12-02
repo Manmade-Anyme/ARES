@@ -131,8 +131,13 @@ class TrendContinuationDetector:
                     state.swing_extreme = min(state.swing_extreme, candle.low)
 
             near_vwap = abs(candle.close - candle.vwap) <= settings.continuation_pullback_vwap_pts
+            # Standing OI walls sit on nearly every 50-pt strike (TASK-20261202b);
+            # exclude them from pullback arming so they don't hijack VWAP retraces
+            # while still enforcing the opposing room_to_run gate in _build_signal.
             near_level = any(
-                abs(lvl.price - candle.close) <= settings.continuation_pullback_vwap_pts for lvl in levels
+                not str(lvl.source).lower().startswith("oi_wall")
+                and abs(lvl.price - candle.close) <= settings.continuation_pullback_vwap_pts
+                for lvl in levels
             )
             if near_vwap or near_level:
                 state.in_pullback = True
