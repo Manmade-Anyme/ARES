@@ -74,8 +74,14 @@ def _option_bracket_fields(signal, *, for_discord=False):
     risk = None
     if _number(capital) != "unavailable" and _number(risk_pct) != "unavailable":
         risk = max(0, float(capital)) * max(0, float(risk_pct)) / 100
+    contract_strike = getattr(bracket, "strike", None)
+    contract_opt_type = getattr(bracket, "option_type", None)
+    contract_prefix = (
+        f"{contract_strike} {contract_opt_type} | "
+        if contract_strike and contract_opt_type else ""
+    )
     fields = [
-        {"name": "📄 Contract", "value": f"{bracket.security_id} | Expiry {bracket.expiry_date}", "inline": True},
+        {"name": "📄 Contract", "value": f"{contract_prefix}{bracket.security_id} | Expiry {bracket.expiry_date}", "inline": True},
         {"name": "✅ Option Entry", "value": f"₹ {_number(bracket.entry_limit)} | LTP: ₹ {_number(signal.option_premium)}", "inline": True},
         {"name": "📊 Option Greeks", "value": f"Δ {_number(greeks.delta, '+.3f')} | Γ {_number(greeks.gamma, '.4f')} | Θ {_number(greeks.theta, '.1f')}/day | Vega {_number(greeks.vega)} | IV {_number(greeks.iv, '.1f')}%", "inline": False},
         {"name": "🎯 Target 1", "value": f"₹ {_number(bracket.target_1)} (Spot: {_number(signal.target_1)})", "inline": True},

@@ -287,3 +287,83 @@ async def test_manual_lifecycle_without_option_quote_does_not_invent_zero_premiu
     description = client.post.call_args.kwargs['json']['embeds'][0]['description']
     assert '₹ unavailable' in description
     assert '₹ 0.00' not in description
+
+
+@pytest.mark.asyncio
+async def test_alert_contract_field_includes_bracket_strike_when_present():
+    """Discord and text alerts must always display the bracket's actual strike alongside security_id."""
+    signal = signal_with_bracket()
+    signal.strike_to_trade = 25600
+    signal.option_type = 'CE'
+    signal.bracket.strike = 25650
+    signal.bracket.option_type = 'CE'
+    signal.bracket.security_id = '42747'
+    signal.bracket.expiry_date = '2026-12-08'
+
+    text_msg = format_signal(signal, 25612.30)
+    assert '25650 CE | 42747 | Expiry 2026-12-08' in text_msg
+
+    client = AsyncMock()
+    client.post.return_value = MagicMock()
+    with patch('alerts.settings.discord_webhook_url', 'http://example.invalid'), patch('httpx.AsyncClient') as factory:
+        factory.return_value.__aenter__.return_value = client
+        assert await send_discord(signal, 25612.30)
+    fields = {field['name']: field['value'] for field in client.post.call_args.kwargs['json']['embeds'][0]['fields']}
+    assert fields['📄 Contract'] == '25650 CE | 42747 | Expiry 2026-12-08'
+
+
+@pytest.mark.asyncio
+async def test_trade_4163_end_to_end_supabase_discord_and_telegram_match_25650_ce():
+    """#4163 regression: bracket strike updates signal, Supabase insert, protection contract, Discord, and Telegram."""
+    from config_profiles import TuningConfig
+    from options_math import attach_options_sizing, build_option_bracket, option_sizing_context
+    from position_manager import PositionManager
+    from storage import Storage
+    import telegram_alerts
+
+    signal = AresSignal(
+        setup_type=SetupType.OI_WALL_REJECTION, direction=Direction.BULLISH,
+        trigger_price=25612.30, entry_zone=(25607.30, 25617.30), stop_loss=25596.30,
+        target_1=25637.30, target_2=25650.00, confidence='MEDIUM',
+        reasons=['Price approached massive OI wall at 25600.0'],
+        timestamp=datetime(2026, 12, 2, 13, 55), strike_to_trade=25600, option_type='CE',
+    )
+    row = {
+        'strike': 25650, 'expiry_date': '2026-12-08', 'underlying_spot': 25612.30,
+        'ce_security_id': '42747', 'ce_ltp': 198.60, 'ce_bid': 198.65, 'ce_ask': 198.85,
+        'ce_delta': 0.50595, 'ce_gamma': 0.00081, 'ce_theta': -19.14819, 'ce_vega': 13.4226, 'ce_iv': 14.70,
+        'pe_security_id': '42748', 'pe_ltp': 200.0, 'pe_bid': 199.5, 'pe_ask': 200.5,
+        'pe_delta': -0.494, 'pe_gamma': 0.00081, 'pe_theta': -19.0, 'pe_vega': 13.4, 'pe_iv': 14.70,
+    }
+    attach_options_sizing(signal, build_option_bracket(signal, [row], 149.38, TuningConfig()), TuningConfig())
+    assert signal.strike_to_trade == 25650
+    assert signal.options_sizing_status == 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'
+
+    sizing = option_sizing_context(signal)
+    assert PositionManager._validated_option_contract(sizing).strike == 25650
+    assert PositionManager._validated_option_reference_contract(sizing, '2026-12-02T08:24:00+00:00')['strike'] == 25650
+
+    inserted = []
+    fake_table = MagicMock()
+    fake_table.insert.side_effect = lambda d: inserted.append(d) or fake_table
+    fake_table.execute.return_value = SimpleNamespace(data=[{'id': 684, 'signal_uuid': str(signal.id)}])
+    fake_sb = MagicMock()
+    fake_sb.table.return_value = fake_table
+    storage = Storage.__new__(Storage)
+    storage.supabase = fake_sb
+    assert await storage.log_signal(signal, 25612.30) is True
+    assert inserted[0]['strike'] == 25650
+    assert inserted[0]['option_type'] == 'CE'
+
+    client = AsyncMock()
+    client.post.return_value = MagicMock()
+    with patch('alerts.settings.discord_webhook_url', 'http://example.invalid'), patch('httpx.AsyncClient') as factory:
+        factory.return_value.__aenter__.return_value = client
+        assert await send_discord(signal, 25612.30)
+    fields = {f['name']: f['value'] for f in client.post.call_args.kwargs['json']['embeds'][0]['fields']}
+    assert fields['⚡ Trade'] == '**25650 CE**'
+    assert fields['📄 Contract'] == '25650 CE | 42747 | Expiry 2026-12-08'
+    assert '198.85' in fields['✅ Option Entry']
+
+    tg = telegram_alerts.format_telegram_signal(signal, 25612.30)
+    assert '<b>25650 CE</b>' in tg
