@@ -2,6 +2,15 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-02 · Fix Option Accounting Recovery Statement Timeout (`57014`) (TASK-20261202)
+
+Resolved live Fly.io `postgrest.exceptions.APIError` `57014` (`canceling statement due to statement timeout`) observed at `10:10:21 IST` during `execution/reference_recovery.py::run_reference_recovery` → `storage.py::list_incomplete_option_accounting`:
+- **Index-Defeating Cast**: Both `list_incomplete_option_accounting` and `sync_option_reference_ml_label` filtered `public.ml_collection` with `m.trade_id::text = t.id::text` (and `m.trade_id::text = p_trade_id::text`), preventing PostgreSQL from using a btree index on `ml_collection(trade_id)` and triggering full sequential scans with `to_jsonb(m)` across growing 1-minute snapshots.
+
+**Decisions & Changes**
+- `migrations/20261202_optimize_option_accounting_recovery.sql`: Created narrow partial indexes `idx_ml_collection_trade_id_not_null` (`public.ml_collection (trade_id) WHERE trade_id IS NOT NULL`) and `idx_trade_analytics_closed_option_trailing` (`public.trade_analytics (exit_timestamp, id)` for closed `one_lot_reference_v1` rows); updated `list_incomplete_option_accounting` and `sync_option_reference_ml_label` to use native `uuid` equality (`m.trade_id = t.id` / `m.trade_id = p_trade_id`).
+- **Verification**: Updated `tests/integration/option_accounting_sql.mjs` to apply the migration twice (idempotency), assert partial index presence, reject `trade_id::text` casts in `pg_proc.prosrc`, and verify via `EXPLAIN (FORMAT JSON)` that the planner selects `idx_ml_collection_trade_id_not_null`. All isolated PostgreSQL integration suites (`option_accounting_sql.mjs`, `option_lifecycle_sql.mjs`, `option_reference_capture_sql.mjs`) and unit tests (`test_reference_recovery.py`, `test_option_accounting_storage.py`, 31 passed) passed. Note: migration must be applied to Supabase SQL Editor after merge.
+
 ## 2026-12-01 · Harden `TREND_CONTINUATION` Opposing-Level Clearance, VWAP Extension & T1 Geometry (TASK-217)
 
 Fixed late-extension pullback chasing, unblocked opposing-wall entries, and `87.5%` T1-to-BE round-trips in `TREND_CONTINUATION` observed in live Supabase data (`n=14`, `57.1%` T1 touch rate yet `-85.15` 1-lot option pts / `-₹5,535` because `7/8` T1 hits reversed to `STOPPED_OUT_AT_BE` and `6/14` hit `25.0 pt` Spot `SL_HIT`):
