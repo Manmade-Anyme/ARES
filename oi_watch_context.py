@@ -51,7 +51,7 @@ def _timestamp(value):
     if not isinstance(value, datetime):
         raise ValueError("watch observation requires a datetime")
     # Existing candle contract uses naive exchange-local timestamps.
-    return (value.replace(tzinfo=IST) if value.tzinfo is None else value).astimezone(IST)
+    return normalize_ist_timestamp(value)
 
 
 def parse_candle_timestamp(value):

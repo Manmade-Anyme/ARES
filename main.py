@@ -902,7 +902,6 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
     option_stop_events = []
     option_quotes = []
     if price_fetcher is not None:
-        from options_candles import IST
         contracts = {}
         quote_contracts = {}
         pending_execution_sids = set()

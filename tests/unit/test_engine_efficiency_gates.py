@@ -15,6 +15,7 @@ from config import settings
 from config_profiles import NON_EXPIRY_CONFIG, SetupLevels
 from engine import AresEngine
 from models import ATMStrikes, AresSignal, SetupType, Direction
+from oi_watch_context import IST
 
 
 class TestEngineEfficiencyGates(unittest.TestCase):
@@ -156,7 +157,7 @@ class TestEngineEfficiencyGates(unittest.TestCase):
 
     def test_clear_cooldown_allows_immediate_next_signal(self):
         # Simulate a signal fired 1 minute ago (cooldown active)
-        self.engine.last_signal_time = datetime.now() - timedelta(minutes=1)
+        self.engine.last_signal_time = datetime.now(IST) - timedelta(minutes=1)
         signal = self._make_signal(stop_loss=23975.0, target_1=24035.0)
         result = self._tick_with(signal)
         self.assertIsNone(result)  # blocked by cooldown
