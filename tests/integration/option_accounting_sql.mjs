@@ -288,9 +288,30 @@ try {
     assert.equal(src.includes('trade_id::text'), false, `${fn} must not cast trade_id to text`);
   }
   await q(`INSERT INTO public.ml_collection(id, trade_id) SELECT g, NULL FROM generate_series(1000, 3000) AS g`);
-  await db.exec('ANALYZE public.ml_collection;');
-  const planJson = JSON.stringify((await q(`EXPLAIN (FORMAT JSON) SELECT 1 FROM public.ml_collection WHERE trade_id = $1`, [id])).rows[0]['QUERY PLAN']);
+  await db.exec('ANALYZE public.ml_collection; ANALYZE public.trade_analytics; ANALYZE public.active_trades;');
+  const planRows = (await q(
+    `EXPLAIN (FORMAT JSON)
+     SELECT a.id FROM public.trade_analytics t JOIN public.active_trades a ON a.id = t.id
+     WHERE a.state IN ('CLOSED', 'STOPPED_OUT') AND t.result_state IS NOT NULL AND t.result_state <> 'OPEN'
+       AND t.market_context->'option_trailing'->>'phase' = 'CLOSED'
+       AND t.market_context->'option_trailing'->>'accounting_formula_version' = 'one_lot_reference_v1'
+       AND (t.pnl_points IS NULL OR NOT EXISTS (
+           SELECT 1 FROM public.ml_collection m
+           WHERE m.trade_id = t.id
+             AND m.trade_outcome = t.result_state
+             AND m.trade_score IS NOT DISTINCT FROM t.score
+             AND m.trade_pnl IS NOT DISTINCT FROM t.pnl_points
+       ))`
+  )).rows[0]['QUERY PLAN'];
+  const planJson = JSON.stringify(planRows);
   assert.equal(planJson.includes('idx_ml_collection_trade_id_not_null'), true, `expected index scan on idx_ml_collection_trade_id_not_null, got: ${planJson}`);
+  const hasMlSeqScan = (node) => Boolean(
+    node && (
+      (node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'ml_collection')
+      || (Array.isArray(node.Plans) && node.Plans.some(hasMlSeqScan))
+    )
+  );
+  assert.equal(hasMlSeqScan(planRows[0].Plan), false, `unexpected Seq Scan on ml_collection in plan: ${planJson}`);
   await db.exec('SET ROLE service_role;');
   await db.exec('RESET ROLE; REVOKE UPDATE ON public.trade_analytics FROM service_role; SET ROLE service_role;');
   assert.equal((await rpc('option_reference_accounting_capabilities', [])).ready, false);

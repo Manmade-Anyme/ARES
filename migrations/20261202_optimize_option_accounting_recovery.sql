@@ -8,7 +8,8 @@
 --   the subquery runs `to_jsonb(m)` inside `NOT EXISTS`, every closed trade forced a
 --   full sequential scan of `ml_collection`.
 --
--- Fix (idempotent, zero data changes):
+-- Fix (idempotent, zero data changes; apply outside 09:15-15:40 IST market hours
+-- since plain CREATE INDEX takes a brief SHARE lock on ml_collection/trade_analytics):
 --   1. Create a narrow partial index on `public.ml_collection (trade_id)` where
 --      `trade_id IS NOT NULL` (only trade-linked snapshots are indexed).
 --   2. Create a partial index on `public.trade_analytics (exit_timestamp, id)` for
