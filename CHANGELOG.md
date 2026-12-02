@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Reject Favorable Stale-Spot Drift in `options_math` (`TASK-20261202c`):**
+  - **Root cause fixed**:
+    - Live trade `#4353` (`2026-12-02 12:50 IST`, BULLISH `trigger 25614.50`, `SL 25598.50`, `T1 25639.50`) waited on `fetch_chain` until `12:51:41` while `underlying_spot` jumped `+17.25 pts` to `25631.75` (`+69%` of T1 distance). `options_math.build_option_bracket` only checked `adverse_move >= 0.5 * spot_sl_dist`, allowing the stale chain to anchor option SL at `25598.50` (`193.60 -> 173.75`, `-19.85 pts`) and shrink option T1 (`193.60 -> 197.20`, `+3.60 pts`).
+  - **Changes**:
+    - `options_math.py` (`build_option_bracket`): Extended `INVALID_BRACKET_STALE_SPOT` using exact `Decimal` differences to also reject favorable spot drift `>= 0.5 * abs(target_1 - trigger_price)` alongside adverse drift `>= 0.5 * abs(trigger_price - stop_loss)` (mapping to `INVALID_DATA` via `attach_options_sizing`), while honoring `MANM-176` ADR by never rejecting low static option T1 R:R when spot drift is `< 0.5 * spot_t1_dist`.
+  - **Tests**: Added `#4353` replay, symmetric `BULLISH`/`BEARISH` favorable stale-spot (`0.50` reject / `0.49` valid bracket pass), and low static option T1 R:R pass tests (`0.45x` drift and zero-drift `IV_GATED_BREAKOUT` setup) in `tests/unit/test_options_math.py` (`184 passed` targeted, `2,954 passed, 48 subtests passed` full suite).
+
 - **Include Standing OI Walls in `LevelFetcher.build_levels` Without 5% 1-Minute Spike Gate (`TASK-20261202b`):**
   - **Root cause fixed**:
     - `fetchers/level_fetcher.py` (`build_levels`) had not been updated since `MANM-154` (Sep 24) and still required `oi_change_pct > settings.oi_wall_min_oi_change_pct` (`5.0%`) on 1-minute snapshot-to-snapshot OI change from `OIFetcher`. Standing 70L–133L OI walls almost never spike `+5%` in a single minute, so `build_levels` dropped ~98% of OI walls (masked on prior days when Spot traded above `PDL`, exposed on `2026-12-02` gap-down below `PDL` where `dist_to_nearest_support` was present in only `3/167` snapshots).
