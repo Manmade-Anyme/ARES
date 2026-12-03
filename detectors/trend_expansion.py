@@ -438,8 +438,12 @@ class TrendExpansionDetector:
                 "regime_score": self._regime_score,
                 "regime_factors": dict(self._regime_factors),
                 "target_2_is_reference": True,
-                "signal_mode": "MANUAL_SIGNAL_REFERENCE",
                 "execution_eligible": bool(settings.trend_expansion_execution_eligible),
+                **(
+                    {}
+                    if settings.trend_expansion_execution_eligible
+                    else {"signal_mode": "MANUAL_SIGNAL_REFERENCE"}
+                ),
             },
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal

@@ -126,7 +126,7 @@ class TuningConfig:
     # Earliest IST wall-clock time (HH:MM) for timezone-aware breakout signals.
     breakout_earliest_signal_ist: str = "09:45"
     # Execution eligibility flag stamped onto FAILED_BREAKOUT signal market_context.
-    failed_breakout_execution_eligible: bool = False
+    failed_breakout_execution_eligible: bool = True
     # TASK-175: stop buffers removed — SL sits exactly at the structural
     # reference (breakout level / wall strike / exhaustion candle extreme).
     # The dead breakout_resistance_proximity field (never read) was dropped.
@@ -178,8 +178,8 @@ class TuningConfig:
     exhaustion_min_wick_ratio: float = 0.30
     # Minimum confluence score (of 4) required to emit EXHAUSTION_REVERSAL.
     exhaustion_min_score: int = 2
-    # Keep EXHAUSTION_REVERSAL shadow-tracked until OOS win rate recovers.
-    exhaustion_execution_eligible: bool = False
+    # Execution eligibility flag stamped onto EXHAUSTION_REVERSAL signal market_context.
+    exhaustion_execution_eligible: bool = True
 
     # Min distance from entry close for a structural level to qualify. Still
     # used by the continuation detector's scoring (opposing-level distance);
@@ -220,7 +220,7 @@ class TuningConfig:
     continuation_max_vwap_extension_pts: float = 55.0
 
     # IV-Gated Dynamic Breakout Detector
-    iv_breakout_enabled: bool = False
+    iv_breakout_enabled: bool = True
     iv_breakout_lookback_candles: int = 25
     iv_breakout_max_base_range_pts: float = 55.0
     iv_breakout_volume_ratio: float = 1.15
@@ -230,10 +230,10 @@ class TuningConfig:
     iv_breakout_min_overhead_room_pts: float = 35.0
     iv_breakout_block_midday_lull: bool = True
     iv_breakout_max_iv_percentile: float = 92.0
-    iv_breakout_execution_eligible: bool = False
+    iv_breakout_execution_eligible: bool = True
 
-    # Gated Trend Expansion strategy (PR #157). Signals are manual spot
-    # references only; no broker entry order is submitted by this detector.
+    # Gated Trend Expansion strategy (PR #157); live execution controlled by
+    # trend_expansion_execution_eligible.
     trend_expansion_enabled: bool = True
     trend_expansion_pdc_extension_pts: float = 70.0
     trend_expansion_range_expansion_pts: float = 85.0
@@ -262,7 +262,7 @@ class TuningConfig:
     trend_expansion_iv_filter_enabled: bool = True
     trend_expansion_reclaim_max_pullback_bars: int = 8
     trend_expansion_reclaim_max_t1_pts: float = 35.0
-    trend_expansion_execution_eligible: bool = False
+    trend_expansion_execution_eligible: bool = True
 
     # Per-setup-type SL / T1 / T2 (TASK-185). Applied centrally in the engine,
     # keyed by SetupType.value. See SetupLevels above. Same table in both

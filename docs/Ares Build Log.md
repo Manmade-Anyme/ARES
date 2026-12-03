@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-03 · Re-Enable Fixed Setups & Unblock Multi-Candle Detector Continuity (TASK-20261203b)
+
+Re-enabled setup types whose strategy bugs were previously fixed in `TASK-211`–`TASK-217` and eliminated multi-candle detector starvation in `AresEngine.tick`:
+- **Disabled Live Gates**: `config_profiles.py` still defaulted `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `False`, while `detectors/trend_expansion.py` unconditionally set `"signal_mode": "MANUAL_SIGNAL_REFERENCE"` (blocked by both `engine.py` and `execution/signal_dispatch.py`).
+- **Detector Starvation Across Cooldown & Preemption**: `AresEngine.tick` skipped `breakout_detector`, `continuation_detector`, and `exhaustion_detector` during `in_cooldown` and skipped `continuation_detector` / `exhaustion_detector` whenever higher-priority detectors (`OI_WALL_REJECTION`, `FAILED_BREAKOUT`, `TREND_EXPANSION_*`) fired.
+
+**Decisions & Changes**
+- `config_profiles.py`: Turned `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `True` on `TuningConfig` (inherited by both profiles).
+- `detectors/trend_expansion.py` & `engine.py`: Omitted `"MANUAL_SIGNAL_REFERENCE"` when `trend_expansion_execution_eligible` is `True` and added an explicit `TREND_EXPANSION_RECLAIM` / `TREND_EXPANSION_BREAKOUT` eligibility branch in `engine.py` (while keeping explicit `MANUAL_SIGNAL_REFERENCE` overrides non-executable).
+- `detectors/continuation.py`, `detectors/exhaustion.py` & `engine.py`: Added `.observe()` paths so `TrendContinuationDetector` regime/pullback state and `ExhaustionDetector` volume/close baselines advance continuously during cooldown and higher-priority preemption without calling `.update()` or leaking signals, alongside advancing `breakout_detector` during cooldown.
+- **Verification**: Updated legacy default-`False` assertions (keeping toggle-off coverage) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full `tests/` suite passed (`2,978 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-03 · Candle-Timestamp Signal Cooldown & Explicit IST Clocks (TASK-20261203)
 
 Resolved two time-handling audit items (`#5` and `#6` from the 2026-12-02 E2E audit):

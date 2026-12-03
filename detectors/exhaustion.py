@@ -1,4 +1,5 @@
 from collections import deque
+from numbers import Real
 from statistics import mean
 from typing import Optional, List
 
@@ -29,6 +30,22 @@ class ExhaustionDetector:
         self._last_session_date = None
         self.calibration_policy = calibration_policy
 
+    def observe(self, candle: OHLCVCandle) -> None:
+        """Record volume/close baselines and handle session boundaries without emitting."""
+        candle_date = candle.timestamp.date() if getattr(candle, "timestamp", None) is not None else None
+        if candle_date is not None and self._last_session_date is not None and candle_date != self._last_session_date:
+            self.volume_history.clear()
+            self.close_history.clear()
+        if candle_date is not None:
+            self._last_session_date = candle_date
+
+        vol = getattr(candle, "volume", None)
+        close = getattr(candle, "close", None)
+        if isinstance(vol, Real) and not isinstance(vol, bool):
+            self.volume_history.append(vol)
+        if isinstance(close, Real) and not isinstance(close, bool):
+            self.close_history.append(close)
+
     def update(self, candle: OHLCVCandle, iv_current: Optional[float], iv_prev: Optional[float], levels: List[ResistanceLevel]) -> Optional[AresSignal]:
         """
         Process the latest candle to determine if an exhaustion reversal pattern has formed.
@@ -42,15 +59,7 @@ class ExhaustionDetector:
         Returns:
             An AresSignal if the exhaustion pattern is detected, otherwise None.
         """
-        candle_date = candle.timestamp.date() if getattr(candle, "timestamp", None) is not None else None
-        if candle_date is not None and self._last_session_date is not None and candle_date != self._last_session_date:
-            self.volume_history.clear()
-            self.close_history.clear()
-        if candle_date is not None:
-            self._last_session_date = candle_date
-
-        self.volume_history.append(candle.volume)
-        self.close_history.append(candle.close)
+        self.observe(candle)
         
         # Need enough history to establish a reliable average volume
         if len(self.volume_history) < settings.exhaustion_min_candles:

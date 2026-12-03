@@ -1,0 +1,292 @@
+"""TDD regressions for enabling fixed setups and unblocking detector continuity (TASK-20261203b)."""
+
+from dataclasses import replace
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from config import settings
+from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
+from detectors.trend_expansion import TrendExpansionDetector
+from engine import AresEngine
+from execution.order_manager import OrderManager
+from execution.signal_dispatch import SignalDispatcher
+from models import ATMStrikes, AresSignal, Direction, OHLCVCandle, OptionRow, ResistanceLevel, SetupType
+from oi_watch_context import IST
+
+
+def _candle(
+    ts: datetime,
+    *,
+    close: float,
+    vwap: float,
+    open_: float | None = None,
+    high: float | None = None,
+    low: float | None = None,
+    volume: int = 100_000,
+) -> OHLCVCandle:
+    o = close - 1.0 if open_ is None else open_
+    return OHLCVCandle(
+        timestamp=ts,
+        open=o,
+        high=max(o, close) + 2.0 if high is None else high,
+        low=min(o, close) - 2.0 if low is None else low,
+        close=close,
+        volume=volume,
+        vwap=vwap,
+    )
+
+
+def _atm(spot: float = 24100.0, iv: float = 13.0) -> ATMStrikes:
+    return ATMStrikes(
+        spot_price=spot,
+        ce=OptionRow(strike=int(round(spot / 50.0) * 50), option_type="CE", ltp=120.0, iv=iv, oi=1_000_000, oi_prev=950_000),
+        pe=OptionRow(strike=int(round(spot / 50.0) * 50), option_type="PE", ltp=115.0, iv=iv, oi=1_000_000, oi_prev=950_000),
+    )
+
+
+def _dummy_signal(setup_type: SetupType, ts: datetime, price: float = 24120.0) -> AresSignal:
+    return AresSignal(
+        setup_type=setup_type,
+        direction=Direction.BULLISH,
+        trigger_price=price,
+        entry_zone=(price - 5.0, price + 5.0),
+        stop_loss=price - 16.0,
+        target_1=price + 24.0,
+        target_2=price + 55.0,
+        confidence="HIGH",
+        reasons=["higher-priority test signal"],
+        timestamp=ts,
+        strike_to_trade=24100,
+        option_type="CE",
+    )
+
+
+def _disable_unrelated_detectors(engine: AresEngine) -> None:
+    engine.oi_wall_detector.update = MagicMock(return_value=None)
+    engine.breakout_detector.update = MagicMock(return_value=None)
+    engine.trend_expansion_detector.update = MagicMock(return_value=None)
+    engine.iv_breakout_detector.update = MagicMock(return_value=None)
+    engine.exhaustion_detector.update = MagicMock(return_value=None)
+
+
+def test_continuation_state_advances_during_cooldown_and_emits_after():
+    """Engine cooldown must advance continuation regime without calling update() or leaking signals."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        # Put engine into active cooldown right through the pullback arming window.
+        engine.last_signal_time = base_ts
+
+        # First 10 regime bars occur inside cooldown (< 10 min elapsed).
+        for m in range(10):
+            ts = base_ts + timedelta(minutes=m)
+            c = _candle(ts, close=24140.0, vwap=24100.0)
+            out = engine.tick(c, [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+            assert out is None
+
+        assert engine.continuation_detector.state is not None
+        assert engine.continuation_detector.state.regime_candles == 10
+        assert engine.continuation_detector.state.armed is False
+
+        # Next 5 regime bars + pullback + 1st resumption clear outside cooldown.
+        for m in range(10, 15):
+            ts = base_ts + timedelta(minutes=m)
+            c = _candle(ts, close=24140.0, vwap=24100.0)
+            assert engine.tick(c, [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+
+        assert engine.continuation_detector.state.armed is True
+
+        pullback = _candle(base_ts + timedelta(minutes=15), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
+        assert engine.tick(pullback, [], _atm(24098.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        assert engine.continuation_detector.state.in_pullback is True
+
+        first_resume = _candle(base_ts + timedelta(minutes=16), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
+        assert engine.tick(first_resume, [], _atm(24110.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+
+        confirm = _candle(base_ts + timedelta(minutes=17), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
+        signal = engine.tick(confirm, [], _atm(24115.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+        assert signal is not None
+        assert signal.setup_type == SetupType.TREND_CONTINUATION
+        assert signal.market_context["execution_eligible"] is True
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_continuation_state_advances_during_higher_priority_preemption():
+    """Higher-priority breakout signal must still advance continuation state via observe() without calling update()."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    engine = AresEngine()
+    engine.oi_wall_detector.update = MagicMock(return_value=None)
+    engine.trend_expansion_detector.update = MagicMock(return_value=None)
+    engine.iv_breakout_detector.update = MagicMock(return_value=None)
+    engine.exhaustion_detector.update = MagicMock(return_value=None)
+    try:
+        t0 = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        engine.breakout_detector.update = MagicMock(return_value=_dummy_signal(SetupType.FAILED_BREAKOUT, t0))
+
+        with patch.object(engine.continuation_detector, "update", wraps=engine.continuation_detector.update) as upd_spy:
+            out = engine.tick(_candle(t0, close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+
+        assert out is not None
+        assert out.setup_type == SetupType.FAILED_BREAKOUT
+        upd_spy.assert_not_called()
+        assert engine.continuation_detector.state is not None
+        assert engine.continuation_detector.state.direction == Direction.BULLISH
+        assert engine.continuation_detector.state.regime_candles == 1
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_continuation_observe_skips_when_disabled():
+    settings.apply_profile(replace(NON_EXPIRY_CONFIG, continuation_enabled=False))
+    engine = AresEngine()
+    engine.oi_wall_detector.update = MagicMock(return_value=None)
+    engine.breakout_detector.update = MagicMock(return_value=None)
+    engine.trend_expansion_detector.update = MagicMock(return_value=None)
+    engine.exhaustion_detector.update = MagicMock(return_value=None)
+    try:
+        t0 = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        engine.last_signal_time = t0
+        engine.tick(_candle(t0 + timedelta(minutes=1), close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+        assert engine.continuation_detector.state is None
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_exhaustion_history_advances_during_cooldown_and_priority_preemption():
+    """ExhaustionDetector keeps rolling volume/close history continuous across cooldown & preemption."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    engine.exhaustion_detector = __import__("detectors.exhaustion", fromlist=["ExhaustionDetector"]).ExhaustionDetector()
+    try:
+        base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        engine.last_signal_time = base_ts
+
+        # 5 cooldown ticks still feed exhaustion history
+        for m in range(5):
+            c = _candle(base_ts + timedelta(minutes=m), close=24100.0 + m, vwap=24100.0, volume=100_000)
+            assert engine.tick(c, [], _atm(24100.0 + m), 0.0, []) is None
+
+        assert len(engine.exhaustion_detector.volume_history) == 5
+        assert len(engine.exhaustion_detector.close_history) == 5
+
+        # Higher-priority breakout tick after cooldown still feeds exhaustion history
+        t_preempt = base_ts + timedelta(minutes=12)
+        engine.breakout_detector.update = MagicMock(return_value=_dummy_signal(SetupType.FAILED_BREAKOUT, t_preempt))
+        preempt_sig = engine.tick(_candle(t_preempt, close=24106.0, vwap=24100.0, volume=120_000), [], _atm(24106.0), 0.0, [])
+        assert preempt_sig is not None
+        assert len(engine.exhaustion_detector.volume_history) == 6
+        assert len(engine.exhaustion_detector.close_history) == 6
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_breakout_detector_advances_during_cooldown_without_emitting():
+    """FailedBreakoutDetector tracks/expires pending breakouts across cooldown without emitting."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    engine = AresEngine()
+    engine.oi_wall_detector.update = MagicMock(return_value=None)
+    engine.trend_expansion_detector.update = MagicMock(return_value=None)
+    engine.continuation_detector.update = MagicMock(return_value=None)
+    engine.iv_breakout_detector.update = MagicMock(return_value=None)
+    engine.exhaustion_detector.update = MagicMock(return_value=None)
+    try:
+        t0 = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        levels = [ResistanceLevel(price=24100.0, source="PDH", strength=3)]
+        c1 = OHLCVCandle(t0, open=24095.0, high=24112.0, low=24092.0, close=24108.0, volume=100_000, vwap=24095.0)
+        engine.tick(c1, [], _atm(24108.0), 0.0, levels)
+        assert engine.breakout_detector.active is not None
+
+        # Cooldown suppresses emission even when a high-score reversal bar resolves the active breakout
+        engine.last_signal_time = t0
+        c2 = OHLCVCandle(t0 + timedelta(minutes=1), open=24108.0, high=24110.0, low=24082.0, close=24085.0, volume=120_000, vwap=24095.0)
+        atm_c2 = ATMStrikes(
+            spot_price=24085.0,
+            ce=OptionRow(strike=24100, option_type="CE", ltp=120.0, iv=13.0, oi=1_150_000, oi_prev=1_000_000),
+            pe=OptionRow(strike=24100, option_type="PE", ltp=115.0, iv=13.0, oi=1_000_000, oi_prev=1_000_000),
+        )
+        assert engine.tick(c2, [], atm_c2, 0.0, levels) is None
+        assert engine.breakout_detector.active is None
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+@pytest.mark.asyncio
+async def test_trend_expansion_enabled_by_default_and_dispatchable():
+    """TREND_EXPANSION signals are execution-eligible and not marked MANUAL_SIGNAL_REFERENCE when enabled."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    try:
+        assert settings.trend_expansion_execution_eligible is True
+        det = TrendExpansionDetector()
+        base_candles = [
+            _candle(
+                datetime(2026, 12, 3, 9, 45) + timedelta(minutes=i),
+                close=24008.0 + i * 6.0,
+                vwap=24100.0,
+                open_=24000.0 + i * 6.0,
+                high=24010.0 + i * 6.0,
+                low=23995.0 + i * 6.0,
+            )
+            for i in range(25)
+        ]
+        det._session_date = base_candles[0].timestamp.date()
+        det._candles = list(base_candles)
+        det._regime_evaluated = True
+        det._regime_factors = {
+            "prior_close_extension": True,
+            "range_expansion": True,
+            "vwap_dispersion": True,
+            "directional_displacement": True,
+        }
+        det._regime_score = 4
+        det._ema9 = 24115.0
+        det._ema20 = 24100.0
+
+        dip = _candle(datetime(2026, 12, 3, 10, 14), close=24096.0, vwap=24100.0, open_=24102.0, high=24104.0, low=24092.0)
+        assert det._check_reclaim(dip, levels=[], allow_signal=True) is None
+
+        reclaim = _candle(datetime(2026, 12, 3, 10, 15), close=24108.0, vwap=24100.0, open_=24095.0, high=24110.0, low=24093.0)
+        sig = det._check_reclaim(reclaim, levels=[], allow_signal=True)
+        assert sig is not None
+        assert sig.market_context["execution_eligible"] is True
+        assert sig.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+
+        # Verify AresEngine keeps execution_eligible=True and SignalDispatcher doesn't reject NON_EXECUTABLE_SETUP
+        engine = AresEngine()
+        engine.oi_wall_detector.update = MagicMock(return_value=None)
+        engine.breakout_detector.update = MagicMock(return_value=None)
+        engine.trend_expansion_detector.update = MagicMock(return_value=sig)
+        engine.continuation_detector.update = MagicMock(return_value=None)
+        engine.iv_breakout_detector.update = MagicMock(return_value=None)
+        engine.exhaustion_detector.update = MagicMock(return_value=None)
+        engine_sig = engine.tick(reclaim, [], _atm(24112.0), 0.0, [], pdh=24200.0, pdl=23950.0, pdc=23980.0)
+        assert engine_sig is not None
+        assert engine_sig.market_context["execution_eligible"] is True
+
+        # With eligibility enabled, dispatcher moves past the NON_EXECUTABLE_SETUP gate (hits missing bracket check next)
+        engine_sig.bracket = None
+        dispatcher = SignalDispatcher(OrderManager(), SimpleNamespace(active_trades=[]))
+        await dispatcher.dispatch(engine_sig, spot=24112.0, full_chain=[])
+        assert engine_sig.trade_binding_status == "ORDER_REJECTED"
+
+        # Disabling trend_expansion_execution_eligible restores MANUAL_SIGNAL_REFERENCE gating
+        settings.apply_profile(replace(NON_EXPIRY_CONFIG, trend_expansion_execution_eligible=False))
+        det._dipped_below_vwap = True
+        det._sweep_low = 24092.0
+        det._sweep_bars = 1
+        disabled_sig = det._check_reclaim(reclaim, levels=[], allow_signal=True)
+        assert disabled_sig is not None
+        assert disabled_sig.market_context["execution_eligible"] is False
+        assert disabled_sig.market_context["signal_mode"] == "MANUAL_SIGNAL_REFERENCE"
+        disabled_sig.bracket = SimpleNamespace(is_valid=True)
+        dispatched = await dispatcher.dispatch(disabled_sig, spot=24112.0, full_chain=[])
+        assert dispatched is False
+        assert disabled_sig.trade_binding_status == "NON_EXECUTABLE_SETUP"
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)

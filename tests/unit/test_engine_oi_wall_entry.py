@@ -175,17 +175,17 @@ class TestEngineOIWallEntry(unittest.TestCase):
         candle = self._make_candle(24070.0)
         atm = self._make_atm(24070.0)
 
-        # Default False stamps execution_eligible=False
-        sig_disabled = self.engine.tick(candle, [], atm, 0.0, [])
-        self.assertIsNotNone(sig_disabled)
-        self.assertIs(sig_disabled.market_context["execution_eligible"], False)
-
-        # Toggling failed_breakout_execution_eligible=True enables execution directly
-        self.engine.clear_cooldown()
-        with patch.object(settings, "failed_breakout_execution_eligible", True):
-            sig_enabled = self.engine.tick(candle, [], atm, 0.0, [])
+        # Default True stamps execution_eligible=True
+        sig_enabled = self.engine.tick(candle, [], atm, 0.0, [])
         self.assertIsNotNone(sig_enabled)
         self.assertIs(sig_enabled.market_context["execution_eligible"], True)
+
+        # Toggling failed_breakout_execution_eligible=False disables execution cleanly
+        self.engine.clear_cooldown()
+        with patch.object(settings, "failed_breakout_execution_eligible", False):
+            sig_disabled = self.engine.tick(candle, [], atm, 0.0, [])
+        self.assertIsNotNone(sig_disabled)
+        self.assertIs(sig_disabled.market_context["execution_eligible"], False)
 
     def test_rr_rejection_acknowledges_rejected_by_rr(self):
         bias = self._make_bias()

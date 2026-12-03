@@ -48,6 +48,23 @@ class TrendContinuationDetector:
         self.state: Optional[ContinuationState] = None
         self.calibration_policy = calibration_policy
 
+    def observe(
+        self,
+        candle: OHLCVCandle,
+        levels: Optional[List[ResistanceLevel]] = None,
+        pdh: Optional[float] = None,
+        pdl: Optional[float] = None,
+    ) -> None:
+        """Advance regime/pullback state on suppressed ticks without emitting signals."""
+        self._step(
+            candle=candle,
+            avg_volume=0.0,
+            levels=levels or [],
+            pdh=pdh,
+            pdl=pdl,
+            allow_signal=False,
+        )
+
     def update(
         self,
         candle: OHLCVCandle,
@@ -72,6 +89,25 @@ class TrendContinuationDetector:
         Returns:
             An AresSignal if a trend-continuation setup resolves, otherwise None.
         """
+        return self._step(
+            candle=candle,
+            avg_volume=avg_volume,
+            levels=levels,
+            pdh=pdh,
+            pdl=pdl,
+            allow_signal=True,
+        )
+
+    def _step(
+        self,
+        candle: OHLCVCandle,
+        avg_volume: float,
+        levels: List[ResistanceLevel],
+        pdh: Optional[float],
+        pdl: Optional[float],
+        *,
+        allow_signal: bool,
+    ) -> Optional[AresSignal]:
         if pdh is None or pdl is None:
             return None
 
@@ -171,6 +207,10 @@ class TrendContinuationDetector:
             # First trend-aligned candle only arms the confirmation gate
             # (TASK-179) -- proves nothing on its own yet.
             state.resume_pending = True
+            return None
+
+        if not allow_signal:
+            self.state = None
             return None
 
         signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume, levels=levels)

@@ -761,7 +761,8 @@ def test_reclaim_rejects_red_breakdown_candle_1360_and_caps_t1_on_green_reclaim(
     assert sig is not None
     assert sig.setup_type == SetupType.TREND_EXPANSION_RECLAIM
     assert sig.target_1 == pytest.approx(26012.0 + settings.trend_expansion_reclaim_max_t1_pts)
-    assert sig.market_context["execution_eligible"] is False
+    assert sig.market_context["execution_eligible"] is True
+    assert sig.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
 
 
 def test_reclaim_resets_stale_sweep_when_regime_or_impulse_invalidates():

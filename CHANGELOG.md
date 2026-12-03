@@ -4,6 +4,17 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Re-Enable Fixed Setups & Unblock Multi-Candle Detector Continuity (`TASK-20261203b`):**
+  - **Root causes fixed**:
+    - After `TASK-211` through `TASK-217` landed hardening fixes for `FAILED_BREAKOUT`, `EXHAUSTION_REVERSAL`, `TREND_EXPANSION_RECLAIM`, `TREND_EXPANSION_BREAKOUT`, and `IV_GATED_BREAKOUT`, live execution remained disabled across `config_profiles.py` (`*_execution_eligible = False` and `iv_breakout_enabled = False`), and `detectors/trend_expansion.py` still unconditionally tagged `"signal_mode": "MANUAL_SIGNAL_REFERENCE"`.
+    - `AresEngine.tick` (`engine.py`) starved multi-candle detectors during active cooldowns and higher-priority signal preemption: `continuation_detector`, `exhaustion_detector`, and `breakout_detector` did not advance state during `in_cooldown`, and `continuation_detector` / `exhaustion_detector` were short-circuited whenever a higher-priority signal (`OI_WALL_REJECTION`, `FAILED_BREAKOUT`, `TREND_EXPANSION_*`) fired.
+  - **Changes**:
+    - `config_profiles.py`: Enabled `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` (`True` by default on `TuningConfig`, inherited by `NON_EXPIRY_CONFIG` and `EXPIRY_CONFIG`).
+    - `detectors/trend_expansion.py`: Stamped `"signal_mode": "MANUAL_SIGNAL_REFERENCE"` only when `settings.trend_expansion_execution_eligible` is `False`; omitted it when `True` so `engine.py` and `SignalDispatcher` accept live `TREND_EXPANSION_*` signals.
+    - `detectors/continuation.py` (`TrendContinuationDetector`) & `detectors/exhaustion.py` (`ExhaustionDetector`): Added `.observe()` methods to keep regime/pullback state and rolling `volume_history` / `close_history` current on suppressed ticks without emitting signals.
+    - `engine.py` (`AresEngine.tick`): Added explicit `TREND_EXPANSION_RECLAIM` / `TREND_EXPANSION_BREAKOUT` `execution_eligible` gating honoring `settings.trend_expansion_execution_eligible` (while still rejecting explicit `MANUAL_SIGNAL_REFERENCE` markers), advanced `breakout_detector`, `continuation_detector.observe`, and `exhaustion_detector.observe` during `in_cooldown`, and updated lower-priority `continuation_detector.observe` / `exhaustion_detector.observe` when preempted by higher-priority signals.
+  - **Tests**: Updated default gate expectations across `test_{config_profiles,breakout,exhaustion,iv_breakout_detector,trend_expansion_detector,engine_oi_wall_entry,task20261201_production_forensics}.py` (preserving toggle-off regressions) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full suite `python3 -m pytest tests/ -q` passed (`2,978 passed, 9 warnings, 59 subtests passed`).
+
 - **Use Candle Timestamp for Signal Cooldown & Explicit IST Clocks (`TASK-20261203`):**
   - **Root causes fixed**:
     - `AresEngine.tick` (`engine.py`) recorded and compared `last_signal_time` against naive local wall-clock `datetime.now()` rather than `candle.timestamp`, causing fast historical replays to apply real-time cooldowns across bars minutes apart and slow polls to shrink effective cooldowns.

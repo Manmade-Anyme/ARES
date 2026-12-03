@@ -808,7 +808,7 @@ def test_iv_breakout_rejects_overhead_resistance_too_close():
         c_bo, avg_volume=1000000, iv_current=13.2, levels=pdh_clear, strike=25300.0
     )
     assert sig_clear is not None
-    assert sig_clear.market_context["execution_eligible"] is False
+    assert sig_clear.market_context["execution_eligible"] is True
 
 
 def test_iv_breakout_rejects_midday_theta_lull():
