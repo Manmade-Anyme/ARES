@@ -77,10 +77,10 @@ hand to confirm the image builds and the app boots:
 fly deploy
 ```
 
-> **This is the last manual deploy you need.** After this, every push to `main`
-> runs the test suite and deploys automatically via
-> [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) — see README
-> section 7.
+> **This is the last manual deploy you need.** PRs and `staging` integration
+> merges run CI tests in [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml);
+> merging a release PR (`staging` → `main`) runs tests and deploys automatically to
+> Fly.io (`ares-xzy-gq`) — see [AGENTS.md](AGENTS.md) and README section 7.
 >
 > Note there is **no market-hours guard**: merging to `main` between 09:15 and
 > 15:30 IST restarts the machine mid-session and resets detector candle buffers.

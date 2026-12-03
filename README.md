@@ -378,7 +378,7 @@ CI additionally enforces 100% statement/branch coverage for `system_one` and exe
 
 Provision runtime credentials on Fly, including the backend service-role and TypeSafe keys for Jev, and apply reviewed database migrations before enabling their features. Fly runtime secrets and GitHub Actions secrets are separate stores.
 
-The [deploy workflow](.github/workflows/deploy.yml) runs tests on PRs and `main`, then permits deployment only from `main`. It uses a runner-local Docker build and retries selected transient Fly deployment failures. Routine deployments should be scheduled outside market hours: restarting clears detector warmup state, although the next successful fetch rebuilds VWAP from session history.
+The [deploy workflow](.github/workflows/deploy.yml) runs tests on PRs, `staging` integration merges, and `main`, then permits Fly deployment only from `main` (see [`AGENTS.md`](AGENTS.md) for the two-stage `feature -> staging -> main` release flow). It uses a runner-local Docker build and retries selected transient Fly deployment failures. Routine deployments should be scheduled outside market hours: restarting clears detector warmup state, although the next successful fetch rebuilds VWAP from session history.
 
 The [weekly ML workflow](.github/workflows/ml_training.yml) performs audited training and publishes promoted artifacts and associated reports. See [DEPLOYMENT.md](DEPLOYMENT.md) for bootstrap, secret stores and scheduler operations.
 
