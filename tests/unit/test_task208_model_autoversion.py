@@ -132,7 +132,7 @@ async def test_discord_startup_and_signal_alert_version_display():
     signal.direction.value = "BULLISH"
     signal.setup_type.value = "EXHAUSTION_REVERSAL"
     signal.confidence = "HIGH"
-    signal.entry_zone = (24000.0, 24010.0)
+    signal.trigger_price = 24005.0
     signal.stop_loss = 23985.0
     signal.target_1 = 24035.0
     signal.target_2 = 24070.0

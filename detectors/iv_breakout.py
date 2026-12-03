@@ -247,10 +247,6 @@ class IVBreakoutDetector:
         # 3. Construct Signal (only lock fired_today after all gates pass)
         self.fired_today = True
         strike_to_trade = int(round(candle.close / settings.strike_interval) * settings.strike_interval)
-        entry_zone = (
-            candle.close - settings.entry_zone_offset_pts,
-            candle.close + settings.entry_zone_offset_pts
-        )
 
         reasons = [
             f"Dynamic Base Breakout past {base_high:.2f} ({lookback}-bar consolidation range: {base_range:.1f} pts)",
@@ -262,7 +258,6 @@ class IVBreakoutDetector:
             setup_type=SetupType.IV_GATED_BREAKOUT,
             direction=Direction.BULLISH,
             trigger_price=candle.close,
-            entry_zone=entry_zone,
             stop_loss=0.0,   # Set centrally by apply_per_type_levels
             target_1=0.0,    # Set centrally by apply_per_type_levels
             target_2=0.0,    # Set centrally by apply_per_type_levels

@@ -2,17 +2,19 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
-## 2026-12-03 · Re-Enable Fixed Setups & Unblock Multi-Candle Detector Continuity (TASK-20261203b)
+## 2026-12-03 · Re-Enable Fixed Setups, Unblock Detector Continuity & Remove `entry_zone` (TASK-20261203b)
 
-Re-enabled setup types whose strategy bugs were previously fixed in `TASK-211`–`TASK-217` and eliminated multi-candle detector starvation in `AresEngine.tick`:
+Re-enabled setup types whose strategy bugs were previously fixed in `TASK-211`–`TASK-217`, eliminated multi-candle detector starvation in `AresEngine.tick`, and removed the 10-point `entry_zone` range in favor of exact `trigger_price` entries:
 - **Disabled Live Gates**: `config_profiles.py` still defaulted `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `False`, while `detectors/trend_expansion.py` unconditionally set `"signal_mode": "MANUAL_SIGNAL_REFERENCE"` (blocked by both `engine.py` and `execution/signal_dispatch.py`).
 - **Detector Starvation Across Cooldown & Preemption**: `AresEngine.tick` skipped `breakout_detector`, `continuation_detector`, and `exhaustion_detector` during `in_cooldown` and skipped `continuation_detector` / `exhaustion_detector` whenever higher-priority detectors (`OI_WALL_REJECTION`, `FAILED_BREAKOUT`, `TREND_EXPANSION_*`) fired.
+- **Artificial 10-pt `entry_zone` Range**: `AresSignal.entry_zone` (`trigger_price ± 5.0` pts) displayed wide entry bands instead of the exact trigger Spot price.
 
 **Decisions & Changes**
-- `config_profiles.py`: Turned `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `True` on `TuningConfig` (inherited by both profiles).
-- `detectors/trend_expansion.py` & `engine.py`: Omitted `"MANUAL_SIGNAL_REFERENCE"` when `trend_expansion_execution_eligible` is `True` and added an explicit `TREND_EXPANSION_RECLAIM` / `TREND_EXPANSION_BREAKOUT` eligibility branch in `engine.py` (while keeping explicit `MANUAL_SIGNAL_REFERENCE` overrides non-executable).
+- `config_profiles.py`: Turned `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `True` on `TuningConfig` (inherited by both profiles), and removed `entry_zone_offset_pts`.
+- `models.py`, `detectors/{oi_wall,continuation,breakout,exhaustion,iv_breakout,trend_expansion}.py`, `alerts.py`, `telegram_alerts.py`, `main.py`: Deleted `AresSignal.entry_zone` and rendered exact `signal.trigger_price` in Discord, Telegram, and console signal output.
+- `detectors/trend_expansion.py` & `engine.py`: Omitted `"MANUAL_SIGNAL_REFERENCE"` when `trend_expansion_execution_eligible` is `True` and handled per-setup eligibility flags via a shared mapping in `AresEngine.tick` (while keeping explicit `MANUAL_SIGNAL_REFERENCE` overrides non-executable).
 - `detectors/continuation.py`, `detectors/exhaustion.py` & `engine.py`: Added `.observe()` paths so `TrendContinuationDetector` regime/pullback state and `ExhaustionDetector` volume/close baselines advance continuously during cooldown and higher-priority preemption without calling `.update()` or leaking signals, alongside advancing `breakout_detector` during cooldown.
-- **Verification**: Updated legacy default-`False` assertions (keeping toggle-off coverage) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full `tests/` suite passed (`2,978 passed, 9 warnings, 59 subtests passed`).
+- **Verification**: Updated legacy default-`False` assertions and `AresSignal` constructors across unit test suites (keeping toggle-off coverage) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full `tests/` suite passed (`2,979 passed, 9 warnings, 59 subtests passed`).
 
 ## 2026-12-03 · Candle-Timestamp Signal Cooldown & Explicit IST Clocks (TASK-20261203)
 

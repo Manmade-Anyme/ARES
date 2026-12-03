@@ -167,7 +167,7 @@ def format_signal(signal: AresSignal, spot: float) -> str:
 ```
    🕒 Time  : {now_ist} IST
    📍 Spot  : {spot:.2f}
-   ✅ Entry : **{signal.entry_zone[0]:.2f} - {signal.entry_zone[1]:.2f}**
+   ✅ Entry : **{signal.trigger_price:.2f}** (Spot Ref)
    🛑 SL    : **{signal.stop_loss:.2f} **(Spot Ref)
    🎯 Target: **T1={signal.target_1:.2f} | T2={signal.target_2:.2f}**
    ⚡ Trade : **{signal.strike_to_trade} {signal.option_type}**
@@ -211,7 +211,7 @@ async def _send_discord_signal_raw(signal: AresSignal, spot: float) -> bool:
         {"name": "📍 Spot", "value": f"**{spot:.2f}**", "inline": True},
         {"name": "⚡ Trade", "value": f"**{signal.strike_to_trade} {signal.option_type}**", "inline": True},
         {"name": "⭐ Confidence", "value": f"**{signal.confidence}**", "inline": True},
-        {"name": "✅ Entry", "value": f"**{signal.entry_zone[0]:.2f} - {signal.entry_zone[1]:.2f}**", "inline": True},
+        {"name": "✅ Entry", "value": f"**{signal.trigger_price:.2f}**", "inline": True},
         {"name": "🛑 SL", "value": sl_value, "inline": True},
         {"name": "🎯 Target", "value": f"**T1={signal.target_1:.2f} | T2={signal.target_2:.2f}**", "inline": True}
     ]

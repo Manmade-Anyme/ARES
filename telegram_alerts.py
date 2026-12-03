@@ -219,7 +219,7 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
             f"📍 <b>Spot:</b> <b>{_esc(_number(spot))}</b> "
             f"⚡ <b>Trade:</b> <b>{_esc(signal.strike_to_trade)} {_esc(signal.option_type)}</b>"
         ),
-        f"✅ <b>Entry:</b> <b>{_esc(_number(signal.entry_zone[0]))} - {_esc(_number(signal.entry_zone[1]))}</b>",
+        f"✅ <b>Entry:</b> <b>{_esc(_number(signal.trigger_price))}</b>",
         f"🛑 <b>SL:</b> {sl_text}",
         f"🎯 <b>Target:</b> <b>T1={_esc(_number(signal.target_1))} | T2={_esc(_number(signal.target_2))}</b>",
     ]

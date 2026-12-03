@@ -71,7 +71,6 @@ def _signal(db_id):
         setup_type=SetupType.OI_WALL_REJECTION,
         direction=Direction.BEARISH,
         trigger_price=24002.0,
-        entry_zone=(24000.0, 24004.0),
         stop_loss=24014.0,
         target_1=23978.0,
         target_2=23920.0,

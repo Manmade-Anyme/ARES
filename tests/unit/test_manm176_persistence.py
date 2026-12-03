@@ -13,7 +13,7 @@ from storage import Storage
 def signal():
     return AresSignal(
         setup_type=SetupType.EXHAUSTION_REVERSAL, direction=Direction.BULLISH,
-        trigger_price=24000, entry_zone=(23995, 24005), stop_loss=23990,
+        trigger_price=24000, stop_loss=23990,
         target_1=24018, target_2=24040, confidence="HIGH", reasons=[],
         timestamp=datetime(2026, 10, 15, 10), strike_to_trade=24000, option_type="CE",
     )

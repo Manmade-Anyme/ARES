@@ -35,7 +35,6 @@ def make_signal(**overrides: Any) -> AresSignal:
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BULLISH,
         trigger_price=24150.25,
-        entry_zone=(24145.0, 24155.0),
         stop_loss=24120.0,
         target_1=24185.0,
         target_2=24220.0,
@@ -122,7 +121,7 @@ class TestFormatters:
         assert text == (
             "🚨 🐂 🟢 <b>#1140 SIGNAL DETECTED</b>\n"
             "🕒 <b>Time:</b> 24-Nov-2026 10:15:00 IST 📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
-            "✅ <b>Entry:</b> <b>24145.00 - 24155.00</b>\n"
+            "✅ <b>Entry:</b> <b>24150.25</b>\n"
             "🛑 <b>SL:</b> <b>24120.00</b>\n"
             "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>"
         )

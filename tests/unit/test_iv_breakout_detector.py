@@ -310,7 +310,6 @@ def test_iv_breakout_buffer_continuity_under_priority_short_circuiting(monkeypat
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BULLISH,
         trigger_price=24375.0,
-        entry_zone=(24370.0, 24380.0),
         stop_loss=24345.0,
         target_1=24410.0,
         target_2=24445.0,

@@ -280,14 +280,12 @@ class TrendContinuationDetector:
         # (TASK-185, apply_per_type_levels). Detectors only classify direction.
         option_type = "CE" if bull else "PE"
 
-        entry_zone = (candle.close - settings.entry_zone_offset_pts, candle.close + settings.entry_zone_offset_pts)
         strike_to_trade = int(round(candle.close / settings.strike_interval) * settings.strike_interval)
 
         signal = AresSignal(
             setup_type=SetupType.TREND_CONTINUATION,
             direction=direction,
             trigger_price=candle.close,
-            entry_zone=entry_zone,
             stop_loss=0.0,      # set by engine.apply_per_type_levels (TASK-185)
             target_1=0.0,       # set by engine.apply_per_type_levels
             target_2=0.0,       # set by engine.apply_per_type_levels

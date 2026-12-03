@@ -70,7 +70,7 @@ def format_signal_console(signal, spot):
     print(f"{color}{B}🚨 {emoji} #{getattr(signal, 'signal_id', '0000')} SIGNAL DETECTED: {signal.setup_type.value} ({signal.direction.value}){RESET}")
     print(f"   {W}Spot  : {spot:.2f}{RESET}")
     print(f"   {W}Trade : {B}{signal.strike_to_trade} {signal.option_type}{RESET}")
-    print(f"   {W}Entry : {G}{signal.entry_zone[0]:.2f} - {signal.entry_zone[1]:.2f}{RESET}")
+    print(f"   {W}Entry : {G}{signal.trigger_price:.2f}{RESET}")
     print(f"   {W}SL    : {R}{signal.stop_loss:.2f} (Spot Ref){RESET}")
     print(f"   {W}Targets: T1={G}{signal.target_1:.2f}{W} | T2={G}{signal.target_2:.2f}{RESET}")
     print(f"   {W}Confidence: {B}{signal.confidence}{RESET}")

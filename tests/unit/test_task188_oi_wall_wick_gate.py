@@ -39,7 +39,6 @@ def _settings(mock_settings):
     mock_settings.oi_wall_wick_rejection_ratio = 0.4
     mock_settings.structural_target_min_distance_pts = 20.0
     mock_settings.strike_interval = 50
-    mock_settings.entry_zone_offset_pts = 5.0
 
 
 CE_WALL_CHAIN = [{

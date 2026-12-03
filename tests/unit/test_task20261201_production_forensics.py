@@ -173,7 +173,6 @@ def _make_signal_obj(
         setup_type=SetupType.OI_WALL_REJECTION,
         direction=direction,
         trigger_price=trigger,
-        entry_zone=(trigger - 5.0, trigger + 5.0),
         stop_loss=sl,
         target_1=t1,
         target_2=t2,

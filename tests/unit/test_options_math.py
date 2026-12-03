@@ -19,7 +19,7 @@ from options_math import (
 
 def make_signal(direction=Direction.BULLISH):
     sign = 1 if direction == Direction.BULLISH else -1
-    return AresSignal(SetupType.FAILED_BREAKOUT, direction, 24000, (23995, 24005),
+    return AresSignal(SetupType.FAILED_BREAKOUT, direction, 24000,
                       24000 - sign * 10, 24000 + sign * 20, 24000 + sign * 40,
                       'HIGH', [], datetime(2026, 10, 15, 10), 24000,
                       'CE' if sign == 1 else 'PE')
@@ -526,7 +526,7 @@ def test_ordering_check_does_not_hide_calculated_prices_or_lots(spot_ordering):
 def test_stale_deep_itm_with_detached_ltp_never_beats_atm_045_055_strike():
     """Regression for Signal #669: deep-ITM 27950 PE with stale LTP and inverted ask must be rejected."""
     signal = AresSignal(
-        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25890.45, (25885, 25895),
+        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25890.45,
         25906.45, 25865.45, 25619.0, 'MEDIUM', [],
         datetime(2026, 11, 26, 12, 53), 25900, 'PE',
     )
@@ -594,7 +594,7 @@ def test_attach_options_sizing_preserves_detector_strike_on_invalid_data():
 def test_trade_4353_favorable_stale_spot_rejects_with_invalid_bracket_stale_spot():
     """Live trade #4353 (2026-12-02 12:50 IST): +17.25pt (+69% of 25pt T1) drift before fetch_chain."""
     signal = AresSignal(
-        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25614.50, (25609.5, 25619.5),
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25614.50,
         25598.50, 25639.50, 25669.50, 'HIGH', [], datetime(2026, 12, 2, 12, 50), 25600, 'CE',
     )
     row = make_row(
@@ -616,7 +616,7 @@ def test_favorable_stale_spot_guard_and_sub_half_boundary(direction):
     opt_type = 'CE' if sign == 1 else 'PE'
     trigger = 25614.55
     signal = AresSignal(
-        SetupType.OI_WALL_REJECTION, direction, trigger, (trigger - 5.0, trigger + 5.0),
+        SetupType.OI_WALL_REJECTION, direction, trigger,
         trigger - sign * 16.0, trigger + sign * 25.10, trigger + sign * 50.10,
         'HIGH', [], datetime(2026, 12, 2, 12, 50), 25600, opt_type,
     )
@@ -643,7 +643,7 @@ def test_favorable_stale_spot_guard_and_sub_half_boundary(direction):
 
     # With sufficient remaining R:R (1:4 spot geometry), 0.49 * spot_t1_dist produces a valid bracket.
     wide_signal = AresSignal(
-        SetupType.FAILED_BREAKOUT, direction, 24000.0, (23995.0, 24005.0),
+        SetupType.FAILED_BREAKOUT, direction, 24000.0,
         24000.0 - sign * 10.0, 24000.0 + sign * 40.0, 24000.0 + sign * 80.0,
         'HIGH', [], datetime(2026, 10, 15, 10), 24000, opt_type,
     )
@@ -662,7 +662,7 @@ def test_low_static_option_t1_rr_is_allowed(direction):
     # Case 1: 0.45x favorable drift (< 0.5 * spot_t1_dist) with (t1 - entry) < 0.5 * (entry - sl).
     trigger = 25614.50
     drift_signal = AresSignal(
-        SetupType.OI_WALL_REJECTION, direction, trigger, (trigger - 5.0, trigger + 5.0),
+        SetupType.OI_WALL_REJECTION, direction, trigger,
         trigger - sign * 16.0, trigger + sign * 25.0, trigger + sign * 50.0,
         'HIGH', [], datetime(2026, 12, 2, 12, 50), 25650, opt_type,
     )
@@ -684,7 +684,7 @@ def test_low_static_option_t1_rr_is_allowed(direction):
 
     # Case 2: zero-drift gamma-blast setup with tight T1 and wide structural SL + runner T2.
     gamma_signal = AresSignal(
-        SetupType.IV_GATED_BREAKOUT, direction, 25900.0, (25895.0, 25905.0),
+        SetupType.IV_GATED_BREAKOUT, direction, 25900.0,
         25900.0 - sign * 24.0, 25900.0 + sign * 15.0, 25900.0 + sign * 70.0,
         'HIGH', [], datetime(2026, 12, 1, 10, 0), 25900, opt_type,
     )
@@ -711,7 +711,7 @@ def test_high_premium_6dte_16pt_spot_sl_not_rejected_as_sl_too_tight(direction):
     opt_type = 'CE' if sign == 1 else 'PE'
     trigger = 25612.30
     signal = AresSignal(
-        SetupType.OI_WALL_REJECTION, direction, trigger, (trigger - 5.0, trigger + 5.0),
+        SetupType.OI_WALL_REJECTION, direction, trigger,
         trigger - sign * 16.0, trigger + sign * 25.0, trigger + sign * 37.70,
         'MEDIUM', [], datetime(2026, 12, 2, 13, 55), 25600, opt_type,
     )
@@ -742,7 +742,7 @@ def test_sl_too_tight_8pt_cap_boundary_on_high_premium():
         ce_ltp=200.0, ce_bid=199.90, ce_ask=200.0, ce_gamma=0.0, ce_iv=14.0,
     )
     ok_sig = AresSignal(
-        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25650.0, (25645.0, 25655.0),
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25650.0,
         25650.0 - 9.8, 25675.0, 25700.0, 'HIGH', [], datetime(2026, 12, 2, 13, 55), 25650, 'CE',
     )
     ok_bracket = build_option_bracket(ok_sig, [row], 100000.0, TuningConfig())

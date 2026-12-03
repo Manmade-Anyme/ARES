@@ -126,7 +126,6 @@ class TestEngineOIWallEntry(unittest.TestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BEARISH,
             trigger_price=24070.0,
-            entry_zone=(24065.0, 24075.0),
             stop_loss=24086.0,
             target_1=24035.0,
             target_2=24000.0,
@@ -158,7 +157,6 @@ class TestEngineOIWallEntry(unittest.TestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BEARISH,
             trigger_price=24070.0,
-            entry_zone=(24065.0, 24075.0),
             stop_loss=24086.0,
             target_1=24048.0,
             target_2=24015.0,
@@ -203,7 +201,6 @@ class TestEngineOIWallEntry(unittest.TestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BEARISH,
             trigger_price=24075.0,
-            entry_zone=(24070.0, 24080.0),
             stop_loss=24150.0,   # Risk = 75 pts
             target_1=24055.0,    # Reward = 20 pts -> R:R < 1.0
             target_2=24020.0,

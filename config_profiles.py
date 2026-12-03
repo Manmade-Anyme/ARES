@@ -273,7 +273,6 @@ class TuningConfig:
 
     # Zones (T1/T2 distances now live per setup type in per_type_levels above)
     strike_interval: int = 50
-    entry_zone_offset_pts: float = 5.0
     level_scan_range: float = 500.0
 
     # Options lot sizing calculations

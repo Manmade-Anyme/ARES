@@ -220,7 +220,7 @@ async def test_reference_enrollment_is_independent_of_option_atr(monkeypatch):
     )))
     signal = AresSignal(
         setup_type=SetupType.FAILED_BREAKOUT, direction=Direction.BEARISH,
-        trigger_price=22800.0, entry_zone=(22795.0, 22805.0),
+        trigger_price=22800.0,
         stop_loss=22825.0, target_1=22770.0, target_2=22740.0,
         confidence="HIGH", reasons=["test"],
         timestamp=datetime(2026, 10, 30, 9, 20, tzinfo=IST),

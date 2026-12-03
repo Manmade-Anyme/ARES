@@ -52,7 +52,6 @@ def _dummy_signal(setup_type: SetupType, ts: datetime, price: float = 24120.0) -
         setup_type=setup_type,
         direction=Direction.BULLISH,
         trigger_price=price,
-        entry_zone=(price - 5.0, price + 5.0),
         stop_loss=price - 16.0,
         target_1=price + 24.0,
         target_2=price + 55.0,
@@ -290,3 +289,48 @@ async def test_trend_expansion_enabled_by_default_and_dispatchable():
         assert disabled_sig.trade_binding_status == "NON_EXECUTABLE_SETUP"
     finally:
         settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+@pytest.mark.asyncio
+async def test_exact_signal_entry_replaces_entry_zone_everywhere(capsys):
+    """AresSignal, config profiles, Discord, Telegram, and CLI print exact trigger_price with no entry_zone."""
+    from unittest.mock import AsyncMock
+    import alerts
+    import main
+    import telegram_alerts
+
+    assert "entry_zone" not in AresSignal.__dataclass_fields__
+    assert not hasattr(NON_EXPIRY_CONFIG, "entry_zone_offset_pts")
+    assert not hasattr(EXPIRY_CONFIG, "entry_zone_offset_pts")
+
+    t0 = datetime(2026, 12, 3, 11, 40, tzinfo=IST)
+    sig = _dummy_signal(SetupType.OI_WALL_REJECTION, t0, price=25586.20)
+    assert not hasattr(sig, "entry_zone")
+
+    main.format_signal_console(sig, spot=25586.20)
+    cli_out = capsys.readouterr().out
+    assert "Entry : " in cli_out
+    assert "25586.20" in cli_out
+    assert "25581.20" not in cli_out
+    assert "25591.20" not in cli_out
+
+    text_msg = alerts.format_signal(sig, spot=25586.20)
+    assert "✅ Entry : **25586.20** (Spot Ref)" in text_msg
+
+    tg_msg = telegram_alerts.format_telegram_signal(sig, spot=25586.20, now=t0)
+    assert "✅ <b>Entry:</b> <b>25586.20</b>" in tg_msg
+
+    mock_client = AsyncMock()
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_client.post.return_value = mock_response
+    with patch("alerts.settings.discord_webhook_url", "http://discord.invalid"), \
+         patch("httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value = mock_client
+        sent = await alerts._send_discord_signal_raw(sig, spot=25586.20)
+    assert sent is True
+    fields = {
+        f["name"]: f["value"]
+        for f in mock_client.post.call_args.kwargs["json"]["embeds"][0]["fields"]
+    }
+    assert fields["✅ Entry"] == "**25586.20**"

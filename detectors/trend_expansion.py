@@ -418,10 +418,6 @@ class TrendExpansionDetector:
             setup_type=setup_type,
             direction=Direction.BULLISH,
             trigger_price=candle.close,
-            entry_zone=(
-                candle.close - settings.entry_zone_offset_pts,
-                candle.close + settings.entry_zone_offset_pts,
-            ),
             stop_loss=stop_loss,
             target_1=target_1,
             target_2=target_2,
