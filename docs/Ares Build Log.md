@@ -11,10 +11,10 @@ Re-enabled setup types whose strategy bugs were previously fixed in `TASK-211`â€
 
 **Decisions & Changes**
 - `config_profiles.py`: Turned `failed_breakout_execution_eligible`, `exhaustion_execution_eligible`, `iv_breakout_enabled`, `iv_breakout_execution_eligible`, and `trend_expansion_execution_eligible` to `True` on `TuningConfig` (inherited by both profiles), and removed `entry_zone_offset_pts`.
-- `models.py`, `detectors/{oi_wall,continuation,breakout,exhaustion,iv_breakout,trend_expansion}.py`, `alerts.py`, `telegram_alerts.py`, `main.py`: Deleted `AresSignal.entry_zone` and rendered exact `signal.trigger_price` in Discord, Telegram, and console signal output.
+- `models.py`, `detectors/{oi_wall,continuation,breakout,exhaustion,iv_breakout,trend_expansion}.py`, `alerts.py`, `telegram_alerts.py`, `main.py`: Deleted `AresSignal.entry_zone` and rendered exact `signal.trigger_price` (with `_number()` fallback safety) in Discord, Telegram, and console signal output.
 - `detectors/trend_expansion.py` & `engine.py`: Omitted `"MANUAL_SIGNAL_REFERENCE"` when `trend_expansion_execution_eligible` is `True` and handled per-setup eligibility flags via a shared mapping in `AresEngine.tick` (while keeping explicit `MANUAL_SIGNAL_REFERENCE` overrides non-executable).
-- `detectors/continuation.py`, `detectors/exhaustion.py` & `engine.py`: Added `.observe()` paths so `TrendContinuationDetector` regime/pullback state and `ExhaustionDetector` volume/close baselines advance continuously during cooldown and higher-priority preemption without calling `.update()` or leaking signals, alongside advancing `breakout_detector` during cooldown.
-- **Verification**: Updated legacy default-`False` assertions and `AresSignal` constructors across unit test suites (keeping toggle-off coverage) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full `tests/` suite passed (`2,979 passed, 9 warnings, 59 subtests passed`).
+- `detectors/continuation.py`, `detectors/exhaustion.py` & `engine.py`: Added `.observe()` paths so `TrendContinuationDetector` regime/pullback state (preserving `armed` regime on suppressed 2-bar resumes) and `ExhaustionDetector` volume/close baselines advance continuously during cooldown, pre-`09:45` warmup (via shared `_warm_detectors_without_signal`), and higher-priority preemption without calling `.update()` or leaking signals.
+- **Verification**: Updated legacy default-`False` assertions and `AresSignal` constructors across unit test suites (keeping toggle-off coverage) and added `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; full `tests/` suite passed (`2,982 passed, 9 warnings, 59 subtests passed`).
 
 ## 2026-12-03 Â· Candle-Timestamp Signal Cooldown & Explicit IST Clocks (TASK-20261203)
 

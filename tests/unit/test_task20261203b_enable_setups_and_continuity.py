@@ -334,3 +334,118 @@ async def test_exact_signal_entry_replaces_entry_zone_everywhere(capsys):
         for f in mock_client.post.call_args.kwargs["json"]["embeds"][0]["fields"]
     }
     assert fields["✅ Entry"] == "**25586.20**"
+
+
+def test_suppressed_continuation_confirm_preserves_armed_regime_in_cooldown():
+    """Blocked 2-bar resume inside cooldown resets only pullback sub-state, keeping armed trend alive."""
+    settings.apply_profile(NON_EXPIRY_CONFIG)
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        for m in range(15):
+            ts = base_ts + timedelta(minutes=m)
+            assert engine.tick(_candle(ts, close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        assert engine.continuation_detector.state.armed is True
+
+        # Start cooldown right as pullback + 2-bar resume completes while still in cooldown
+        engine.last_signal_time = base_ts + timedelta(minutes=14)
+        pullback = _candle(base_ts + timedelta(minutes=15), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
+        resume_1 = _candle(base_ts + timedelta(minutes=16), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
+        resume_2 = _candle(base_ts + timedelta(minutes=17), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
+        for c in (pullback, resume_1, resume_2):
+            assert engine.tick(c, [], _atm(c.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+
+        state = engine.continuation_detector.state
+        assert state is not None
+        assert state.armed is True
+        assert state.regime_candles == 15
+        assert state.in_pullback is False
+        assert state.pullback_candles == 0
+        assert state.resume_pending is False
+
+        # Once cooldown clears (10m after 10:14 -> 10:24), next pullback fires immediately without re-arming 15 bars
+        t_clear = base_ts + timedelta(minutes=24)
+        pb2 = _candle(t_clear, close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
+        r2_1 = _candle(t_clear + timedelta(minutes=1), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
+        r2_2 = _candle(t_clear + timedelta(minutes=2), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
+        assert engine.tick(pb2, [], _atm(pb2.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        assert engine.tick(r2_1, [], _atm(r2_1.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        sig = engine.tick(r2_2, [], _atm(r2_2.close), 0.0, [], pdh=24200.0, pdl=24000.0)
+        assert sig is not None
+        assert sig.setup_type == SetupType.TREND_CONTINUATION
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0945():
+    """Expiry continuation completing before 09:45 uses observe() and keeps armed regime intact at 09:45."""
+    settings.apply_profile(EXPIRY_CONFIG)
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        start = datetime(2026, 12, 8, 9, 30, tzinfo=IST)  # Tuesday expiry
+        # 10 regime + 1 pullback + 2 resume = 13 bars (09:30..09:42 < 09:45 IST)
+        bars = [
+            _candle(start + timedelta(minutes=m), close=24140.0, vwap=24100.0)
+            for m in range(10)
+        ] + [
+            _candle(start + timedelta(minutes=10), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0),
+            _candle(start + timedelta(minutes=11), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000),
+            _candle(start + timedelta(minutes=12), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000),
+        ]
+        with patch.object(engine.continuation_detector, "update", wraps=engine.continuation_detector.update) as upd_spy:
+            for c in bars:
+                assert engine.tick(c, [], _atm(c.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        upd_spy.assert_not_called()
+
+        state = engine.continuation_detector.state
+        assert state is not None
+        assert state.armed is True
+        assert state.in_pullback is False
+        assert state.resume_pending is False
+
+        # First pullback at 09:45 fires immediately without spending another 10 bars
+        t_open = datetime(2026, 12, 8, 9, 45, tzinfo=IST)
+        pb = _candle(t_open, close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
+        r1 = _candle(t_open + timedelta(minutes=1), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
+        r2 = _candle(t_open + timedelta(minutes=2), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
+        assert engine.tick(pb, [], _atm(pb.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        assert engine.tick(r1, [], _atm(r1.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        sig = engine.tick(r2, [], _atm(r2.close), 0.0, [], pdh=24200.0, pdl=24000.0)
+        assert sig is not None
+        assert sig.setup_type == SetupType.TREND_CONTINUATION
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+@pytest.mark.asyncio
+async def test_alert_and_console_formatters_survive_non_numeric_trigger_price(capsys):
+    """Discord and console formatters render 'unavailable' instead of crashing on None/NaN trigger_price."""
+    from unittest.mock import AsyncMock
+    import alerts
+    import main
+
+    t0 = datetime(2026, 12, 3, 12, 0, tzinfo=IST)
+    sig = _dummy_signal(SetupType.FAILED_BREAKOUT, t0, price=24120.0)
+    sig.trigger_price = None  # Simulate malformed/partial payload
+
+    main.format_signal_console(sig, spot=24120.0)
+    assert "Entry : " in capsys.readouterr().out
+
+    text_msg = alerts.format_signal(sig, spot=24120.0)
+    assert "✅ Entry : **unavailable** (Spot Ref)" in text_msg
+
+    mock_client = AsyncMock()
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_client.post.return_value = mock_response
+    with patch("alerts.settings.discord_webhook_url", "http://discord.invalid"), \
+         patch("httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value = mock_client
+        assert await alerts._send_discord_signal_raw(sig, spot=24120.0) is True
+    fields = {
+        f["name"]: f["value"]
+        for f in mock_client.post.call_args.kwargs["json"]["embeds"][0]["fields"]
+    }
+    assert fields["✅ Entry"] == "**unavailable**"

@@ -20,7 +20,7 @@ from config import settings, detector_names, SESSION_DISPLAY
 from oi_watch_context import IST
 from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
 from detectors.expiry_detector import is_expiry_day_from_api, is_expiry_day_simple, days_to_expiry
-from alerts import send_discord, send_startup_alert, send_error_alert, dispatch_oi_wall_watch_alerts
+from alerts import _number, send_discord, send_startup_alert, send_error_alert, dispatch_oi_wall_watch_alerts
 from reports import (
     send_performance_report,
     is_last_trading_day_of_month,
@@ -70,7 +70,7 @@ def format_signal_console(signal, spot):
     print(f"{color}{B}🚨 {emoji} #{getattr(signal, 'signal_id', '0000')} SIGNAL DETECTED: {signal.setup_type.value} ({signal.direction.value}){RESET}")
     print(f"   {W}Spot  : {spot:.2f}{RESET}")
     print(f"   {W}Trade : {B}{signal.strike_to_trade} {signal.option_type}{RESET}")
-    print(f"   {W}Entry : {G}{signal.trigger_price:.2f}{RESET}")
+    print(f"   {W}Entry : {G}{_number(signal.trigger_price)}{RESET}")
     print(f"   {W}SL    : {R}{signal.stop_loss:.2f} (Spot Ref){RESET}")
     print(f"   {W}Targets: T1={G}{signal.target_1:.2f}{W} | T2={G}{signal.target_2:.2f}{RESET}")
     print(f"   {W}Confidence: {B}{signal.confidence}{RESET}")

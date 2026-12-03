@@ -210,7 +210,11 @@ class TrendContinuationDetector:
             return None
 
         if not allow_signal:
-            self.state = None
+            # Keep armed trend regime alive; only drop the suppressed pullback attempt.
+            state.in_pullback = False
+            state.pullback_candles = 0
+            state.pullback_extreme = 0.0
+            state.resume_pending = False
             return None
 
         signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume, levels=levels)

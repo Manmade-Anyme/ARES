@@ -277,7 +277,6 @@ class AresEngine:
                 avg_volume=avg_volume,
                 iv_change_pct=iv_change_pct,
                 atm=atm,
-                iv_prev=iv_prev,
                 levels=levels,
                 pdh=pdh,
                 pdl=pdl,
@@ -290,34 +289,16 @@ class AresEngine:
             return None
 
         if in_cooldown:
-            self.breakout_detector.update(
+            self._warm_detectors_without_signal(
                 candle=candle,
                 avg_volume=avg_volume,
                 iv_change_pct=iv_change_pct,
-                atm_ce_oi=atm.ce.oi if (atm and atm.ce) else None,
-                atm_ce_oi_prev=atm.ce.oi_prev if (atm and atm.ce) else None,
-                atm_pe_oi=atm.pe.oi if (atm and atm.pe) else None,
-                atm_pe_oi_prev=atm.pe.oi_prev if (atm and atm.pe) else None,
+                atm=atm,
                 levels=levels,
+                pdh=pdh,
+                pdl=pdl,
+                pdc=pdc,
             )
-            if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle):
-                self.trend_expansion_detector.update(
-                    candle=candle,
-                    pdc=pdc,
-                    pdl=pdl,
-                    levels=levels,
-                    allow_signal=False,
-                    iv_current=atm.ce.iv if (atm and atm.ce) else None,
-                    strike=atm.ce.strike if (atm and atm.ce) else None,
-                )
-            if settings.continuation_enabled:
-                self.continuation_detector.observe(
-                    candle=candle,
-                    levels=levels,
-                    pdh=pdh,
-                    pdl=pdl,
-                )
-            self.exhaustion_detector.observe(candle)
             if oi_wall_decision.status == "QUALIFIED":
                 ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "SUPPRESSED_BY_COOLDOWN")
                 self._release_terminal_oi_wall(ack)
@@ -481,13 +462,12 @@ class AresEngine:
         avg_volume: float,
         iv_change_pct: Optional[float],
         atm: ATMStrikes,
-        iv_prev: Optional[float],
         levels: List[ResistanceLevel],
         pdh: Optional[float],
         pdl: Optional[float],
         pdc: Optional[float],
     ) -> None:
-        """Advance detector buffers and state during the opening warmup window without emitting."""
+        """Advance detector buffers and state during warmup/cooldown without emitting."""
         self.breakout_detector.update(
             candle=candle,
             avg_volume=avg_volume,
@@ -509,19 +489,13 @@ class AresEngine:
                 strike=atm.ce.strike if (atm and atm.ce) else None,
             )
         if settings.continuation_enabled:
-            self.continuation_detector.update(
+            self.continuation_detector.observe(
                 candle=candle,
-                avg_volume=avg_volume,
                 levels=levels,
                 pdh=pdh,
                 pdl=pdl,
             )
-        self.exhaustion_detector.update(
-            candle=candle,
-            iv_current=atm.ce.iv if (atm and atm.ce) else None,
-            iv_prev=iv_prev,
-            levels=levels,
-        )
+        self.exhaustion_detector.observe(candle)
 
     def clear_cooldown(self) -> None:
         """
