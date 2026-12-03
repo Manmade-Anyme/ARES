@@ -33,7 +33,7 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.poll_interval_seconds == NON_EXPIRY_CONFIG.poll_interval_seconds
         assert EXPIRY_CONFIG.candle_buffer_size == NON_EXPIRY_CONFIG.candle_buffer_size
         assert EXPIRY_CONFIG.strike_interval == NON_EXPIRY_CONFIG.strike_interval
-        assert EXPIRY_CONFIG.entry_zone_offset_pts == NON_EXPIRY_CONFIG.entry_zone_offset_pts
+        assert not hasattr(EXPIRY_CONFIG, "entry_zone_offset_pts")
         assert EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == NON_EXPIRY_CONFIG.oi_wall_arm_min_oi_change_pct == 1.0
         assert EXPIRY_CONFIG.oi_wall_proximity_window_pts == NON_EXPIRY_CONFIG.oi_wall_proximity_window_pts == 65.0
 
@@ -69,7 +69,11 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.exhaustion_min_extension_pts == 30.0
         assert EXPIRY_CONFIG.exhaustion_min_wick_ratio == 0.30
         assert EXPIRY_CONFIG.exhaustion_min_score == 2
-        assert EXPIRY_CONFIG.exhaustion_execution_eligible is False
+        assert EXPIRY_CONFIG.exhaustion_execution_eligible is True
+        assert EXPIRY_CONFIG.failed_breakout_execution_eligible is True
+        assert EXPIRY_CONFIG.iv_breakout_enabled is True
+        assert EXPIRY_CONFIG.iv_breakout_execution_eligible is True
+        assert EXPIRY_CONFIG.trend_expansion_execution_eligible is True
 
     def test_non_expiry_profile_values(self):
         """Spot-check specific non-expiry profile values."""
@@ -92,7 +96,11 @@ class TestTuningConfig:
         assert NON_EXPIRY_CONFIG.exhaustion_min_extension_pts == 30.0
         assert NON_EXPIRY_CONFIG.exhaustion_min_wick_ratio == 0.30
         assert NON_EXPIRY_CONFIG.exhaustion_min_score == 2
-        assert NON_EXPIRY_CONFIG.exhaustion_execution_eligible is False
+        assert NON_EXPIRY_CONFIG.exhaustion_execution_eligible is True
+        assert NON_EXPIRY_CONFIG.failed_breakout_execution_eligible is True
+        assert NON_EXPIRY_CONFIG.iv_breakout_enabled is True
+        assert NON_EXPIRY_CONFIG.iv_breakout_execution_eligible is True
+        assert NON_EXPIRY_CONFIG.trend_expansion_execution_eligible is True
         assert NON_EXPIRY_CONFIG.level_scan_range == 500.0
 
     def test_oi_wall_watchlist_alert_enabled_in_both_profiles(self):

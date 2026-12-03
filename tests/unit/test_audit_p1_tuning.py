@@ -191,7 +191,6 @@ class TestSuppressionFiltersRemoved(unittest.TestCase):
             setup_type=setup_type,
             direction=direction,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=stop_loss,
             target_1=target_1,
             target_2=target_2,

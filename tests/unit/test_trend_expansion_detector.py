@@ -267,7 +267,6 @@ def test_dynamic_trend_expansion_levels_are_not_overwritten_by_profile():
         setup_type=SetupType.TREND_EXPANSION_BREAKOUT,
         direction=Direction.BULLISH,
         trigger_price=100.0,
-        entry_zone=(95.0, 105.0),
         stop_loss=70.0,
         target_1=135.0,
         target_2=170.0,
@@ -291,7 +290,6 @@ def test_engine_wires_trend_expansion_before_continuation():
         setup_type=SetupType.TREND_EXPANSION_RECLAIM,
         direction=Direction.BULLISH,
         trigger_price=100.0,
-        entry_zone=(95.0, 105.0),
         stop_loss=70.0,
         target_1=130.0,
         target_2=160.0,
@@ -761,7 +759,8 @@ def test_reclaim_rejects_red_breakdown_candle_1360_and_caps_t1_on_green_reclaim(
     assert sig is not None
     assert sig.setup_type == SetupType.TREND_EXPANSION_RECLAIM
     assert sig.target_1 == pytest.approx(26012.0 + settings.trend_expansion_reclaim_max_t1_pts)
-    assert sig.market_context["execution_eligible"] is False
+    assert sig.market_context["execution_eligible"] is True
+    assert sig.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
 
 
 def test_reclaim_resets_stale_sweep_when_regime_or_impulse_invalidates():
@@ -906,7 +905,6 @@ async def test_dispatcher_rejects_manual_signal_reference_without_execution_elig
         setup_type=SetupType.TREND_EXPANSION_RECLAIM,
         direction=Direction.BULLISH,
         trigger_price=26012.0,
-        entry_zone=(26007.0, 26017.0),
         stop_loss=25987.0,
         target_1=26047.0,
         target_2=26082.0,

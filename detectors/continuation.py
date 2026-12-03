@@ -48,6 +48,23 @@ class TrendContinuationDetector:
         self.state: Optional[ContinuationState] = None
         self.calibration_policy = calibration_policy
 
+    def observe(
+        self,
+        candle: OHLCVCandle,
+        levels: Optional[List[ResistanceLevel]] = None,
+        pdh: Optional[float] = None,
+        pdl: Optional[float] = None,
+    ) -> None:
+        """Advance regime/pullback state on suppressed ticks without emitting signals."""
+        self._step(
+            candle=candle,
+            avg_volume=0.0,
+            levels=levels or [],
+            pdh=pdh,
+            pdl=pdl,
+            allow_signal=False,
+        )
+
     def update(
         self,
         candle: OHLCVCandle,
@@ -72,6 +89,25 @@ class TrendContinuationDetector:
         Returns:
             An AresSignal if a trend-continuation setup resolves, otherwise None.
         """
+        return self._step(
+            candle=candle,
+            avg_volume=avg_volume,
+            levels=levels,
+            pdh=pdh,
+            pdl=pdl,
+            allow_signal=True,
+        )
+
+    def _step(
+        self,
+        candle: OHLCVCandle,
+        avg_volume: float,
+        levels: List[ResistanceLevel],
+        pdh: Optional[float],
+        pdl: Optional[float],
+        *,
+        allow_signal: bool,
+    ) -> Optional[AresSignal]:
         if pdh is None or pdl is None:
             return None
 
@@ -173,6 +209,14 @@ class TrendContinuationDetector:
             state.resume_pending = True
             return None
 
+        if not allow_signal:
+            # Keep armed trend regime alive; only drop the suppressed pullback attempt.
+            state.in_pullback = False
+            state.pullback_candles = 0
+            state.pullback_extreme = 0.0
+            state.resume_pending = False
+            return None
+
         signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume, levels=levels)
         self.state = None  # Reset after resolving, win or under-score
         return signal
@@ -240,14 +284,12 @@ class TrendContinuationDetector:
         # (TASK-185, apply_per_type_levels). Detectors only classify direction.
         option_type = "CE" if bull else "PE"
 
-        entry_zone = (candle.close - settings.entry_zone_offset_pts, candle.close + settings.entry_zone_offset_pts)
         strike_to_trade = int(round(candle.close / settings.strike_interval) * settings.strike_interval)
 
         signal = AresSignal(
             setup_type=SetupType.TREND_CONTINUATION,
             direction=direction,
             trigger_price=candle.close,
-            entry_zone=entry_zone,
             stop_loss=0.0,      # set by engine.apply_per_type_levels (TASK-185)
             target_1=0.0,       # set by engine.apply_per_type_levels
             target_2=0.0,       # set by engine.apply_per_type_levels

@@ -41,7 +41,6 @@ def _signal(ts: datetime) -> AresSignal:
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BEARISH,
         trigger_price=24045.0,
-        entry_zone=(24040.0, 24050.0),
         stop_loss=24065.0,
         target_1=24015.0,
         target_2=23980.0,

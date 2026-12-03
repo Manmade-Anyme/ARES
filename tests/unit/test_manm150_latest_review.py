@@ -18,7 +18,6 @@ def _signal() -> AresSignal:
         setup_type=SetupType.OI_WALL_REJECTION,
         direction=Direction.BULLISH,
         trigger_price=24000.0,
-        entry_zone=(23990.0, 24010.0),
         stop_loss=23975.0,
         target_1=24050.0,
         target_2=24100.0,

@@ -52,7 +52,7 @@ async def test_t2_touch_without_marker_time_does_not_invent_touch_timestamp():
 def signal_with_bracket():
     signal = AresSignal(
         setup_type=SetupType.FAILED_BREAKOUT, direction=Direction.BULLISH,
-        trigger_price=24000, entry_zone=(23999, 24001), stop_loss=23990,
+        trigger_price=24000, stop_loss=23990,
         target_1=24018, target_2=24040, confidence="HIGH", reasons=["Confirmed"],
         timestamp=datetime.now(), strike_to_trade=24000, option_type="CE",
     )
@@ -323,7 +323,7 @@ async def test_trade_4163_end_to_end_supabase_discord_and_telegram_match_25650_c
 
     signal = AresSignal(
         setup_type=SetupType.OI_WALL_REJECTION, direction=Direction.BULLISH,
-        trigger_price=25612.30, entry_zone=(25607.30, 25617.30), stop_loss=25596.30,
+        trigger_price=25612.30, stop_loss=25596.30,
         target_1=25637.30, target_2=25650.00, confidence='MEDIUM',
         reasons=['Price approached massive OI wall at 25600.0'],
         timestamp=datetime(2026, 12, 2, 13, 55), strike_to_trade=25600, option_type='CE',

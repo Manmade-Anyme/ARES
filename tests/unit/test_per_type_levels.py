@@ -37,7 +37,6 @@ def make_signal(setup_type, direction, entry, stop_loss, target_1, target_2):
         setup_type=setup_type,
         direction=direction,
         trigger_price=entry,
-        entry_zone=(entry - 5.0, entry + 5.0),
         stop_loss=stop_loss,
         target_1=target_1,
         target_2=target_2,

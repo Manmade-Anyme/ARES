@@ -1,4 +1,5 @@
 from collections import deque
+from numbers import Real
 from statistics import mean
 from typing import Optional, List
 
@@ -29,6 +30,22 @@ class ExhaustionDetector:
         self._last_session_date = None
         self.calibration_policy = calibration_policy
 
+    def observe(self, candle: OHLCVCandle) -> None:
+        """Record volume/close baselines and handle session boundaries without emitting."""
+        candle_date = candle.timestamp.date() if getattr(candle, "timestamp", None) is not None else None
+        if candle_date is not None and self._last_session_date is not None and candle_date != self._last_session_date:
+            self.volume_history.clear()
+            self.close_history.clear()
+        if candle_date is not None:
+            self._last_session_date = candle_date
+
+        vol = getattr(candle, "volume", None)
+        close = getattr(candle, "close", None)
+        if isinstance(vol, Real) and not isinstance(vol, bool):
+            self.volume_history.append(vol)
+        if isinstance(close, Real) and not isinstance(close, bool):
+            self.close_history.append(close)
+
     def update(self, candle: OHLCVCandle, iv_current: Optional[float], iv_prev: Optional[float], levels: List[ResistanceLevel]) -> Optional[AresSignal]:
         """
         Process the latest candle to determine if an exhaustion reversal pattern has formed.
@@ -42,15 +59,7 @@ class ExhaustionDetector:
         Returns:
             An AresSignal if the exhaustion pattern is detected, otherwise None.
         """
-        candle_date = candle.timestamp.date() if getattr(candle, "timestamp", None) is not None else None
-        if candle_date is not None and self._last_session_date is not None and candle_date != self._last_session_date:
-            self.volume_history.clear()
-            self.close_history.clear()
-        if candle_date is not None:
-            self._last_session_date = candle_date
-
-        self.volume_history.append(candle.volume)
-        self.close_history.append(candle.close)
+        self.observe(candle)
         
         # Need enough history to establish a reliable average volume
         if len(self.volume_history) < settings.exhaustion_min_candles:
@@ -182,14 +191,12 @@ class ExhaustionDetector:
         # (TASK-185, apply_per_type_levels). Detectors only classify direction.
         option_type = "PE" if direction == Direction.BEARISH else "CE"
 
-        entry_zone = (candle.close - settings.entry_zone_offset_pts, candle.close + settings.entry_zone_offset_pts)
         strike_to_trade = int(round(candle.close / settings.strike_interval) * settings.strike_interval)
  
         signal = AresSignal(
             setup_type=SetupType.EXHAUSTION_REVERSAL,
             direction=direction,
             trigger_price=candle.close,
-            entry_zone=entry_zone,
             stop_loss=0.0,      # set by engine.apply_per_type_levels (TASK-185)
             target_1=0.0,       # set by engine.apply_per_type_levels
             target_2=0.0,       # set by engine.apply_per_type_levels

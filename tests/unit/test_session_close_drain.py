@@ -183,7 +183,7 @@ async def test_final_bar_drains_delayed_t2_alert_exit_alert_and_write(loop, monk
 @pytest.mark.asyncio
 async def test_final_candidate_is_analysis_without_sizing_or_new_order(loop):
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-                        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+                        23990, 24020, 24040, "MEDIUM", [],
                         datetime(2026, 10, 19, 15, 39), 24000, "CE")
     ctx = loop([candle(), candle(minute=39)],
                [datetime(2026, 10, 19, 15, 39), datetime(2026, 10, 19, 15, 40)], [None, signal])
@@ -371,7 +371,7 @@ async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
 @pytest.mark.asyncio
 async def test_fetch_crossing_close_never_fills_pending_quote_or_enters(loop, monkeypatch):
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-                        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+                        23990, 24020, 24040, "MEDIUM", [],
                         datetime(2026, 10, 19, 15, 39), 24000, "CE")
     ctx = loop([candle(minute=39)],
                [datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40)], [signal])
@@ -512,7 +512,7 @@ async def test_cross_close_1539_chain_failure_followed_by_successful_final_drain
 
     signal = AresSignal(
         SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+        23990, 24020, 24040, "MEDIUM", [],
         datetime(2026, 10, 19, 15, 39), 24000, "CE",
     )
     ctx.engine.tick.side_effect = [None, signal]
@@ -561,7 +561,7 @@ async def test_post_engine_failure_does_not_repeat_engine_tick(loop):
     # Signal produced, but storage raises error after engine.tick
     signal = AresSignal(
         SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+        23990, 24020, 24040, "MEDIUM", [],
         datetime(2026, 10, 19, 10, 0), 24000, "CE",
     )
     ctx.engine.tick.side_effect = [signal, None]
@@ -629,7 +629,7 @@ async def test_rest_poll_updates_real_pending_paper_order_without_new_detector_b
     from execution.signal_dispatch import SignalDispatcher
     from models import OptionGreeks, OptionOrderBracket
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-                        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+                        23990, 24020, 24040, "MEDIUM", [],
                         datetime(2026, 10, 19, 10), 24000, "CE")
     signal.bracket = OptionOrderBracket(
         security_id="123", expiry_date="2099-01-01", strike=24000, option_type="CE",
@@ -753,7 +753,7 @@ async def test_first_preclose_preparation_failure_still_drains_final_bar(loop, m
     first, final = candle(minute=38), candle(minute=39)
     start, closed = datetime(2026, 10, 19, 15, 39, 59), datetime(2026, 10, 19, 15, 40, 2)
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-                        (23995, 24005), 23990, 24020, 24040, "MEDIUM", [],
+                        23990, 24020, 24040, "MEDIUM", [],
                         final.timestamp, 24000, "CE")
     ctx = loop([first, final], [start, closed], [signal])
     current = [start]
