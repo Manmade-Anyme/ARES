@@ -394,6 +394,24 @@ class TestTickFeedOptionWebSocket(unittest.TestCase):
         self.feed.sync_option_subscriptions({"47838": self.contract})
         self.assertEqual(mock_feed_instance.subscribe_symbols.call_count, 2)
 
+    def test_get_observations_since_drains_unread_from_tail(self):
+        t0 = datetime(2026, 12, 4, 8, 20, 0, tzinfo=timezone.utc)
+        for i in range(100):
+            with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(seconds=i)):
+                self.feed._on_ticks(MagicMock(), {"LTP": f"{25700 + i:.2f}"})
+        first = self.feed.get_observations_since()
+        self.assertEqual(len(first), 100)
+        self.assertEqual(first[0]["price"], 25700.0)
+        self.assertEqual(first[-1]["price"], 25799.0)
+
+        self.assertEqual(self.feed.get_observations_since(), [])
+
+        for i in range(100, 103):
+            with patch.object(self.feed, "_now_utc", return_value=t0 + timedelta(seconds=i)):
+                self.feed._on_ticks(MagicMock(), {"LTP": f"{25700 + i:.2f}"})
+        second = self.feed.get_observations_since()
+        self.assertEqual([item["price"] for item in second], [25800.0, 25801.0, 25802.0])
+
 
 if __name__ == "__main__":
     unittest.main()
