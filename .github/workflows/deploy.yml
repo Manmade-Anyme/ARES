@@ -25,7 +25,7 @@ jobs:
           --health-cmd "pg_isready -U postgres -d task211_watch_test"
           --health-interval 5s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         if: hashFiles('tests/**/test_*.py') != ''
@@ -81,7 +81,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: superfly/flyctl-actions/setup-flyctl@master
         id: setup-flyctl
         continue-on-error: true
