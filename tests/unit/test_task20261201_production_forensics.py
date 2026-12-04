@@ -293,6 +293,116 @@ async def test_sleep_with_tick_exits_wall_clock_bound_even_when_callback_sleeps(
 
 
 @pytest.mark.asyncio
+async def test_sleep_with_tick_exits_skips_atr_when_only_closed_trades_present():
+    import main
+
+    tick_feed = MagicMock()
+    tick_feed.is_active = True
+    tick_feed.get_latest_price.return_value = 25900.0
+    tick_feed.get_observations_since.return_value = [
+        {"price": 25900.0, "received_at": datetime.now(timezone.utc), "exchange_at": None}
+    ]
+    tick_feed.get_latest_observation.return_value = None
+
+    position_manager = MagicMock()
+    position_manager.active_trades = [
+        {
+            "id": "closed-1",
+            "state": "CLOSED",
+            "market_context": {"option_trailing": {"policy_version": "option_premium_protection_v2", "phase": "CLOSED"}},
+        }
+    ]
+    position_manager._option_execution_route_trades = []
+    position_manager.record_reference_spot_quote = MagicMock()
+
+    atr_monitor_calls = 0
+
+    async def count_atr(*args, **kwargs):
+        nonlocal atr_monitor_calls
+        atr_monitor_calls += 1
+        return False
+
+    with patch.object(main, "_monitor_completed_atr", side_effect=count_atr), \
+         patch.object(main, "_resolve_reference_ambiguities", new=AsyncMock()), \
+         patch.object(main, "_schedule_reference_recovery"), \
+         patch.object(main, "_schedule_quote_flush"), \
+         patch.object(main.settings, "tick_exit_check_interval_seconds", 0.1):
+        await main._sleep_with_tick_exits(
+            0.25,
+            tick_feed,
+            position_manager,
+            MagicMock(),
+            dispatcher=None,
+            respect_close=False,
+            price_fetcher=MagicMock(watch_candles=[]),
+        )
+
+    assert atr_monitor_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_replay_spot_atr_and_option_timeline_avoid_redundant_recomputation():
+    import main
+    from atr_trailing import OptionATRBar
+
+    pm = _make_pm()
+    trade = _mock_trade_from_signal(_make_signal(spot=25710.8))
+    trade["state"] = "OPEN"
+    trade["entry_timestamp"] = "2026-12-04T08:19:00+00:00"
+    trade["market_context"]["option_trailing"]["policy_version"] = "option_premium_protection_v2"
+    trade["market_context"]["option_trailing"]["phase"] = "PRE_T1"
+    trade["market_context"]["option_trailing"]["activated_at"] = "2026-12-04T08:19:00+00:00"
+    pm.active_trades = [trade]
+    pm._reference_price_evidence = {}
+
+    base = datetime(2026, 12, 4, 13, 50, tzinfo=IST)
+    ticks = [
+        {"price": 25711.0 + i * 0.1, "received_at": base + timedelta(seconds=i), "exchange_at": base + timedelta(seconds=i)}
+        for i in range(40)
+    ]
+    with patch.object(pm, "update_atr_trailing", new=AsyncMock(return_value=[])) as mock_spot_atr:
+        events = await main._replay_spot_atr_with_ticks([], pm, ticks)
+    assert events == []
+    mock_spot_atr.assert_not_awaited()
+
+    bar = OptionATRBar(
+        start_time=(base - timedelta(minutes=5)).isoformat(),
+        end_time=base.isoformat(),
+        open=150.0,
+        high=155.0,
+        low=148.0,
+        close=152.0,
+        volume=1000,
+        atr=2.0,
+        raw_line=145.0,
+        formula2_line=145.0,
+        ready=True,
+    )
+    with patch.object(pm, "_prepare_option_history", return_value={trade["id"]: [bar]}) as mock_prepare:
+        await pm.update_option_market_events(
+            [],
+            {str(trade["market_context"]["option_trailing"]["contract"]["security_id"]): []},
+            current_time=base + timedelta(seconds=45),
+            index_ticks=ticks,
+        )
+    assert mock_prepare.call_count == 1
+
+
+def test_append_reference_spot_quote_monotonic_and_out_of_order():
+    pm = _make_pm()
+    pm._reference_price_evidence = {}
+    base = datetime(2026, 12, 4, 13, 50, tzinfo=IST)
+
+    pm._append_reference_spot_quote(25710.0, base + timedelta(seconds=10), "dhan_websocket_tick")
+    pm._append_reference_spot_quote(25711.0, base + timedelta(seconds=20), "dhan_websocket_tick")
+    pm._append_reference_spot_quote(25711.0, base + timedelta(seconds=20), "dhan_websocket_tick")
+    pm._append_reference_spot_quote(25709.5, base + timedelta(seconds=15), "dhan_websocket_tick")
+
+    prices = [q["price"] for q in pm._reference_price_evidence["spot_quotes"]]
+    assert prices == [25710.0, 25709.5, 25711.0]
+
+
+@pytest.mark.asyncio
 async def test_live_poll_loop_times_out_hung_oi_chain_and_recovers_next_cycle(monkeypatch):
     import main
 

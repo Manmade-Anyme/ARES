@@ -4,6 +4,19 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Eliminate Midday Tick-Replay Event-Loop Stall (`TASK-20261204`):**
+  - **Root causes fixed**:
+    - `PositionManager` keeps terminal (`CLOSED`/`STOPPED_OUT`) trades inside `self.active_trades` for end-of-day sync/recovery, so `bool(position_manager.active_trades)` in `main._sleep_with_tick_exits` and `_fetch_candle_with_protection` stayed `True` all session after the first closed trade and ran `_monitor_completed_atr` on every 2s wakeup with zero open trades.
+    - `main._replay_spot_atr_with_ticks` and `PositionManager.update_atr_trailing` recomputed `completed_spot_minutes` and `completed_atr_bars` across all session candles for every buffered WebSocket tick even when no non-option `T1_HIT` trade existed.
+    - `PositionManager._replay_option_timeline` re-invoked `update_option_atr_trailing` (re-parsing and re-computing Wilder ATR across multi-day 5m option histories via `_prepare_option_history`) on every buffered tick in `timeline` instead of reusing pre-computed histories when an option bar closed.
+    - `PositionManager._append_reference_spot_quote` and `record_reference_option_quote` copied and regex-sorted the full quote cache (`1,000` / `200` items) on every single tick; `TickFeed.get_observations_since` scanned the entire 50,000-item `self._ticks` deque on every drain.
+    - On `shared-cpu-1x` (`ares-xzy-gq`), accumulated tick bursts created a positive-feedback CPU loop on the single `asyncio` event loop thread (up to `27.4m` cycle lag on `2026-12-04`, causing `#4969` to miss `T1` and record its `14:25:57 IST` SL exit at `14:43:34 IST` with `null` spot exit price).
+  - **Changes**:
+    - `main.py`: Added `_has_open_trades` and `_has_open_spot_atr_trades`; updated `_has_option_policy_trades`, `_sleep_with_tick_exits`, `_fetch_candle_with_protection`, and `_replay_spot_atr_with_ticks` to ignore terminal trades and skip per-tick spot-ATR recomputation unless an open `T1_HIT` spot-ATR trade exists.
+    - `position_manager.py`: Added `_is_terminal_trade`, guarded `update_atr_trailing` before `completed_atr_bars`/`completed_spot_minutes`, skipped terminal trades in `_prepare_option_history` and `_mark_same_close_option_spot_ambiguities`, reused prepared `OptionATRBar` histories inside `_replay_option_timeline` / `update_option_atr_trailing(..., _prepared_histories=...)` (calling `update_option_atr_trailing` per tick only when a `POST_T1`/`POST_T2` bar closes or stop is unseeded), and added an `O(1)` monotonic fast path to `_append_reference_spot_quote` and `record_reference_option_quote`.
+    - `fetchers/tick_feed.py`: Reversed `TickFeed.get_observations_since` to drain unread ticks from the tail in `O(unread)` time.
+  - **Tests**: Added regression tests in `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_tick_feed.py`.
+
 - **Re-Enable Fixed Setups, Unblock Detector Continuity & Remove `entry_zone` (`TASK-20261203b`):**
   - **Root causes fixed**:
     - After `TASK-211` through `TASK-217` landed hardening fixes for `FAILED_BREAKOUT`, `EXHAUSTION_REVERSAL`, `TREND_EXPANSION_RECLAIM`, `TREND_EXPANSION_BREAKOUT`, and `IV_GATED_BREAKOUT`, live execution remained disabled across `config_profiles.py` (`*_execution_eligible = False` and `iv_breakout_enabled = False`), and `detectors/trend_expansion.py` still unconditionally tagged `"signal_mode": "MANUAL_SIGNAL_REFERENCE"`.

@@ -2,6 +2,22 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-04 · Eliminate Midday Tick-Replay Event-Loop Stall (TASK-20261204)
+
+Investigated live Trade `#4969` (`signal_id=690`, `TREND_CONTINUATION BULLISH`, `2026-12-04 13:49 IST`) and Fly.io (`ares-xzy-gq`, `v229`) + `ml_collection` telemetry across `2026-12-01`–`2026-12-04`:
+- **27-Minute Stall & Late SL Exit**: Despite `TASK-20261201` timeouts (`15s`/`20s`/`10s`) and `monotonic()` deadlines, `ml_collection` and `_sleep_with_tick_exits` stretched synchronously from `<1s` to `27.4m` (`08:20:17 -> 08:47:43 UTC`) while `system_one.consumer` in the same container ran in `488ms` — proving the `asyncio` event loop in `main.py` was blocked by synchronous CPU loops with zero `await` yields.
+- **Root Causes**:
+  1. `PositionManager` retains `CLOSED`/`STOPPED_OUT` trades in `self.active_trades`, so `bool(position_manager.active_trades)` in `_sleep_with_tick_exits` and `_fetch_candle_with_protection` stayed `True` all session after the first closed trade.
+  2. `_replay_spot_atr_with_ticks` and `update_atr_trailing` recomputed `completed_spot_minutes`/`completed_atr_bars` over all session candles on every buffered tick even with zero `T1_HIT` spot-ATR trades.
+  3. `_replay_option_timeline` re-called `_prepare_option_history` (re-parsing and recomputing multi-day 5m Wilder ATR bars) on every tick in `timeline` instead of reusing prepared bars (`17.6m` delay on `#4969` between `08:55:58` quote fetch and `09:13:34` SL commit).
+  4. `_append_reference_spot_quote` / `record_reference_option_quote` sorted `1,000`/`200` dicts via regex timestamp parsing on every tick, and `TickFeed.get_observations_since` scanned the full 50,000-item `deque`.
+
+**Decisions & Changes**
+- `main.py`: Added `_has_open_trades` and `_has_open_spot_atr_trades`; excluded terminal trades in `_has_option_policy_trades`, `_sleep_with_tick_exits`, `_fetch_candle_with_protection`, and `_replay_spot_atr_with_ticks`.
+- `position_manager.py`: Added `_is_terminal_trade` guards in `update_atr_trailing`, `_prepare_option_history`, and `_mark_same_close_option_spot_ambiguities`; passed pre-computed `_prepared_histories` through `_replay_option_timeline` -> `update_option_atr_trailing` (skipping ticks with no newly completed `POST_T1`/`POST_T2` bar); added `O(1)` monotonic fast path to `_append_reference_spot_quote` and `record_reference_option_quote`.
+- `fetchers/tick_feed.py`: Drained `get_observations_since` in reverse from the tail (`O(unread)`).
+- **Verification**: Added regressions in `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_tick_feed.py`.
+
 ## 2026-12-03 · Re-Enable Fixed Setups, Unblock Detector Continuity & Remove `entry_zone` (TASK-20261203b)
 
 Re-enabled setup types whose strategy bugs were previously fixed in `TASK-211`–`TASK-217`, eliminated multi-candle detector starvation in `AresEngine.tick`, and removed the 10-point `entry_zone` range in favor of exact `trigger_price` entries:

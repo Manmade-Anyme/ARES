@@ -2095,10 +2095,21 @@ class PositionManager:
                 except Exception as e:
                     print(f"Failed to send trade update alert: {e}")
 
+    @staticmethod
+    def _is_terminal_trade(trade) -> bool:
+        return not isinstance(trade, dict) or trade.get("state") in {"CLOSED", "STOPPED_OUT"}
+
     async def update_atr_trailing(self, candles):
         """Ratchet post-T1 stops and exit at completed five-minute closes only."""
         candles = list(candles or ())
         self.record_reference_spot_candles(candles)
+        if not any(
+            not self._is_terminal_trade(trade)
+            and not _is_option_instrument(trade)
+            and trade.get("state") == "T1_HIT"
+            for trade in self.active_trades
+        ):
+            return []
         bars = completed_atr_bars(candles)
         events = []
         source_minutes = sorted((at, values) for at, values in completed_spot_minutes(candles).items()
@@ -2332,9 +2343,19 @@ class PositionManager:
         cache = dict(getattr(self, "_reference_price_evidence", {}) or {})
         quotes = list(cache.get("spot_quotes") or [])
         quote = {"price": value, "observed_at": at.isoformat(), "source": clean_source}
-        if quote not in quotes:
+        if quotes:
+            last_at = self._safe_quote_sort_key(quotes[-1])[1]
+            if at > last_at:
+                quotes.append(quote)
+            elif at == last_at:
+                if quote not in quotes[-8:] and quote not in quotes:
+                    quotes.append(quote)
+            else:
+                if quote not in quotes:
+                    quotes.append(quote)
+                    quotes.sort(key=self._safe_quote_sort_key)
+        else:
             quotes.append(quote)
-        quotes.sort(key=self._safe_quote_sort_key)
         cache["spot_quotes"] = quotes[-1000:]
         self._reference_price_evidence = cache
         return value, at, clean_source
@@ -2365,9 +2386,19 @@ class PositionManager:
         by_security = {k: list(v) for k, v in (cache.get("option_quotes") or {}).items()}
         quotes = by_security.get(sec, [])
         quote = {"price": value, "observed_at": at.isoformat(), "source": clean_source}
-        if quote not in quotes:
+        if quotes:
+            last_at = self._safe_quote_sort_key(quotes[-1])[1]
+            if at > last_at:
+                quotes.append(quote)
+            elif at == last_at:
+                if quote not in quotes[-8:] and quote not in quotes:
+                    quotes.append(quote)
+            else:
+                if quote not in quotes:
+                    quotes.append(quote)
+                    quotes.sort(key=self._safe_quote_sort_key)
+        else:
             quotes.append(quote)
-        quotes.sort(key=self._safe_quote_sort_key)
         by_security[sec] = quotes[-200:]
         cache["option_quotes"] = by_security
         self._reference_price_evidence = cache
@@ -3789,6 +3820,8 @@ class PositionManager:
         self._option_runtime()
         result = {}
         for trade in self.active_trades:
+            if self._is_terminal_trade(trade):
+                continue
             opt = (trade.get("market_context") or {}).get("option_trailing") or {}
             if not _has_option_policy(opt):
                 continue
@@ -4837,10 +4870,14 @@ class PositionManager:
             update = "MONITORING_UNAVAILABLE" if previous != "UNAVAILABLE" and current == "UNAVAILABLE" else None
             await self._record_trade_update(trade, None, update, stamp)
 
-    async def update_option_atr_trailing(self, candles, current_time=None, *, _check_monitoring=True):
+    async def update_option_atr_trailing(self, candles, current_time=None, *, _check_monitoring=True,
+                                         _prepared_histories=None):
         """Process native completed premium bars; old stop is checked before a raise."""
         now = current_time or datetime.now(timezone.utc)
-        histories = self._prepare_option_history(candles, now)
+        if _prepared_histories is not None:
+            histories = _prepared_histories
+        else:
+            histories = self._prepare_option_history(candles, now)
         if not getattr(self, "_option_replaying", False):
             self._option_available_until = {key: parse_candle_timestamp(bars[-1].end_time) for key, bars in histories.items() if bars}
         events = []
@@ -5179,6 +5216,8 @@ class PositionManager:
         """Preserve spot/option ordering when a premium trigger ties an index touch."""
         events = []
         for trade in self.active_trades:
+            if self._is_terminal_trade(trade):
+                continue
             opt = (trade.get("market_context") or {}).get("option_trailing") or {}
             v2 = opt.get("policy_version") == "option_premium_protection_v2"
             if (not _has_option_policy(opt)
@@ -5504,6 +5543,20 @@ class PositionManager:
 
     async def _replay_option_timeline(self, timeline, pending_ticks, live_ticks, histories, option_histories, now, events,
                                       premium_quotes=None):
+        open_option_trades = [
+            trade for trade in self.active_trades
+            if not self._is_terminal_trade(trade)
+            and _has_option_policy((trade.get("market_context") or {}).get("option_trailing") or {})
+        ]
+        if not open_option_trades:
+            events.extend(await self.update_option_atr_trailing(
+                option_histories, current_time=now, _prepared_histories=histories))
+            return events
+
+        prepared_ends = {
+            trade_id: [(parse_candle_timestamp(bar.end_time), bar) for bar in bars]
+            for trade_id, bars in (histories or {}).items()
+        }
         for event_at in sorted(timeline):
             events.extend(await self._mark_same_close_option_spot_ambiguities(
                 event_at, timeline, pending_ticks, live_ticks, histories,
@@ -5523,7 +5576,36 @@ class PositionManager:
             events.extend(await self._apply_deferred_option_exit_at_event(event_at))
             events.extend(await self._process_option_quotes_at_event(
                 event_at, (premium_quotes or {}).get(event_at, [])))
-            events.extend(await self.update_option_atr_trailing(option_histories, current_time=event_at, _check_monitoring=False))
+
+            needs_atr_step = False
+            for trade in self.active_trades:
+                if self._is_terminal_trade(trade):
+                    continue
+                opt = (trade.get("market_context") or {}).get("option_trailing") or {}
+                if not _has_option_policy(opt) or opt.get("phase") not in {"POST_T1", "POST_T2"}:
+                    continue
+                if opt.get("locked_option_sl") is None:
+                    needs_atr_step = True
+                    break
+                processed_end = opt.get("last_processed_option_bar_end")
+                cutoff = parse_candle_timestamp(processed_end or opt["t1_at"])
+                for end_dt, _ in prepared_ends.get(trade["id"], ()):
+                    if end_dt > event_at:
+                        break
+                    if end_dt > cutoff or (end_dt == cutoff and not processed_end):
+                        needs_atr_step = True
+                        break
+                if needs_atr_step:
+                    break
+            if needs_atr_step:
+                step_histories = {
+                    trade_id: [bar for end_dt, bar in pairs if end_dt <= event_at]
+                    for trade_id, pairs in prepared_ends.items()
+                }
+                events.extend(await self.update_option_atr_trailing(
+                    option_histories, current_time=event_at, _check_monitoring=False,
+                    _prepared_histories=step_histories))
         # Staleness is measured against detection time only after chronological recovery.
-        events.extend(await self.update_option_atr_trailing(option_histories, current_time=now))
+        events.extend(await self.update_option_atr_trailing(
+            option_histories, current_time=now, _prepared_histories=histories))
         return events

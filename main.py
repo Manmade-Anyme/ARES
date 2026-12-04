@@ -152,9 +152,28 @@ async def _persist_ml_snapshot_before_exit_checks(collector, **snapshot):
         print(f"MLCollector: signal-bound snapshot persistence failed: {exc}")
         return False
 
+def _has_open_trades(position_manager) -> bool:
+    return any(
+        isinstance(trade, dict) and trade.get("state") not in {"CLOSED", "STOPPED_OUT"}
+        for trade in getattr(position_manager, "active_trades", ()) or ()
+    )
+
+
+def _has_open_spot_atr_trades(position_manager) -> bool:
+    for trade in getattr(position_manager, "active_trades", ()) or ():
+        if not isinstance(trade, dict) or trade.get("state") != "T1_HIT":
+            continue
+        context = trade.get("market_context")
+        option = context.get("option_trailing") if isinstance(context, dict) else None
+        if not (isinstance(option, dict) and option.get("policy_version") in {
+                "option_atr_v1", "option_premium_protection_v2"}):
+            return True
+    return False
+
+
 def _has_option_policy_trades(position_manager):
-    for trade in position_manager.active_trades:
-        if not isinstance(trade, dict):
+    for trade in getattr(position_manager, "active_trades", ()) or ():
+        if not isinstance(trade, dict) or trade.get("state") in {"CLOSED", "STOPPED_OUT"}:
             continue
         context = trade.get("market_context")
         option = context.get("option_trailing") if isinstance(context, dict) else None
@@ -260,11 +279,14 @@ def _completed_spot_candles_through(candles, event_at):
 
 async def _replay_spot_atr_with_ticks(candles, position_manager, index_ticks):
     """Replay spot runners with candles and both tick timestamp classes."""
+    if not _has_open_trades(position_manager):
+        return []
     ticks = [(_buffered_spot_event_time(tick), tick) for tick in index_ticks or ()]
     events = []
     for event_at, tick in sorted(ticks, key=lambda item: item[0]):
-        events.extend(await position_manager.update_atr_trailing(
-            _completed_spot_candles_through(candles, event_at)))
+        if _has_open_spot_atr_trades(position_manager):
+            events.extend(await position_manager.update_atr_trailing(
+                _completed_spot_candles_through(candles, event_at)))
         tick_kwargs = {"event_time": tick["received_at"], "include_option_policy": False}
         if tick.get("exchange_at") is not None:
             tick_kwargs["market_event_time"] = event_at
@@ -272,7 +294,8 @@ async def _replay_spot_atr_with_ticks(candles, position_manager, index_ticks):
             tick_kwargs["allow_t2_milestone"] = False
         events.extend(await position_manager.update_trades(
             float(tick["price"]), **tick_kwargs))
-    events.extend(await position_manager.update_atr_trailing(candles))
+    if _has_open_spot_atr_trades(position_manager):
+        events.extend(await position_manager.update_atr_trailing(candles))
     return events
 
 
@@ -532,7 +555,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                 )
             option_ticks_replayed = False
             has_active_or_pending = (
-                bool(position_manager.active_trades)
+                _has_open_trades(position_manager)
                 or _has_pending_option_execution_routes(position_manager)
             )
             if buffered_ticks and price_fetcher is None and has_active_or_pending:
@@ -606,7 +629,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                     _schedule_quote_flush(position_manager, qs)
                 except Exception:
                     pass
-            if price is not None and position_manager.active_trades:
+            if price is not None and _has_open_trades(position_manager):
                 try:
                     events = await position_manager.update_trades(price, **tick_kwargs)
                     _schedule_reference_recovery(position_manager, price_fetcher)
@@ -1161,14 +1184,18 @@ async def _fetch_candle_with_protection(price_fetcher, position_manager, dispatc
         if (candle is not None or _has_option_policy_trades(position_manager)
                 or _has_pending_option_execution_routes(position_manager)):
             buffered_ticks = []
-            if tick_feed is not None and position_manager.active_trades:
+            has_active_or_pending = (
+                _has_open_trades(position_manager)
+                or _has_pending_option_execution_routes(position_manager)
+            )
+            if tick_feed is not None and (has_active_or_pending or getattr(dispatcher, "_signals", None)):
                 _, ordered_ticks, receipt_ticks = _read_buffered_spot_ticks(tick_feed, position_manager)
                 buffered_ticks = ordered_ticks + receipt_ticks
             option_policy = _has_option_policy_trades(position_manager)
             option_ticks_replayed = await _monitor_completed_atr(
                 price_fetcher.watch_candles, position_manager, dispatcher,
                 price_fetcher=price_fetcher, engine=engine,
-                index_ticks=buffered_ticks if buffered_ticks else None,
+                index_ticks=buffered_ticks if (buffered_ticks and has_active_or_pending) else None,
                 tick_feed=tick_feed,
             )
             if option_policy and buffered_ticks and not option_ticks_replayed:

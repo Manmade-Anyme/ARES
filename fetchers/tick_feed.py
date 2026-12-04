@@ -244,8 +244,13 @@ class TickFeed:
     def get_observations_since(self):
         """Return each buffered tick once in WebSocket arrival order."""
         with self._lock:
-            observations = [dict(item) for item in self._ticks if item["sequence"] > self._read_sequence]
+            observations = []
+            for item in reversed(self._ticks):
+                if item["sequence"] <= self._read_sequence:
+                    break
+                observations.append(dict(item))
             self._read_sequence = self._tick_sequence
+        observations.reverse()
         return observations
 
     def get_option_observations_since(
