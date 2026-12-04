@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: hashFiles('tests/**/test_*.py') != ''
         with:
           python-version: '3.10'   # matches Dockerfile base image
