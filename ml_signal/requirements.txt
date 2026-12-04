@@ -1,7 +1,7 @@
 xgboost
 scikit-learn
 optuna
-shap>=0.47.0,<0.50.0
+shap>=0.54.1,<0.55.0
 matplotlib>=3.7.0,<4.0.0
 pandas
 numpy

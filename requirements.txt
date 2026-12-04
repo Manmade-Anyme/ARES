@@ -25,7 +25,7 @@ xgboost==3.0.5
 tzdata
 
 # ML Interpretability (Offline & Audit, required by MANM-156)
-shap>=0.47.0,<0.50.0
+shap>=0.54.1,<0.55.0
 matplotlib>=3.7.0,<4.0.0
 
 # System One: Jev forward predictor (TASK-210, TASK-258). Used only by the jev process
