@@ -39,7 +39,6 @@ def _make_signal(
         setup_type=SetupType.OI_WALL_REJECTION,
         direction=direction,
         trigger_price=spot,
-        entry_zone=(spot - 5, spot + 5),
         stop_loss=sl,
         target_1=t1,
         target_2=t2,

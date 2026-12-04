@@ -18,25 +18,24 @@ Choose the appropriate mode based on scope:
     1. Ask clarifying questions one at a time.
     2. Map out decision trees and document insights.
 
-## 2. Git Branching & PR Gate
+## 2. Git Branching & PR Gate (Two-Stage `staging` → `main`)
 
-Every task must follow this workflow:
-1.  **Branch Out**: Before any code is changed, check out `main` and pull latest. Create a feature branch: `git checkout -b feature/[TASK_ID]-[description]`.
-2.  **Verify & Sync**: After QA approval, automatically:
-    - Update `CHANGELOG.md`.
-    - Update documentation files.
-    - Sync relevant notes to the Obsidian Vault (`~/Documents/Obsidian`).
+ARES uses a two-stage workflow (`staging` = integration CI, `main` = Fly.io `ares-xzy-gq` production) matching [`AGENTS.md`](../AGENTS.md). Never commit directly to `staging` or `main`, and never fast-forward `main` to `staging` outside a reviewed release PR.
+
+Every feature/fix task must follow this workflow:
+1.  **Branch Out**: Before any code is changed, fetch and branch from integration: `git fetch origin && git checkout -b feature/[TASK_ID]-[description] origin/staging`.
+2.  **Verify & Sync**: After QA approval, automatically update `CHANGELOG.md` (`## [Unreleased]`) and `docs/Ares Build Log.md` on the same branch (one PR per task). Dependabot PRs also target `staging`.
 3.  **Commit & Push**: Commit with `feat([TASK_ID]): [Detailed Description]` and push the branch.
-4.  **Raise PR**: Create a Pull Request. To avoid shell substitution/expansion issues (e.g., with backticks or quotes in descriptions), write the PR description to a temporary markdown file (e.g., `temp_pr_body.md`) and run the PR creation command as:
+4.  **Raise Feature PR → `staging`**: Create a Pull Request targeting `staging`. To avoid shell substitution/expansion issues (e.g., with backticks or quotes in descriptions), write the PR description to a temporary markdown file (e.g., `temp_pr_body.md`) and run the PR creation command as:
     ```bash
-    gh pr create --title "feat([TASK_ID]): [Detailed Description]" -F temp_pr_body.md
+    gh pr create --base staging --title "feat([TASK_ID]): [Detailed Description]" -F temp_pr_body.md
     ```
     Ensure the PR description includes:
     - **Problem**: What issue or request was addressed.
     - **Solution/Implementation**: A summary of what changes were made.
     - **Testing & Verification**: The test coverage report, verification steps, or deployment validations.
     Delete the temporary file after creation. If terminal/environment permissions restrict the command, provide the direct PR creation link. Print the PR URL and halt execution. Do not merge the PR yourself.
-5.  **Merge Cleanup**: Once the human merges the PR:
-    - Switch to `main` and pull.
-    - Delete the local branch (`git branch -d feature/[TASK_ID]-[description]`). Do not delete the remote branch.
-    - Sync final status logs to the Obsidian Vault (`~/Documents/Obsidian`).
+5.  **Release Promotion (`staging` → `main`)**: Once verified on `staging`, raise a separate release PR (`gh pr create --base main --head staging ...`) for human review/manual merge to trigger Fly production deployment. Whenever `.github/workflows/ml_training.yml` pushes promoted ML artifacts directly to `main`, sync `main` back into `staging` via a reviewed PR.
+6.  **Merge Cleanup**: Once the human merges the PR:
+    - Pull `staging` (and `main` after release PRs), delete only the local feature branch (`git branch -d feature/[TASK_ID]-[description]`), and keep remote branches + persistent `staging`/`main` branches intact.
+    - Sync final status logs to Obsidian (`~/Documents/Obsidian/Projects/Ares/`), marking **`Merged to staging (Pending Production Release)`** vs **`Released on Production`**.

@@ -277,7 +277,6 @@ class AresEngine:
                 avg_volume=avg_volume,
                 iv_change_pct=iv_change_pct,
                 atm=atm,
-                iv_prev=iv_prev,
                 levels=levels,
                 pdh=pdh,
                 pdl=pdl,
@@ -290,16 +289,16 @@ class AresEngine:
             return None
 
         if in_cooldown:
-            if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle):
-                self.trend_expansion_detector.update(
-                    candle=candle,
-                    pdc=pdc,
-                    pdl=pdl,
-                    levels=levels,
-                    allow_signal=False,
-                    iv_current=atm.ce.iv if (atm and atm.ce) else None,
-                    strike=atm.ce.strike if (atm and atm.ce) else None,
-                )
+            self._warm_detectors_without_signal(
+                candle=candle,
+                avg_volume=avg_volume,
+                iv_change_pct=iv_change_pct,
+                atm=atm,
+                levels=levels,
+                pdh=pdh,
+                pdl=pdl,
+                pdc=pdc,
+            )
             if oi_wall_decision.status == "QUALIFIED":
                 ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "SUPPRESSED_BY_COOLDOWN")
                 self._release_terminal_oi_wall(ack)
@@ -328,42 +327,66 @@ class AresEngine:
             strike=atm.ce.strike if (atm and atm.ce) else None,
         ) if settings.trend_expansion_enabled and isinstance(candle, OHLCVCandle) else None
 
+        continuation_signal = None
+        iv_breakout_signal = None
+        exhaustion_signal = None
+
         if oi_wall_candidate:
             signal = oi_wall_candidate
         elif breakout_signal:
             signal = breakout_signal
+        elif trend_expansion_signal:
+            signal = trend_expansion_signal
         else:
-            signal = (
-                trend_expansion_signal
-                or (
-                    self.continuation_detector.update(
-                        candle=candle,
-                        avg_volume=avg_volume,
-                        levels=levels,
-                        pdh=pdh,
-                        pdl=pdl,
-                    )
-                    if settings.continuation_enabled
-                    else None
+            continuation_signal = (
+                self.continuation_detector.update(
+                    candle=candle,
+                    avg_volume=avg_volume,
+                    levels=levels,
+                    pdh=pdh,
+                    pdl=pdl,
                 )
-                or (
-                    self.iv_breakout_detector.update(
-                        candle=candle,
-                        avg_volume=avg_volume,
-                        iv_current=atm.ce.iv if (atm and atm.ce) else None,
-                        levels=levels,
-                        strike=atm.ce.strike if (atm and atm.ce) else None,
-                    )
-                    if getattr(settings, "iv_breakout_enabled", True) and isinstance(candle, OHLCVCandle)
-                    else None
+                if settings.continuation_enabled
+                else None
+            )
+            if (
+                continuation_signal is None
+                and getattr(settings, "iv_breakout_enabled", True)
+                and isinstance(candle, OHLCVCandle)
+            ):
+                iv_breakout_signal = self.iv_breakout_detector.update(
+                    candle=candle,
+                    avg_volume=avg_volume,
+                    iv_current=atm.ce.iv if (atm and atm.ce) else None,
+                    levels=levels,
+                    strike=atm.ce.strike if (atm and atm.ce) else None,
                 )
-                or self.exhaustion_detector.update(
+            if continuation_signal is None and iv_breakout_signal is None:
+                exhaustion_signal = self.exhaustion_detector.update(
                     candle=candle,
                     iv_current=atm.ce.iv if (atm and atm.ce) else None,
                     iv_prev=iv_prev,
                     levels=levels,
                 )
+            signal = continuation_signal or iv_breakout_signal or exhaustion_signal
+
+        # Advance multi-candle detector state on bars preempted by a higher-priority signal.
+        preempted_before_continuation = bool(
+            oi_wall_candidate or breakout_signal or trend_expansion_signal
+        )
+        if preempted_before_continuation and settings.continuation_enabled:
+            self.continuation_detector.observe(
+                candle=candle,
+                levels=levels,
+                pdh=pdh,
+                pdl=pdl,
             )
+        if (
+            preempted_before_continuation
+            or continuation_signal is not None
+            or iv_breakout_signal is not None
+        ):
+            self.exhaustion_detector.observe(candle)
 
         # 5b. Per-setup-type SL/T1/T2 policy (TASK-185).
         if signal:
@@ -410,25 +433,20 @@ class AresEngine:
                 "executable_setup_types",
                 ("OI_WALL_REJECTION", "TREND_CONTINUATION"),
             )
-            if signal.setup_type == SetupType.FAILED_BREAKOUT:
-                is_eligible = (
-                    bool(getattr(settings, "failed_breakout_execution_eligible", False))
-                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
-                )
-            elif signal.setup_type == SetupType.EXHAUSTION_REVERSAL:
-                is_eligible = (
-                    bool(getattr(settings, "exhaustion_execution_eligible", False))
-                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
-                )
-            elif signal.setup_type == SetupType.IV_GATED_BREAKOUT:
-                is_eligible = (
-                    bool(getattr(settings, "iv_breakout_execution_eligible", False))
-                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
-                )
+            per_setup_flag = {
+                SetupType.FAILED_BREAKOUT: "failed_breakout_execution_eligible",
+                SetupType.EXHAUSTION_REVERSAL: "exhaustion_execution_eligible",
+                SetupType.IV_GATED_BREAKOUT: "iv_breakout_execution_eligible",
+                SetupType.TREND_EXPANSION_RECLAIM: "trend_expansion_execution_eligible",
+                SetupType.TREND_EXPANSION_BREAKOUT: "trend_expansion_execution_eligible",
+            }.get(signal.setup_type)
+            not_manual = signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+            if per_setup_flag is not None:
+                is_eligible = bool(getattr(settings, per_setup_flag, False)) and not_manual
             else:
                 is_eligible = (
                     signal.setup_type.value in executable_setups
-                    and signal.market_context.get("signal_mode") != "MANUAL_SIGNAL_REFERENCE"
+                    and not_manual
                     and signal.market_context.get("execution_eligible", True) is not False
                 )
             signal.market_context["execution_eligible"] = is_eligible
@@ -444,13 +462,12 @@ class AresEngine:
         avg_volume: float,
         iv_change_pct: Optional[float],
         atm: ATMStrikes,
-        iv_prev: Optional[float],
         levels: List[ResistanceLevel],
         pdh: Optional[float],
         pdl: Optional[float],
         pdc: Optional[float],
     ) -> None:
-        """Advance detector buffers and state during the opening warmup window without emitting."""
+        """Advance detector buffers and state during warmup/cooldown without emitting."""
         self.breakout_detector.update(
             candle=candle,
             avg_volume=avg_volume,
@@ -472,19 +489,13 @@ class AresEngine:
                 strike=atm.ce.strike if (atm and atm.ce) else None,
             )
         if settings.continuation_enabled:
-            self.continuation_detector.update(
+            self.continuation_detector.observe(
                 candle=candle,
-                avg_volume=avg_volume,
                 levels=levels,
                 pdh=pdh,
                 pdl=pdl,
             )
-        self.exhaustion_detector.update(
-            candle=candle,
-            iv_current=atm.ce.iv if (atm and atm.ce) else None,
-            iv_prev=iv_prev,
-            levels=levels,
-        )
+        self.exhaustion_detector.observe(candle)
 
     def clear_cooldown(self) -> None:
         """

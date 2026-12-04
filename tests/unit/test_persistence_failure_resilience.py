@@ -351,7 +351,6 @@ async def test_position_manager_persists_recover_from_transient_errors_without_m
         setup_type=SetupType.TREND_CONTINUATION,
         direction=Direction.BULLISH,
         trigger_price=25000.0,
-        entry_zone=(24995.0, 25005.0),
         stop_loss=24980.0,
         target_1=25020.0,
         target_2=25060.0,

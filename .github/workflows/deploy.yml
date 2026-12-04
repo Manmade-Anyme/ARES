@@ -2,7 +2,8 @@ name: deploy
 
 on:
   push:
-    branches: [main]
+    # Run tests on staging integration merges too; deploy/notify stay main-only below.
+    branches: [main, staging]
   pull_request:
   workflow_dispatch:
 

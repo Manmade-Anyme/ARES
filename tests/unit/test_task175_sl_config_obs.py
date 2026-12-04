@@ -186,7 +186,6 @@ def _tradeable_signal() -> AresSignal:
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BEARISH,
         trigger_price=24350.0,
-        entry_zone=(24339.35, 24349.35),
         stop_loss=24375.0,
         target_1=24252.35,
         target_2=24250.0,

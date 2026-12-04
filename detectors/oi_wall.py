@@ -416,18 +416,15 @@ class OIWallDetector:
         confidence, extra_reasons = self._evaluate_confidence(candle, bias, levels)
         reasons.extend(extra_reasons)
 
-        entry_zone_offset = settings.entry_zone_offset_pts
         strike_interval = settings.strike_interval
 
         trigger_price = decision.trigger_price if decision.trigger_price is not None else candle.close
-        entry_zone = (trigger_price - entry_zone_offset, trigger_price + entry_zone_offset)
         strike_to_trade = int(round(spot / strike_interval) * strike_interval)
 
         signal = AresSignal(
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=direction,
             trigger_price=trigger_price,
-            entry_zone=entry_zone,
             stop_loss=0.0,      # set by engine.apply_per_type_levels
             target_1=0.0,       # set by engine.apply_per_type_levels
             target_2=0.0,       # set by engine.apply_per_type_levels

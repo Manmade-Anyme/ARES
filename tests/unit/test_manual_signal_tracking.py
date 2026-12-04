@@ -16,7 +16,7 @@ from tests.unit.test_session_close_drain import candle, loop  # noqa: F401
 def trend_signal():
     return AresSignal(
         SetupType.TREND_CONTINUATION, Direction.BEARISH, 24000,
-        (23995, 24005), 24025, 23975, 23920, "MEDIUM", ["Trend resumed"],
+        24025, 23975, 23920, "MEDIUM", ["Trend resumed"],
         datetime(2026, 10, 21, 10), 24000, "PE",
     )
 

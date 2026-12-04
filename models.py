@@ -153,8 +153,7 @@ class AresSignal:
     Attributes:
         setup_type: The strategy that triggered the signal.
         direction: Bullish (CE) or Bearish (PE).
-        trigger_price: The spot price at the time of signal generation.
-        entry_zone: The suggested price range for trade entry.
+        trigger_price: The exact Spot entry price at signal generation.
         stop_loss: The invalidation level for the trade (Spot reference).
         target_1: First profit target based on structural support/resistance.
         target_2: Second profit target based on further structural levels.
@@ -167,7 +166,6 @@ class AresSignal:
     setup_type: SetupType
     direction: Direction
     trigger_price: float
-    entry_zone: Tuple[float, float]
     stop_loss: float
     target_1: float
     target_2: float

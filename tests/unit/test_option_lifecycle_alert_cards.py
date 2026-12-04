@@ -159,7 +159,7 @@ async def test_initial_enrolled_signal_keeps_bracket_without_card_a():
         candle = await fetcher.fetch_latest_candle()
     signal_timestamp = candle.timestamp
     signal = AresSignal(setup_type=SetupType.FAILED_BREAKOUT, direction=Direction.BULLISH,
-                        trigger_price=24000, entry_zone=(23999, 24001), stop_loss=23990,
+                        trigger_price=24000, stop_loss=23990,
                         target_1=24018, target_2=24040, confidence="HIGH", reasons=["Confirmed"],
                         timestamp=signal_timestamp, strike_to_trade=24000, option_type="CE")
     signal.bracket = SimpleNamespace(security_id="51333", expiry_date="2026-10-27", entry_limit=100.5,

@@ -173,7 +173,6 @@ def _make_signal_obj(
         setup_type=SetupType.OI_WALL_REJECTION,
         direction=direction,
         trigger_price=trigger,
-        entry_zone=(trigger - 5.0, trigger + 5.0),
         stop_loss=sl,
         target_1=t1,
         target_2=t2,
@@ -705,9 +704,9 @@ def test_oi_wall_rejects_vwap_overextension_on_stale_wall():
     assert "VWAP" in (dec.rejection_reason or "")
 
 
-def test_execution_eligible_gating_and_iv_breakout_default_disabled():
-    assert NON_EXPIRY_CONFIG.iv_breakout_enabled is False
-    assert EXPIRY_CONFIG.iv_breakout_enabled is False
+def test_execution_eligible_gating_and_iv_breakout_defaults():
+    assert NON_EXPIRY_CONFIG.iv_breakout_enabled is True
+    assert EXPIRY_CONFIG.iv_breakout_enabled is True
 
     engine = AresEngine()
     ts = datetime(2026, 12, 1, 10, 30, tzinfo=IST)
@@ -717,11 +716,13 @@ def test_execution_eligible_gating_and_iv_breakout_default_disabled():
     for setup, extra_ctx, expected_eligible in [
         (SetupType.OI_WALL_REJECTION, {}, True),
         (SetupType.TREND_CONTINUATION, {}, True),
-        (SetupType.FAILED_BREAKOUT, {}, False),
-        (SetupType.EXHAUSTION_REVERSAL, {}, False),
+        (SetupType.FAILED_BREAKOUT, {}, True),
+        (SetupType.EXHAUSTION_REVERSAL, {}, True),
+        (SetupType.TREND_EXPANSION_RECLAIM, {}, True),
+        (SetupType.TREND_EXPANSION_BREAKOUT, {}, True),
         (SetupType.TREND_EXPANSION_RECLAIM, {"signal_mode": "MANUAL_SIGNAL_REFERENCE"}, False),
         (SetupType.TREND_EXPANSION_BREAKOUT, {"signal_mode": "MANUAL_SIGNAL_REFERENCE"}, False),
-        (SetupType.IV_GATED_BREAKOUT, {}, False),
+        (SetupType.IV_GATED_BREAKOUT, {}, True),
     ]:
         sig = _make_signal_obj(Direction.BULLISH, ts=ts)
         sig.setup_type = setup
@@ -740,6 +741,8 @@ def test_execution_eligible_gating_and_iv_breakout_default_disabled():
             else:
                 out = engine.tick(candle, [], atm, 0.0, [])
 
+        if setup != SetupType.OI_WALL_REJECTION:
+            assert out is not None
         if out is not None:
             assert out.market_context["execution_eligible"] is expected_eligible
 

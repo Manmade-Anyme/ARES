@@ -57,7 +57,7 @@ def test_exhaustion_confidence_high(exhaustion_detector, sample_levels):
     assert signal is not None
     assert signal.direction == Direction.BEARISH
     assert signal.confidence == "MEDIUM"
-    assert signal.market_context["execution_eligible"] is False
+    assert signal.market_context["execution_eligible"] is True
     assert signal.market_context["uncalibrated_high_suppressed"] is True
     assert any("[CONFIDENCE GATE]" in reason for reason in signal.reasons)
 
@@ -303,27 +303,31 @@ async def test_exhaustion_execution_eligible_false_skipped_by_dispatcher(exhaust
         exhaustion_detector.volume_history.append(100000)
         exhaustion_detector.close_history.append(25000.0)
 
-    signal = exhaustion_detector.update(
-        OHLCVCandle(
-            timestamp=datetime(2026, 11, 27, 11, 5),
-            open=25030.0,
-            high=25070.0,
-            low=25025.0,
-            close=25031.0,
-            volume=1000000,
-            vwap=25000.0,
-        ),
-        iv_current=20.0,
-        iv_prev=15.0,
-        levels=[],
+    candle = OHLCVCandle(
+        timestamp=datetime(2026, 11, 27, 11, 5),
+        open=25030.0,
+        high=25070.0,
+        low=25025.0,
+        close=25031.0,
+        volume=1000000,
+        vwap=25000.0,
     )
-    assert signal is not None
-    assert signal.market_context["execution_eligible"] is False
+    enabled_signal = exhaustion_detector.update(candle, iv_current=20.0, iv_prev=15.0, levels=[])
+    assert enabled_signal is not None
+    assert enabled_signal.market_context["execution_eligible"] is True
 
-    dispatcher = SignalDispatcher(OrderManager(), SimpleNamespace(active_trades=[]))
-    dispatched = await dispatcher.dispatch(signal, spot=signal.trigger_price, full_chain=[])
-    assert dispatched is False
-    assert signal.trade_binding_status == "NON_EXECUTABLE_SETUP"
+    try:
+        settings.apply_profile(replace(NON_EXPIRY_CONFIG, exhaustion_execution_eligible=False))
+        signal = exhaustion_detector.update(candle, iv_current=20.0, iv_prev=15.0, levels=[])
+        assert signal is not None
+        assert signal.market_context["execution_eligible"] is False
+
+        dispatcher = SignalDispatcher(OrderManager(), SimpleNamespace(active_trades=[]))
+        dispatched = await dispatcher.dispatch(signal, spot=signal.trigger_price, full_chain=[])
+        assert dispatched is False
+        assert signal.trade_binding_status == "NON_EXECUTABLE_SETUP"
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
 
 
 def test_engine_honors_exhaustion_execution_eligible():

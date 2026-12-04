@@ -53,7 +53,6 @@ class TestEngineEfficiencyGates(unittest.TestCase):
             setup_type=setup_type,
             direction=direction,
             trigger_price=trigger,
-            entry_zone=(trigger - 5.0, trigger + 5.0),
             stop_loss=stop_loss,
             target_1=target_1,
             target_2=target_1 + (35.0 if direction == Direction.BULLISH else -35.0),

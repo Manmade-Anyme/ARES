@@ -12,7 +12,6 @@ class TestManm150Coverage(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BULLISH,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=23950.0,
             target_1=24050.0,
             target_2=24100.0,

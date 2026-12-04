@@ -73,7 +73,6 @@ def _signal(setup_type, direction=Direction.BULLISH):
         setup_type=setup_type,
         direction=direction,
         trigger_price=24000.0,
-        entry_zone=(23995.0, 24005.0),
         stop_loss=23988.0,
         target_1=24020.0,
         target_2=24040.0,

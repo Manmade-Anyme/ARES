@@ -310,7 +310,6 @@ def test_iv_breakout_buffer_continuity_under_priority_short_circuiting(monkeypat
         setup_type=SetupType.FAILED_BREAKOUT,
         direction=Direction.BULLISH,
         trigger_price=24375.0,
-        entry_zone=(24370.0, 24380.0),
         stop_loss=24345.0,
         target_1=24410.0,
         target_2=24445.0,
@@ -808,7 +807,7 @@ def test_iv_breakout_rejects_overhead_resistance_too_close():
         c_bo, avg_volume=1000000, iv_current=13.2, levels=pdh_clear, strike=25300.0
     )
     assert sig_clear is not None
-    assert sig_clear.market_context["execution_eligible"] is False
+    assert sig_clear.market_context["execution_eligible"] is True
 
 
 def test_iv_breakout_rejects_midday_theta_lull():

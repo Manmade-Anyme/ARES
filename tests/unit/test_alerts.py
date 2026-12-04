@@ -17,7 +17,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BULLISH,
             trigger_price=23000.0,
-            entry_zone=(22950.0, 23050.0),
             stop_loss=22900.0,
             target_1=23100.0,
             target_2=23200.0,
@@ -32,7 +31,7 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
         msg = format_signal(signal, spot=23005.0)
         self.assertIn("🕒 Time  : 16-Jun-2026 12:30:45 IST", msg)
         self.assertIn("📍 Spot  : 23005.00", msg)
-        self.assertIn("✅ Entry : **22950.00 - 23050.00**", msg)
+        self.assertIn("✅ Entry : **23000.00** (Spot Ref)", msg)
         self.assertIn("🛑 SL    : **22900.00 **(Spot Ref)", msg)
         self.assertIn("🎯 Target: **T1=23100.00 | T2=23200.00**", msg)
         self.assertIn("⚡ Trade : **23000 CE**", msg)
@@ -49,7 +48,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BEARISH,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=24025.0,
             target_1=23950.0,
             target_2=23900.0,
@@ -97,7 +95,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BULLISH,
             trigger_price=23000.0,
-            entry_zone=(22950.0, 23050.0),
             stop_loss=22900.0,
             target_1=23100.0,
             target_2=23200.0,
@@ -123,7 +120,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.FAILED_BREAKOUT,
             direction=Direction.BULLISH,
             trigger_price=23000.0,
-            entry_zone=(22950.0, 23050.0),
             stop_loss=22900.0,
             target_1=23100.0,
             target_2=23200.0,
@@ -370,7 +366,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BEARISH,
             trigger_price=24075.0,
-            entry_zone=(24070.0, 24080.0),
             stop_loss=24091.0,  # 9 pts from 24100 wall
             target_1=24040.0,
             target_2=24000.0,
@@ -423,7 +418,6 @@ class TestAlerts(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BULLISH,
             trigger_price=22954.10,
-            entry_zone=(22949.10, 22959.10),
             stop_loss=22938.10,
             target_1=22979.10,
             target_2=23000.00,

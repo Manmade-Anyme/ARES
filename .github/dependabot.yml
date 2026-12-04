@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    target-branch: staging
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # xgboost is intentionally pinned to 3.0.5 in requirements.txt for python:3.10-slim wheel compatibility
+      # and saved model pickle compatibility with ml_signal/models/*.joblib.
+      - dependency-name: "xgboost"
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: staging
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

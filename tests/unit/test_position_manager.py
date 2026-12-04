@@ -226,7 +226,6 @@ class TestPositionManager(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BULLISH,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=23975.0,
             target_1=24050.0,
             target_2=24100.0,
@@ -263,7 +262,6 @@ class TestPositionManager(unittest.IsolatedAsyncioTestCase):
             setup_type=SetupType.OI_WALL_REJECTION,
             direction=Direction.BULLISH,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=23975.0,
             target_1=24050.0,
             target_2=24100.0,
@@ -591,7 +589,6 @@ class TestIntrabarExitsAndDedup(unittest.IsolatedAsyncioTestCase):
             setup_type=setup_type,
             direction=Direction.BULLISH,
             trigger_price=24000.0,
-            entry_zone=(23990.0, 24010.0),
             stop_loss=23975.0,
             target_1=24050.0,
             target_2=24100.0,
@@ -1790,7 +1787,7 @@ async def test_manual_entry_does_not_replay_earlier_same_candle_wicks(atr_positi
 async def test_paper_context_write_failure_retries_without_losing_atr_context(atr_position_manager, failure):
     pm, client, _ = atr_position_manager
     signal = AresSignal(
-        SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000, (23995, 24005),
+        SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
         23990, 24020, 24040, "MEDIUM", [], datetime(2099, 1, 1, 10), 24000, "CE",
     )
     signal.trade_id = "atr-runner"
@@ -1905,7 +1902,7 @@ async def test_terminal_atr_telemetry_survives_closed_analytics_callback_loop(at
 
 def _reference_signal():
     signal = AresSignal(SetupType.TREND_CONTINUATION, Direction.BULLISH, 24000,
-                        (23995, 24005), 23990, 24020, 24040, 'MEDIUM', [],
+                        23990, 24020, 24040, 'MEDIUM', [],
                         datetime(2026, 10, 21, 10), 24000, 'CE')
     signal.market_context['tracking_mode'] = 'SIGNAL_REFERENCE'
     return signal

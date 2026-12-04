@@ -1,5 +1,6 @@
 import pytest
 from datetime import datetime
+from unittest.mock import patch
 from models import OHLCVCandle, SetupType, Direction, ResistanceLevel
 from oi_watch_context import IST
 from config import settings
@@ -372,7 +373,7 @@ def test_trade_9516_opening_chop_before_0945_ist_rejected(breakout_detector):
     assert breakout_detector.active is None
 
 
-def test_failed_breakout_signal_marks_execution_ineligible(breakout_detector, sample_levels):
+def test_failed_breakout_signal_execution_eligibility(breakout_detector, sample_levels):
     candle1 = OHLCVCandle(
         timestamp=datetime(2026, 11, 20, 10, 15, tzinfo=IST),
         open=24090.0,
@@ -381,7 +382,6 @@ def test_failed_breakout_signal_marks_execution_ineligible(breakout_detector, sa
         close=24110.0,
         volume=50000,
     )
-    breakout_detector.update(candle1, 100000.0, 5.0, 100, 100, 100, 100, sample_levels)
     candle2 = OHLCVCandle(
         timestamp=datetime(2026, 11, 20, 10, 16, tzinfo=IST),
         open=24110.0,
@@ -391,9 +391,17 @@ def test_failed_breakout_signal_marks_execution_ineligible(breakout_detector, sa
         volume=40000,
         vwap=24095.0,
     )
+
+    breakout_detector.update(candle1, 100000.0, 5.0, 100, 100, 100, 100, sample_levels)
     signal = breakout_detector.update(candle2, 100000.0, 0.0, 150, 100, 100, 100, sample_levels)
     assert signal is not None
-    assert signal.market_context["execution_eligible"] is False
+    assert signal.market_context["execution_eligible"] is True
+
+    with patch.object(settings, "failed_breakout_execution_eligible", False):
+        breakout_detector.update(candle1, 100000.0, 5.0, 100, 100, 100, 100, sample_levels)
+        disabled_signal = breakout_detector.update(candle2, 100000.0, 0.0, 150, 100, 100, 100, sample_levels)
+    assert disabled_signal is not None
+    assert disabled_signal.market_context["execution_eligible"] is False
 
 
 def test_parse_ist_time_valid_and_invalid():
