@@ -55,7 +55,7 @@ jobs:
           # TASK-210/211: include both confirmed-signal and ready-watch worker tests.
           python -m pytest tests/unit/test_task210*.py tests/unit/test_task211*.py -q --cov=system_one --cov-branch --cov-report=term-missing --cov-fail-under=100
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
 
