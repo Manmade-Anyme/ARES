@@ -5,7 +5,7 @@ from typing import List, Dict, Any, Tuple, Optional
 import xgboost as xgb
 
 from ml_signal.config import MLConfig, DEFAULT_CONFIG
-from ml_signal.dataset import build_real_outcome_frame, feature_columns
+from ml_signal.dataset import build_real_outcome_frame, feature_columns, stage1_feature_columns
 from ml_signal.validation import WalkForwardPurgedCV, build_fold_result, compute_cv_metrics
 from ml_signal.leakage_guards import (
     assert_no_outcome_leakage,
@@ -13,7 +13,7 @@ from ml_signal.leakage_guards import (
     assert_train_test_purged,
     deduplicate_snapshots
 )
-from ml_signal.pipeline_market_movement import MarketMovementPipeline
+from ml_signal.pipeline_market_movement import MarketMovementPipeline  # noqa: F401
 
 STAGE2_TARGET_CANDIDATES = [
     "structure_features__dist_to_nearest_support",
@@ -200,15 +200,9 @@ class TradeOutcomePipeline:
         oof_labels = np.zeros(len(df))
         oof_mask = np.zeros(len(df), dtype=bool)
         
-        stage1_pipeline = MarketMovementPipeline(self.config)
         stage1_feat_cols = []
         if market_snapshots_df is not None and not market_snapshots_df.empty:
-            stage1_feat_cols = [
-                c for c in feature_columns(market_snapshots_df)
-                if not c.startswith("detector_scores__")
-                and not c.startswith("structure__")
-                and not c.startswith("greek__")
-            ]
+            stage1_feat_cols = stage1_feature_columns(market_snapshots_df)
             
         for train_idx, test_idx, fold_info in cv.split(df, timestamp_col="timestamp", resolution_col="resolution_timestamp"):
             train_df = df.iloc[train_idx].copy()

@@ -2,16 +2,14 @@ import pandas as pd
 import numpy as np
 from typing import List, Dict, Any, Tuple, Optional
 import xgboost as xgb
-from copy import deepcopy
 
 from ml_signal.config import MLConfig, DEFAULT_CONFIG
-from ml_signal.dataset import build_labeled_frame, feature_columns
+from ml_signal.dataset import build_labeled_frame, stage1_feature_columns
 from ml_signal.validation import WalkForwardPurgedCV, build_fold_result, compute_cv_metrics
 from ml_signal.leakage_guards import (
     assert_no_outcome_leakage,
     assert_chronological_integrity,
     assert_train_test_purged,
-    deduplicate_snapshots
 )
 
 class MarketMovementPipeline:
@@ -34,12 +32,7 @@ class MarketMovementPipeline:
         assert_chronological_integrity(df)
         
         # Strictly exclude detector_scores and schema metadata artifacts
-        feat_cols = [
-            c for c in feature_columns(df)
-            if not c.startswith("detector_scores__")
-            and not c.startswith("structure__")
-            and not c.startswith("greek__")
-        ]
+        feat_cols = stage1_feature_columns(df)
         assert_no_outcome_leakage(feat_cols)
         
         return df
@@ -54,12 +47,7 @@ class MarketMovementPipeline:
             return None, {}
             
         if feat_cols is None:
-            feat_cols = [
-                c for c in feature_columns(df)
-                if not c.startswith("detector_scores__")
-                and not c.startswith("structure__")
-                and not c.startswith("greek__")
-            ]
+            feat_cols = stage1_feature_columns(df)
         
         cv = WalkForwardPurgedCV(
             n_splits=n_splits,

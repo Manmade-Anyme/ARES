@@ -4,6 +4,16 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Ponytail Zero-Logic-Change Code Deduplication & Dead-Import Cleanup (`TASK-20261207`):**
+  - **Changes**:
+    - `fetchers/__init__.py`, `fetchers/oi_fetcher.py`, `fetchers/price_fetcher.py`: Consolidated 3 duplicate Dhan API error-parsing blocks into `fetchers.format_dhan_api_error` (preserving `remarks -> data -> empty_fallback_prefix` precedence and `Unknown API error (Empty Remarks)` formatting).
+    - `ml_signal/dataset.py`, `ml_signal/pipeline_market_movement.py`, `ml_signal/pipeline_trade_outcomes.py`, `ml_signal/train_offline.py`: Extracted 5 Stage-1 ML feature-exclusion filters (`detector_scores__*`, `structure__*`, `greek__*`) into `ml_signal.dataset.stage1_feature_columns`.
+    - `oi_watch_context.py`, `trade_candles.py`: Unified duplicate numeric coercion into `oi_watch_context._number` (adding `OverflowError` handling and importing `_number` in `trade_candles.py`).
+    - `position_manager.py`: Replaced 11 dynamic `__import__("storage").to_utc_iso` lookups with `_storage.to_utc_iso`.
+    - Removed 18 verified unused imports and dead local variables across `atr_trailing.py`, `detectors/{iv_breakout,oi_wall_entry}.py`, `fetchers/price_fetcher.py`, `ml_signal/{calibrator,live,pipeline_market_movement,pipeline_trade_outcomes,train_offline}.py`, `poc/iv_breakout_expansion_poc.py`, `position_manager.py`, and `scripts/audit_ml_missingness.py` (preserving `MarketMovementPipeline` with `# noqa: F401` in `ml_signal/pipeline_trade_outcomes.py` for mock compatibility).
+    - `requirements.txt`, `.dockerignore`: Removed unused `tqdm` dependency and excluded `.git` and `**/.claude` from Docker build context.
+  - **Tests**: Merged 3 unique legacy report tests (`_legacy_report_trade`) from misplaced root `test_reports.py` into `tests/unit/test_reports.py` and removed root `test_reports.py`; full unit suite `python -m pytest tests/ -q` passed (`2,989 passed, 9 warnings, 59 subtests passed`), `ruff check --select F401,F841,F811` clean (`0` violations), and `system_one` coverage preserved at `100.00%` branch + line.
+
 - **Eliminate Midday Tick-Replay Event-Loop Stall (`TASK-20261204`):**
   - **Root causes fixed**:
     - `PositionManager` keeps terminal (`CLOSED`/`STOPPED_OUT`) trades inside `self.active_trades` for end-of-day sync/recovery, so `bool(position_manager.active_trades)` in `main._sleep_with_tick_exits` and `_fetch_candle_with_protection` stayed `True` all session after the first closed trade and ran `_monitor_completed_atr` on every 2s wakeup with zero open trades.

@@ -3,7 +3,7 @@ from dataclasses import replace
 from typing import Optional, List, Dict, Any, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
 from config import settings
-from oi_watch_context import IST, normalize_ist_timestamp as _normalize_ist_timestamp
+from oi_watch_context import normalize_ist_timestamp as _normalize_ist_timestamp
 
 
 class OIWallEntryFilter:

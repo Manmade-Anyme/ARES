@@ -1,6 +1,6 @@
 """Shared fetcher package utilities, including the bounded Dhan executor."""
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Any, Optional
 
 _DHAN_EXECUTOR: Optional[ThreadPoolExecutor] = None
 
@@ -14,3 +14,52 @@ def get_dhan_executor() -> ThreadPoolExecutor:
             thread_name_prefix="ares-dhan",
         )
     return _DHAN_EXECUTOR
+
+
+def format_dhan_api_error(
+    response: Any,
+    *,
+    empty_fallback_prefix: str = "Unknown API error",
+) -> str:
+    """Extract a normalized error message from a failed Dhan API response."""
+    error_msg = "Unknown API error"
+    error_type = ""
+
+    if isinstance(response, dict):
+        remarks = response.get("remarks")
+        if isinstance(remarks, dict):
+            error_msg = (
+                remarks.get("error_message")
+                or remarks.get("errorMessage")
+                or error_msg
+            )
+            error_type = (
+                remarks.get("error_type")
+                or remarks.get("errorType")
+                or error_type
+            )
+        elif isinstance(remarks, str) and remarks:
+            error_msg = remarks
+
+        if error_msg == "Unknown API error":
+            data_field = response.get("data")
+            if isinstance(data_field, dict):
+                error_msg = (
+                    data_field.get("errorMessage")
+                    or data_field.get("error_message")
+                    or data_field.get("message")
+                    or data_field.get("error")
+                    or error_msg
+                )
+                error_type = (
+                    data_field.get("errorType")
+                    or data_field.get("error_type")
+                    or error_type
+                )
+            elif isinstance(data_field, str) and data_field:
+                error_msg = data_field
+
+    if error_msg == "Unknown API error":
+        error_msg = f"{empty_fallback_prefix}. Raw response: {response}"
+
+    return f"Dhan API Error ({error_type}): {error_msg}"

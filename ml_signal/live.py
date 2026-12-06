@@ -13,7 +13,7 @@ import logging
 import os
 from collections import deque
 from datetime import datetime
-from typing import Optional, Dict, Any, Tuple, TYPE_CHECKING
+from typing import Optional, Dict, Any, Tuple
 
 from dhanhq import dhanhq
 from supabase import create_client, Client
