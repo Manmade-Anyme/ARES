@@ -227,8 +227,12 @@ def test_t2_clearance_exact_boundary_accepted_and_below_rejected(settings):
     apply_per_type_levels(sig_skip, settings, [lvl(25792.45 + 14.95), lvl(25850.0)])
     assert sig_skip.target_2 == pytest.approx(25850.0)
 
-    # IV_GATED_BREAKOUT exact boundary 20.0 pts past T1 accepted (e.g. PDH 26 pts past T1)
-    entry_iv = 25763.7  # T1=25798.7
+    # IV_GATED_BREAKOUT exact boundary 20.0 pts past T1 accepted; 19.95 pts rejected
+    entry_iv = 25763.7  # T1=25793.7 (30.0 pts)
     sig_iv = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry_iv, 0.0, 0.0, 0.0)
-    apply_per_type_levels(sig_iv, settings, [lvl(25798.7 + 20.0), lvl(25850.0)])
-    assert sig_iv.target_2 == pytest.approx(25818.7)
+    apply_per_type_levels(sig_iv, settings, [lvl(25793.7 + 20.0), lvl(25850.0)])
+    assert sig_iv.target_2 == pytest.approx(25813.7)
+
+    sig_iv_skip = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry_iv, 0.0, 0.0, 0.0)
+    apply_per_type_levels(sig_iv_skip, settings, [lvl(25793.7 + 19.95), lvl(25850.0)])
+    assert sig_iv_skip.target_2 == pytest.approx(25850.0)

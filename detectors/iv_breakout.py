@@ -20,6 +20,7 @@ from models import (
     Direction,
 )
 from config import settings
+from oi_watch_context import parse_ist_time
 from options_math import evaluate_iv_velocity, select_iv_velocity_samples
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
@@ -192,8 +193,9 @@ class IVBreakoutDetector:
             return None
 
         # 1c. Late-session cutoff: block new entries at/after the configured IST HH:MM
-        cutoff = getattr(settings, "iv_breakout_latest_entry_ist", "14:30")
-        if cutoff and hhmm >= cutoff:
+        cutoff_time = parse_ist_time(getattr(settings, "iv_breakout_latest_entry_ist", "14:30"))
+        candle_time = parse_ist_time(hhmm)
+        if cutoff_time is not None and candle_time is not None and candle_time >= cutoff_time:
             self.latest_rejection_reason = "LATE_SESSION_CUTOFF"
             return None
 

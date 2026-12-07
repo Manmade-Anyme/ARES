@@ -1057,3 +1057,13 @@ def test_iv_breakout_allows_entry_before_late_session_cutoff():
     """14:29 IST is still tradable (cutoff is not the rejection reason)."""
     detector, _ = _late_session_run((14, 29))
     assert detector.latest_rejection_reason != "LATE_SESSION_CUTOFF"
+
+
+def test_iv_breakout_latest_entry_ist_parses_unpadded_time(monkeypatch):
+    """Unpadded/whitespace HH:MM cutoff is parsed via parse_ist_time instead of string >=."""
+    from detectors import iv_breakout as iv_mod
+    monkeypatch.setattr(iv_mod.settings, "iv_breakout_latest_entry_ist", "9:45 ")
+    detector, sig = _late_session_run((10, 0))
+    assert sig is None
+    assert detector.latest_rejection_reason == "LATE_SESSION_CUTOFF"
+    assert detector.fired_today is False

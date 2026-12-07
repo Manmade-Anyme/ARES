@@ -56,9 +56,45 @@ class SignalDispatcher:
         await self._observe(record, full_chain, spot)
         return bool(signal.trade_id)
 
+    def _sync_active_spot_sl(self, correlation_id):
+        """Sync ratcheted active trade stop_loss (e.g. pre-T1 tightening) into OrderRecord."""
+        entry = self._signals.get(correlation_id)
+        record = self.orders.records.get(correlation_id)
+        if entry is None or record is None or record.status in {"CANCELLED", "REJECTED", "CLOSED"}:
+            return
+        signal, _ = entry
+        active_trades = getattr(self.positions, "active_trades", None) or []
+        trade = None
+        if getattr(signal, "trade_id", None) is not None:
+            trade = next(
+                (item for item in active_trades if str(item.get("id")) == str(signal.trade_id)),
+                None,
+            )
+        if trade is None and getattr(signal, "id", None) is not None:
+            trade = next(
+                (
+                    item for item in active_trades
+                    if str(item.get("signal_uuid") or item.get("signal_id") or "") == str(signal.id)
+                ),
+                None,
+            )
+        if not isinstance(trade, dict):
+            return
+        raw_sl = trade.get("stop_loss")
+        if raw_sl is None or isinstance(raw_sl, bool):
+            return
+        try:
+            candidate_sl = float(raw_sl)
+        except (TypeError, ValueError, OverflowError):
+            return
+        ratchet = getattr(self.orders, "ratchet_spot_sl", None)
+        if callable(ratchet):
+            ratchet(correlation_id, candidate_sl)
+
     async def on_snapshot(self, full_chain, spot):
         for correlation_id in tuple(self._signals):
             try:
+                self._sync_active_spot_sl(correlation_id)
                 await self._observe(self.orders.records[correlation_id], full_chain, spot)
             except Exception:
                 logger.exception("Paper order update failed for %s; will retry", correlation_id)
@@ -67,6 +103,7 @@ class SignalDispatcher:
         # Pending orders also need invalidation, even without an active trade.
         for correlation_id in tuple(self._signals):
             try:
+                self._sync_active_spot_sl(correlation_id)
                 record = self.orders.on_spot(correlation_id, spot)
                 self._publish(record)
                 await self._sync(record)
