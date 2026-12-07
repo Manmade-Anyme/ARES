@@ -281,6 +281,21 @@ class OrderManager:
         self._paper_exit(record, remaining, None, reason)
         return record
 
+    def ratchet_spot_sl(self, correlation_id, candidate_sl):
+        """Ratchet active_spot_sl one-way toward entry without ever loosening it."""
+        record = self.records[correlation_id]
+        if (not _positive(candidate_sl)
+                or record.status in {"CANCELLED", "REJECTED", "CLOSED"}
+                or record.bracket is None):
+            return record
+        direction = 1 if record.bracket.option_type == "CE" else -1
+        bound = max if direction == 1 else min
+        updated = round(bound(record.active_spot_sl, float(candidate_sl)), 2)
+        if updated != record.active_spot_sl:
+            record.active_spot_sl = updated
+            self._save()
+        return record
+
     def on_spot(self, correlation_id, spot, option_bid=None):
         """Invalidate pending entries and trigger directional synthetic paper exits."""
         record = self.records[correlation_id]

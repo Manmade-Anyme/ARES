@@ -94,8 +94,8 @@ def test_iv_breakout_levels_configured():
     """Ensures SetupType.IV_GATED_BREAKOUT has valid per-type levels."""
     assert SetupType.IV_GATED_BREAKOUT.value in _PER_TYPE_LEVELS_DEFAULT
     lv = _PER_TYPE_LEVELS_DEFAULT[SetupType.IV_GATED_BREAKOUT.value]
-    assert lv.stop_pts == 30.0
-    assert lv.target_1_pts == 35.0
+    assert lv.stop_pts == 18.0
+    assert lv.target_1_pts == 30.0
     assert lv.target_2_fallback_pts == 70.0
 
 
@@ -151,8 +151,8 @@ def test_ares_engine_emits_iv_breakout_signal(monkeypatch):
     assert signal.setup_type == SetupType.IV_GATED_BREAKOUT
     assert signal.direction == Direction.BULLISH
     # Engine levels assigned via apply_per_type_levels
-    assert signal.stop_loss == 24370.0 - 30.0  # 24340.0
-    assert signal.target_1 == 24370.0 + 35.0   # 24405.0
+    assert signal.stop_loss == 24370.0 - 18.0  # 24352.0
+    assert signal.target_1 == 24370.0 + 30.0   # 24400.0
 
 
 def test_iv_breakout_fails_closed_when_same_strike_three_minute_sample_is_missing():
@@ -1021,3 +1021,49 @@ def test_ares_engine_honors_iv_breakout_execution_eligible(monkeypatch):
     sig_enabled = _run_breakout(True)
     assert sig_enabled is not None
     assert sig_enabled.market_context["execution_eligible"] is True
+
+
+def _late_session_run(breakout_hhmm):
+    """Warm the detector with a flat base ending at breakout_hhmm, then fire a breakout candle."""
+    detector = IVBreakoutDetector()
+    h, m = breakout_hhmm
+    breakout_at = IST.localize(datetime(2026, 12, 7, h, m))
+    start = breakout_at - timedelta(minutes=26)
+    for i in range(26):
+        c = OHLCVCandle(
+            timestamp=start + timedelta(minutes=i),
+            open=25248.0, high=25260.0, low=25240.0, close=25250.0,
+            volume=1000000, vwap=25250.0,
+        )
+        detector.update(c, avg_volume=1000000, iv_current=13.0, strike=25300.0)
+    c_bo = OHLCVCandle(
+        timestamp=breakout_at,
+        open=25260.0, high=25272.0, low=25258.0, close=25269.05,
+        volume=1300000, vwap=25252.0,
+    )
+    sig = detector.update(c_bo, avg_volume=1000000, iv_current=13.2, strike=25300.0)
+    return detector, sig
+
+
+def test_iv_breakout_rejects_at_late_session_cutoff():
+    """Entries at/after 14:30 IST are blocked with LATE_SESSION_CUTOFF."""
+    detector, sig = _late_session_run((14, 30))
+    assert sig is None
+    assert detector.latest_rejection_reason == "LATE_SESSION_CUTOFF"
+    assert detector.fired_today is False
+
+
+def test_iv_breakout_allows_entry_before_late_session_cutoff():
+    """14:29 IST is still tradable (cutoff is not the rejection reason)."""
+    detector, _ = _late_session_run((14, 29))
+    assert detector.latest_rejection_reason != "LATE_SESSION_CUTOFF"
+
+
+def test_iv_breakout_latest_entry_ist_parses_unpadded_time(monkeypatch):
+    """Unpadded/whitespace HH:MM cutoff is parsed via parse_ist_time instead of string >=."""
+    from detectors import iv_breakout as iv_mod
+    monkeypatch.setattr(iv_mod.settings, "iv_breakout_latest_entry_ist", "9:45 ")
+    detector, sig = _late_session_run((10, 0))
+    assert sig is None
+    assert detector.latest_rejection_reason == "LATE_SESSION_CUTOFF"
+    assert detector.fired_today is False

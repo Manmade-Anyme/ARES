@@ -486,7 +486,8 @@ class PositionManager:
             "reasons": db_reasons,
             "spot_at_signal": float(signal.trigger_price),
             "confidence": signal.confidence,
-            "entry_spot": float(spot)
+            "entry_spot": float(spot),
+            "initial_sl": float(signal.stop_loss),
         }
         market_context.update(getattr(signal, "market_context", {}) or {})
         if getattr(signal, "suggested_lots", None) is not None:
@@ -1406,6 +1407,9 @@ class PositionManager:
                     await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
 
+            # Pre-T1 time-stop / half-SL tightening for 0-1 DTE trades
+            sl_tightened = self._maybe_tighten_pre_t1_sl(trade, price_event_ts)
+
             # Pre-T1 touch evaluations (trade state == "OPEN")
             target_1_hit = trade_high >= trade["target_1"] if sign == 1 else trade_low <= trade["target_1"]
             target_2_hit = trade_high >= trade["target_2"] if sign == 1 else trade_low <= trade["target_2"]
@@ -1568,7 +1572,208 @@ class PositionManager:
                 await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
 
+            elif sl_tightened:
+                await self._record_trade_update(trade, None, None, transition_event_ts)
+
         return events
+
+    @staticmethod
+    def _resolve_trade_expiry_date(trade: Dict[str, Any]) -> Optional[date]:
+        """Resolve the option contract expiry date from trade or market_context."""
+        context = trade.get("market_context") or {}
+        opt = context.get("option_trailing") or {}
+        opt_ref = context.get("option_reference") or {}
+        sizing = context.get("options_sizing") or {}
+        candidates = (
+            trade.get("expiry_date"),
+            trade.get("expiry"),
+            (opt.get("contract") or {}).get("expiry"),
+            (opt.get("contract") or {}).get("expiry_date"),
+            (opt_ref.get("contract") or {}).get("expiry_date"),
+            (opt_ref.get("contract") or {}).get("expiry"),
+            sizing.get("expiry_date"),
+            sizing.get("expiry"),
+            context.get("expiry_date"),
+            context.get("expiry"),
+        )
+        for raw in candidates:
+            if raw is None:
+                continue
+            if isinstance(raw, datetime):
+                return raw.date()
+            if isinstance(raw, date):
+                return raw
+            try:
+                return datetime.strptime(str(raw).strip()[:10], "%Y-%m-%d").date()
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return None
+
+    @staticmethod
+    def _pre_t1_option_stop(opt: Dict[str, Any]) -> float:
+        """Return the effective pre-T1 option stop without mutating original_option_sl."""
+        orig = float(opt["original_option_sl"])
+        candidate = (
+            opt.get("locked_option_sl")
+            if opt.get("phase") == "PRE_T1"
+            else opt.get("pre_t1_tightened_option_sl")
+        )
+        if candidate is None:
+            return orig
+        cand_f = float(candidate)
+        return max(orig, cand_f) if isfinite(cand_f) else orig
+
+    def _maybe_tighten_pre_t1_sl(self, trade: Dict[str, Any], observed_at) -> bool:
+        """One-way pre-T1 time-stop SL tightening for 0-1 DTE trades.
+
+        When an OPEN trade has not reached T1 after ``pre_t1_sl_tighten_minutes``
+        and its contract DTE is within ``0..pre_t1_sl_tighten_max_dte``, tighten
+        both the Spot SL and option trailing ``locked_option_sl`` (keeping
+        ``original_option_sl`` immutable) to ``pre_t1_sl_tighten_risk_fraction``
+        of initial risk without ever loosening an existing stop. Idempotent.
+        """
+        enabled_raw = getattr(settings, "pre_t1_sl_tighten_enabled", True)
+        enabled = enabled_raw if isinstance(enabled_raw, bool) else True
+        if not enabled:
+            return False
+
+        if trade.get("state") != "OPEN":
+            return False
+
+        market_context = trade.get("market_context")
+        if not isinstance(market_context, dict):
+            market_context = {}
+            trade["market_context"] = market_context
+
+        opt_ctx = market_context.get("option_trailing")
+        if market_context.get("pre_t1_sl_tightened") or (
+            isinstance(opt_ctx, dict) and opt_ctx.get("pre_t1_sl_tightened")
+        ):
+            return False
+
+        if isinstance(opt_ctx, dict):
+            if (opt_ctx.get("phase") in {"POST_T1", "POST_T2", "CLOSED"}
+                    or opt_ctx.get("t1_at")
+                    or int(opt_ctx.get("highest_milestone") or 0) >= 1):
+                return False
+
+        entry_raw = trade.get("entry_timestamp")
+        if not entry_raw or observed_at is None:
+            return False
+        try:
+            entry_dt = parse_candle_timestamp(entry_raw)
+            obs_dt = parse_candle_timestamp(observed_at)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return False
+
+        minutes_raw = getattr(settings, "pre_t1_sl_tighten_minutes", 35)
+        tighten_minutes = (
+            float(minutes_raw)
+            if isinstance(minutes_raw, (int, float)) and not isinstance(minutes_raw, bool)
+            else 35.0
+        )
+        elapsed_minutes = (obs_dt - entry_dt).total_seconds() / 60.0
+        if elapsed_minutes < tighten_minutes:
+            return False
+
+        expiry_date = self._resolve_trade_expiry_date(trade)
+        if expiry_date is None:
+            return False
+
+        max_dte_raw = getattr(settings, "pre_t1_sl_tighten_max_dte", 1)
+        max_dte = (
+            int(max_dte_raw)
+            if isinstance(max_dte_raw, (int, float)) and not isinstance(max_dte_raw, bool)
+            else 1
+        )
+        entry_date = entry_dt.astimezone(IST).date()
+        dte = (expiry_date - entry_date).days
+        if not (0 <= dte <= max_dte):
+            return False
+
+        direction = str(trade.get("direction") or "").upper()
+        sign = 1 if direction == "BULLISH" else -1 if direction == "BEARISH" else 0
+        if sign == 0:
+            return False
+
+        risk_frac_raw = getattr(settings, "pre_t1_sl_tighten_risk_fraction", 0.5)
+        risk_fraction = (
+            float(risk_frac_raw)
+            if isinstance(risk_frac_raw, (int, float)) and not isinstance(risk_frac_raw, bool)
+            else 0.5
+        )
+
+        try:
+            entry_price = float(trade["entry_price"])
+            current_sl = float(trade["stop_loss"])
+            raw_initial_sl = (
+                trade.get("initial_sl")
+                if trade.get("initial_sl") is not None
+                else market_context.get("initial_sl")
+                if market_context.get("initial_sl") is not None
+                else market_context.get("pre_t1_initial_sl")
+                if market_context.get("pre_t1_initial_sl") is not None
+                else opt_ctx.get("pre_t1_initial_sl")
+                if isinstance(opt_ctx, dict) and opt_ctx.get("pre_t1_initial_sl") is not None
+                else current_sl
+            )
+            initial_sl = float(raw_initial_sl)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+
+        spot_risk = abs(entry_price - initial_sl)
+        tightened_sl = round(entry_price - sign * risk_fraction * spot_risk, 2)
+        new_sl = max(current_sl, tightened_sl) if sign == 1 else min(current_sl, tightened_sl)
+        trade["stop_loss"] = new_sl
+        tightened_at_iso = _storage.to_utc_iso(obs_dt)
+
+        if isinstance(opt_ctx, dict):
+            if opt_ctx.get("index_guard_stop") is not None:
+                try:
+                    cur_guard = float(opt_ctx["index_guard_stop"])
+                    opt_ctx["index_guard_stop"] = (
+                        max(cur_guard, new_sl) if sign == 1 else min(cur_guard, new_sl)
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+            sizing = market_context.get("options_sizing") or {}
+            opt_entry = (
+                opt_ctx.get("original_option_entry")
+                if opt_ctx.get("original_option_entry") is not None
+                else opt_ctx.get("entry_limit")
+                if opt_ctx.get("entry_limit") is not None
+                else sizing.get("entry_limit")
+            )
+            orig_opt_sl = opt_ctx.get("original_option_sl")
+            if opt_entry is not None and orig_opt_sl is not None:
+                try:
+                    opt_entry_f = float(opt_entry)
+                    orig_opt_sl_f = float(orig_opt_sl)
+                    initial_opt_risk = max(0.0, opt_entry_f - orig_opt_sl_f)
+                    tightened_opt_sl = round(opt_entry_f - risk_fraction * initial_opt_risk, 2)
+                    cur_locked = (
+                        float(opt_ctx["locked_option_sl"])
+                        if opt_ctx.get("locked_option_sl") is not None
+                        else orig_opt_sl_f
+                    )
+                    new_locked = max(orig_opt_sl_f, cur_locked, tightened_opt_sl)
+                    opt_ctx["pre_t1_tightened_option_sl"] = new_locked
+                    if opt_ctx.get("locked_option_sl") is None or new_locked > cur_locked:
+                        opt_ctx["previous_locked_option_sl"] = cur_locked
+                        opt_ctx["locked_option_sl"] = new_locked
+                        opt_ctx["stop_effective_at"] = tightened_at_iso
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            opt_ctx["pre_t1_sl_tightened"] = True
+            opt_ctx["pre_t1_sl_tightened_at"] = tightened_at_iso
+            opt_ctx["pre_t1_initial_sl"] = initial_sl
+
+        market_context["pre_t1_sl_tightened"] = True
+        market_context["pre_t1_sl_tightened_at"] = tightened_at_iso
+        market_context["pre_t1_initial_sl"] = initial_sl
+        market_context.setdefault("initial_sl", initial_sl)
+        return True
 
     async def _record_t2_touch(self, trade, high, low, event_ts, candle_timestamp, spot_price):
         """Record one spot milestone without changing the ATR runner lifecycle."""
@@ -1878,12 +2083,13 @@ class PositionManager:
     def _persist_trade_context(
         self, trade_id, atr_snapshot=None, t2_snapshot=None, target_snapshot=None,
         reference_milestone_snapshot=None, candles=None, option_candles=None,
-        live_spot=None,
+        live_spot=None, pre_t1_snapshot=None,
     ):
         """Merge owned context keys under the shared execution/ATR context lock."""
         if (atr_snapshot is None and t2_snapshot is None and target_snapshot is None
                 and reference_milestone_snapshot is None and candles is None
-                and option_candles is None and live_spot is None):
+                and option_candles is None and live_spot is None
+                and pre_t1_snapshot is None):
             return
         if getattr(self, "supabase", None) is None:
             return
@@ -1915,6 +2121,10 @@ class PositionManager:
                 context["option_candles"] = option_candles
             if live_spot is not None:
                 context["live_spot"] = live_spot
+            if isinstance(pre_t1_snapshot, dict) and pre_t1_snapshot:
+                for key in ("pre_t1_sl_tightened", "pre_t1_sl_tightened_at", "pre_t1_initial_sl", "initial_sl"):
+                    if key in pre_t1_snapshot and pre_t1_snapshot[key] is not None:
+                        context[key] = pre_t1_snapshot[key]
             updated = self._supabase_call(
                 lambda: self.supabase.table("trade_analytics").update({"market_context": context}).eq("id", trade_id).execute()
             )
@@ -2013,6 +2223,12 @@ class PositionManager:
         reference_snapshot = deepcopy(
             trade.get("market_context", {}).get("option_reference_milestones")
         ) or None
+        raw_mc = trade.get("market_context") or {}
+        pre_t1_snapshot = {
+            k: raw_mc[k]
+            for k in ("pre_t1_sl_tightened", "pre_t1_sl_tightened_at", "pre_t1_initial_sl", "initial_sl")
+            if k in raw_mc and raw_mc[k] is not None
+        } or None
 
         opt_trailing = trade.get("market_context", {}).get("option_trailing")
         opt_snapshot = deepcopy(opt_trailing) if opt_trailing else None
@@ -2020,7 +2236,8 @@ class PositionManager:
         def _update(t_id=trade["id"], data=update_data, snapshot=atr_snapshot,
                     milestone=t2_snapshot, target=target_snapshot, refs=reference_snapshot,
                     entry=candle_entry_ts, sig=candle_signal_id, term=terminal,
-                    cont=deepcopy(candle_contract), live=candle_live_spot):
+                    cont=deepcopy(candle_contract), live=candle_live_spot,
+                    pre_t1=deepcopy(pre_t1_snapshot)):
             terminal = data["state"] in ["CLOSED", "STOPPED_OUT"]
             if terminal:
                 self._supabase_call(
@@ -2032,7 +2249,7 @@ class PositionManager:
             )
             self._persist_trade_context(
                 t_id, snapshot, milestone, target, refs, candles=candles,
-                option_candles=option_candles, live_spot=live,
+                option_candles=option_candles, live_spot=live, pre_t1_snapshot=pre_t1,
             )
             if not terminal:
                 self._supabase_call(
@@ -3903,7 +4120,7 @@ class PositionManager:
                 return ambiguity
             try:
                 price = float(ambiguity["price"])
-                original_stop = float(opt["original_option_sl"])
+                original_stop = PositionManager._pre_t1_option_stop(opt)
                 entry_premium = float(opt["original_option_entry"])
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
@@ -3918,7 +4135,7 @@ class PositionManager:
             return None
         try:
             price = float(bar.close)
-            stop = float(opt["original_option_sl"])
+            stop = self._pre_t1_option_stop(opt)
             event_at = parse_candle_timestamp(bar.end_time)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
             return None
@@ -3961,7 +4178,7 @@ class PositionManager:
         opt = trade["market_context"]["option_trailing"]
         try:
             price = float(bar.close)
-            original_stop = float(opt["original_option_sl"])
+            original_stop = self._pre_t1_option_stop(opt)
             entry_premium = float(opt["original_option_entry"])
             event_at = parse_candle_timestamp(bar.end_time)
             seeded_stop = None
@@ -4004,7 +4221,7 @@ class PositionManager:
             observed_at = parse_candle_timestamp(quote["observed_at"])
             received_at = parse_candle_timestamp(quote["received_at"])
             price = float(quote["price"])
-            stop = float(opt["original_option_sl"])
+            stop = self._pre_t1_option_stop(opt)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return None
         if (observed_at != event_at or received_at < observed_at
@@ -4055,7 +4272,7 @@ class PositionManager:
             observed_at = parse_candle_timestamp(quote["observed_at"])
             received_at = parse_candle_timestamp(quote["received_at"])
             price = float(quote["price"])
-            original_stop = float(opt["original_option_sl"])
+            original_stop = self._pre_t1_option_stop(opt)
             entry_premium = float(opt["original_option_entry"])
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return False
@@ -4340,7 +4557,7 @@ class PositionManager:
         try:
             fill_at = parse_candle_timestamp(execution.get("filled_at") or opt.get("activated_at"))
             source_second_end = observed_at + timedelta(seconds=1)
-            stop = float(opt["original_option_sl"])
+            stop = self._pre_t1_option_stop(opt)
             quote_price = float(price)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return False
@@ -4379,7 +4596,7 @@ class PositionManager:
             effective_at = parse_candle_timestamp(opt["stop_effective_at"])
             quote_price = float(price)
             entry = float(opt["original_option_entry"])
-            original_stop = float(opt["original_option_sl"])
+            original_stop = self._pre_t1_option_stop(opt)
             seeded_stop = float(opt["locked_option_sl"])
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return False
@@ -4434,7 +4651,7 @@ class PositionManager:
             t1_at = parse_candle_timestamp(opt["t1_at"]) if opt.get("t1_at") else None
             received = parse_candle_timestamp(received_at)
             trigger_price = float(price)
-            original_stop = float(opt["original_option_sl"])
+            original_stop = self._pre_t1_option_stop(opt)
             entry_premium = float(opt.get("original_option_entry") or original_stop)
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             return False, None
@@ -4631,7 +4848,7 @@ class PositionManager:
                         "price": price, "observed_at": observed_at.isoformat(),
                         "received_at": received_at.isoformat(), "source": quote_source,
                     }
-                    original_stop = float(opt["original_option_sl"])
+                    original_stop = self._pre_t1_option_stop(opt)
                     if prior_quote and prior_uncertainty is prior_quote and (retained_exit or price > original_stop):
                         await self._record_trade_update(trade, None, None, observed_at.isoformat())
                         continue
@@ -4712,7 +4929,7 @@ class PositionManager:
                     "received_at": received_at.isoformat(), "source": quote.get("source"),
                 }
                 if (phase == "PRE_T1"
-                        and float(opt["original_option_sl"]) < price <= float(opt["original_option_entry"])):
+                        and self._pre_t1_option_stop(opt) < price <= float(opt["original_option_entry"])):
                     pending = opt.setdefault("pending_t1_cost_quotes", [])
                     if not any(isinstance(saved, dict) and saved.get("observed_at") == observed_at.isoformat()
                                for saved in pending):
@@ -4793,11 +5010,12 @@ class PositionManager:
                             await self._record_trade_update(trade, current_spot, update_type_t2, observed_at.isoformat())
                         continue
 
-                if phase == "PRE_T1" and price <= float(opt["original_option_sl"]):
+                pre_t1_stop = self._pre_t1_option_stop(opt) if phase == "PRE_T1" else None
+                if phase == "PRE_T1" and pre_t1_stop is not None and price <= pre_t1_stop:
                     reason = await self._close_option_premium_trade(
                         trade, price, observed_at, source=quote.get("source") or "OPTION_QUOTE",
                         received_at=received_at.isoformat(), phase_override="PRE_T1",
-                        stop_override=opt.get("original_option_sl"))
+                        stop_override=pre_t1_stop)
                     if reason:
                         events.append((trade["id"], reason))
                 elif phase in {"POST_T1", "POST_T2"} and price <= float(active_stop):
@@ -5291,7 +5509,7 @@ class PositionManager:
                 if (not isfinite(quote_price) or quote_price <= 0
                         or not 0 <= (received_at - quote_at).total_seconds() <= 5):
                     continue
-                if previously_accepted and not float(opt["original_option_sl"]) < quote_price <= float(opt["original_option_entry"]):
+                if previously_accepted and not self._pre_t1_option_stop(opt) < quote_price <= float(opt["original_option_entry"]):
                     continue
                 if await self._reject_quote_before_active_stop(
                         trade, quote_at, received_at, price=quote_price,
@@ -5351,7 +5569,7 @@ class PositionManager:
                     and not opt.get("t1_at") and bar is not None and event_at.microsecond == 0
                     and not self._retained_t1_premium_exit(opt)):
                 try:
-                    original_stop = float(opt["original_option_sl"])
+                    original_stop = self._pre_t1_option_stop(opt)
                     bar_close = float(bar.close)
                 except (KeyError, TypeError, ValueError, OverflowError):
                     continue
@@ -5405,7 +5623,7 @@ class PositionManager:
                         try:
                             quote_at = parse_candle_timestamp(candidate["observed_at"])
                             quote_price = float(candidate["price"])
-                            original_stop = float(opt["original_option_sl"])
+                            original_stop = self._pre_t1_option_stop(opt)
                             entry_premium = float(opt["original_option_entry"])
                             raw_contract = candidate.get("contract") or {}
                         except (KeyError, TypeError, ValueError, OverflowError, OSError):

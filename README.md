@@ -142,11 +142,11 @@ The TASK-073 historical 18-trade replay gate was explicitly **skipped**, not pas
 
 | Setup | Initial SL | T1 | T2 fallback |
 |---|---:|---:|---:|
-| `EXHAUSTION_REVERSAL` | 10 | 18 | 40 |
-| `TREND_CONTINUATION` | 25 | 25 | 80 |
+| `EXHAUSTION_REVERSAL` | 18 | 24 | 45 |
+| `TREND_CONTINUATION` | 18 | 22 | 55 |
 | `OI_WALL_REJECTION` | 16 | 25 | 40 |
-| `FAILED_BREAKOUT` | 12 | 20 | 55 |
-| `IV_GATED_BREAKOUT` | 30 | 35 | 70 |
+| `FAILED_BREAKOUT` | 16 | 22 | 55 |
+| `IV_GATED_BREAKOUT` | 18 | 30 | 70 |
 
 T1 is a fixed per-setup distance. T2 selects the nearest eligible structural level beyond T1, or uses its fallback. T2 is displayed for reference; current post-T1 runners exit through ATR trailing.
 
