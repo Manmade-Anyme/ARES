@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 
 from dhanhq import dhanhq
 
-from fetchers import get_dhan_executor
+from fetchers import format_dhan_api_error, get_dhan_executor
 from models import OHLCVCandle
 from config import settings
 from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
@@ -89,7 +89,6 @@ class PriceFetcher:
     async def fetch_latest_spot(self) -> float:
         """Fetch a fresh independent REST LTP; never substitute a candle price."""
         securities = {settings.exchange_segment: [int(settings.security_id)]}
-        loop = asyncio.get_running_loop()
         try:
             response = await self._protective_request(lambda: self.dhan.ticker_data(securities))
         except Exception as exc:
@@ -125,8 +124,6 @@ class PriceFetcher:
         watermark. When auto_ack=False, timestamp advancement is deferred until
         acknowledge_candle is explicitly invoked by the consumer.
         """
-        loop = asyncio.get_running_loop()
-        
         today = datetime.now(IST).strftime("%Y-%m-%d")
         
         max_retries = 3
@@ -176,29 +173,12 @@ class PriceFetcher:
             
         has_error_type = isinstance(response.get("data"), dict) and "errorType" in response.get("data")
         if response.get("status") == "failure" or has_error_type:
-            # Robust error extraction
-            error_msg = "Unknown API error"
-            error_type = ""
-            
-            remarks = response.get("remarks")
-            if isinstance(remarks, dict):
-                error_msg = remarks.get("error_message") or remarks.get("errorMessage") or error_msg
-                error_type = remarks.get("error_type") or remarks.get("errorType") or error_type
-            elif isinstance(remarks, str) and remarks:
-                error_msg = remarks
-                
-            if error_msg == "Unknown API error":
-                data_field = response.get("data")
-                if isinstance(data_field, dict):
-                    error_msg = data_field.get("errorMessage") or data_field.get("error_message") or data_field.get("message") or data_field.get("error") or error_msg
-                    error_type = data_field.get("errorType") or data_field.get("error_type") or error_type
-                elif isinstance(data_field, str) and data_field:
-                    error_msg = data_field
-                    
-            if error_msg == "Unknown API error":
-                error_msg = f"Unknown API error (Empty Remarks). Raw response: {response}"
-                
-            raise ValueError(f"Dhan API Error ({error_type}): {error_msg}")
+            raise ValueError(
+                format_dhan_api_error(
+                    response,
+                    empty_fallback_prefix="Unknown API error (Empty Remarks)",
+                )
+            )
             
         data = response.get("data")
         if not data or not isinstance(data, dict):

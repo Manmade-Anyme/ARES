@@ -1,5 +1,5 @@
 """Post-hoc probability calibration with monotonicity and Brier safeguards."""
-from typing import Any, Optional, Tuple
+from typing import Optional
 
 import numpy as np
 from sklearn.base import clone

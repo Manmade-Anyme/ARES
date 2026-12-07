@@ -9,7 +9,7 @@ vol-crush bull traps, and peak-IV climax traps.
 from collections import deque
 from datetime import datetime
 import math
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Any, Tuple
 from zoneinfo import ZoneInfo
 
 from models import (

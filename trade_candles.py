@@ -9,23 +9,12 @@ Pure functions only: no network, no Supabase, never raises on malformed input.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from math import isfinite
 from typing import Any, Dict, List, Optional
 
-from oi_watch_context import IST, parse_candle_timestamp
+from oi_watch_context import IST, _number, parse_candle_timestamp
 
 # A full 1-minute session is 375 bars; keep multi-day trades bounded.
 MAX_CANDLES = 1500
-
-
-def _number(value: Any) -> Optional[float]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        result = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return result if isfinite(result) else None
 
 
 def _aware_ist(value: Any) -> Optional[datetime]:

@@ -5,7 +5,7 @@ from typing import Dict, List, Tuple, Any, Optional
 
 from dhanhq import dhanhq
 
-from fetchers import get_dhan_executor
+from fetchers import format_dhan_api_error, get_dhan_executor
 from models import ATMStrikes, OptionRow
 from config import settings
 from oi_watch_context import IST
@@ -95,30 +95,9 @@ class OIFetcher:
                 raise
         
         if not response or "data" not in response:
-            error_msg = "Unknown API error"
-            error_type = ""
-            
-            remarks = response.get("remarks")
-            if isinstance(remarks, dict):
-                error_msg = remarks.get("error_message") or remarks.get("errorMessage") or error_msg
-                error_type = remarks.get("error_type") or remarks.get("errorType") or error_type
-            elif isinstance(remarks, str) and remarks:
-                error_msg = remarks
-                
-            if error_msg == "Unknown API error":
-                data_field = response.get("data")
-                if isinstance(data_field, dict):
-                    error_msg = data_field.get("errorMessage") or data_field.get("error_message") or data_field.get("message") or data_field.get("error") or error_msg
-                    error_type = data_field.get("errorType") or data_field.get("error_type") or error_type
-                elif isinstance(data_field, str) and data_field:
-                    error_msg = data_field
-                    
-            if error_msg == "Unknown API error":
-                error_msg = f"Unknown API error. Raw response: {response}"
-                
-            if error_msg:
-                raise ValueError(f"Dhan API Error ({error_type}): {error_msg}")
-            raise ValueError(f"Failed to fetch expiry list: {response}")
+            if not isinstance(response, dict):
+                raise ValueError(f"Failed to fetch expiry list: {response}")
+            raise ValueError(format_dhan_api_error(response))
             
         expirations = response.get("data", {}).get("data", [])
         if not expirations:
@@ -181,28 +160,7 @@ class OIFetcher:
             
         has_error_type = isinstance(response.get("data"), dict) and "errorType" in response.get("data")
         if response.get("status") == "failure" or has_error_type:
-            error_msg = "Unknown API error"
-            error_type = ""
-            
-            remarks = response.get("remarks")
-            if isinstance(remarks, dict):
-                error_msg = remarks.get("error_message") or remarks.get("errorMessage") or error_msg
-                error_type = remarks.get("error_type") or remarks.get("errorType") or error_type
-            elif isinstance(remarks, str) and remarks:
-                error_msg = remarks
-                
-            if error_msg == "Unknown API error":
-                data_field = response.get("data")
-                if isinstance(data_field, dict):
-                    error_msg = data_field.get("errorMessage") or data_field.get("error_message") or data_field.get("message") or data_field.get("error") or error_msg
-                    error_type = data_field.get("errorType") or data_field.get("error_type") or error_type
-                elif isinstance(data_field, str) and data_field:
-                    error_msg = data_field
-                    
-            if error_msg == "Unknown API error":
-                error_msg = f"Unknown API error. Raw response: {response}"
-                
-            raise ValueError(f"Dhan API Error ({error_type}): {error_msg}")
+            raise ValueError(format_dhan_api_error(response))
             
         # The Dhan API response format might put the chain inside "oc" or "data" -> "data" -> "oc"
         resp_data = response.get("data")

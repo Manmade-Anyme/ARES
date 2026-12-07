@@ -2,6 +2,20 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-07 · Ponytail Zero-Logic-Change Code Deduplication & Hygiene Cleanup (TASK-20261207)
+
+Executed a verified Ponytail audit & zero-logic-change deduplication pass across fetchers, ML feature pipelines, option candle helpers, `PositionManager`, test layout, and Docker hygiene while preserving every runtime, mock, and security contract:
+- **Helper Deduplication**:
+  - Extracted 3 DhanHQ REST error parsers (`fetchers/oi_fetcher.py` x2, `fetchers/price_fetcher.py`) into `fetchers.format_dhan_api_error` (`fetchers/__init__.py`) with exact `remarks -> data -> empty_fallback_prefix` precedence (`"Unknown API error (Empty Remarks)"` preserved).
+  - Extracted 5 Stage-1 ML feature exclusion filters (`ml_signal/pipeline_market_movement.py` x2, `ml_signal/pipeline_trade_outcomes.py`, `ml_signal/train_offline.py` x2) into `ml_signal.dataset.stage1_feature_columns`.
+  - Consolidated `trade_candles._number` into `oi_watch_context._number` (catching `(ValueError, TypeError, OverflowError)` and re-importing `_number` in `trade_candles.py`).
+  - Replaced 11 dynamic `__import__("storage").to_utc_iso` calls in `position_manager.py` with `_storage.to_utc_iso`.
+- **Dead-Import, Test & Container Hygiene**:
+  - Removed 18 verified `ruff` `F401`/`F841` unused imports and dead locals across `atr_trailing.py`, `detectors/{iv_breakout,oi_wall_entry}.py`, `fetchers/price_fetcher.py`, `ml_signal/{calibrator,live,pipeline_market_movement,pipeline_trade_outcomes,train_offline}.py`, `poc/iv_breakout_expansion_poc.py`, `position_manager.py`, and `scripts/audit_ml_missingness.py` (retaining `MarketMovementPipeline  # noqa: F401` in `ml_signal/pipeline_trade_outcomes.py` for `@patch` compatibility and leaving `quote_service.py` fallback semantics untouched).
+  - Merged the 3 unique report tests (`_legacy_report_trade`) from misplaced root `test_reports.py` into `tests/unit/test_reports.py` and deleted root `test_reports.py`.
+  - Removed unused `tqdm` from `requirements.txt` and added `.git` + `**/.claude` to `.dockerignore`.
+- **Verification**: `ruff check --select F401,F841,F811 --exclude '.claude,tests' .` passed (`0` errors), full unit suite `python -m pytest tests/ -q` passed (`2,989 passed, 9 warnings, 59 subtests passed`), and `system_one` coverage gate held `100.00%` branch + line (`920` stmts, `282` branches, `0` missed).
+
 ## 2026-12-07 · Enforce Minimum T1-to-T2 Structural Clearance (TASK-20261207b)
 
 Investigated live trade `#0248` (`signal_id=693`, `IV_GATED_BREAKOUT BULLISH`, `25800 CE`, `11:02 IST`) where Spot T1=`25798.7` and Spot T2=`25800.0` sat only `1.3` pts apart (`₹113.25` vs `₹113.90` on option):

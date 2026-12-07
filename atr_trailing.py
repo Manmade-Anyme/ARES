@@ -8,7 +8,7 @@ Supports:
 """
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import time, timedelta, timezone
 from math import isfinite
 from typing import Any, Dict, List, Optional, Sequence, Union
 

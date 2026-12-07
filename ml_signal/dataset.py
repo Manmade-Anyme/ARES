@@ -334,6 +334,16 @@ def feature_columns(df: pd.DataFrame) -> List[str]:
     """The flattened feature columns (everything except bookkeeping/label)."""
     return [c for c in df.columns if c not in _META_COLS]
 
+
+def stage1_feature_columns(df: pd.DataFrame) -> List[str]:
+    """Stage 1 feature columns excluding detector scores and schema indicator flags."""
+    return [
+        c for c in feature_columns(df)
+        if not c.startswith("detector_scores__")
+        and not c.startswith("structure__")
+        and not c.startswith("greek__")
+    ]
+
 def build_real_outcome_frame(
     rows: Sequence[Dict[str, Any]],
     t1_is_win: bool = True,

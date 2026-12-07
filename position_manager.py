@@ -12,7 +12,7 @@ from typing import List, Dict, Any, Optional, Tuple, Callable
 from options_math import option_sizing_context, option_sizing_summary
 from execution.reference_prices import option_target_evidence, spot_exit_evidence, is_premium_trigger_exit
 from math import isfinite
-from models import AresSignal, ATMStrikes, OptionTrailingContract, OptionTrailingContext, OptionTrailingExit
+from models import AresSignal, ATMStrikes, OptionTrailingContract, OptionTrailingContext
 from config import settings
 from alerts import send_trade_update, send_option_lifecycle_event
 from atr_trailing import completed_atr_bars, completed_spot_minutes, calculate_option_atr_bars, ratchet_option_stop
@@ -461,7 +461,7 @@ class PositionManager:
         
         # Prepare RPC payload
         entry_timestamp = (signal.market_context.get("execution", {}).get("filled_at")
-                           or __import__("storage").to_utc_iso(signal.timestamp))
+                           or _storage.to_utc_iso(signal.timestamp))
         trade_data = {
             "id": trade_id,
             "entry_timestamp": entry_timestamp,
@@ -955,7 +955,7 @@ class PositionManager:
         high = candle_high if candle_high is not None else spot_price
         low = candle_low if candle_low is not None else spot_price
         observation_time = event_time or candle_timestamp or datetime.now(timezone.utc)
-        base_event_ts = __import__("storage").to_utc_iso(observation_time)
+        base_event_ts = _storage.to_utc_iso(observation_time)
         if market_event_time is not None:
             try:
                 source_at = parse_candle_timestamp(market_event_time)
@@ -1005,21 +1005,20 @@ class PositionManager:
             if trade["state"] in ["CLOSED", "STOPPED_OUT"] or (only_trade_id is not None and trade["id"] != only_trade_id):
                 continue
 
-            is_live = not getattr(self, "_option_replaying", False)
             opt = (trade.get("market_context") or {}).get("option_trailing") or {}
             versioned = _has_option_policy(opt)
             event_ts_base = base_event_ts
             source_event_ts = None
             if market_event_time is not None:
                 try:
-                    source_event_ts = __import__("storage").to_utc_iso(market_event_time)
+                    source_event_ts = _storage.to_utc_iso(market_event_time)
                 except (TypeError, ValueError, OverflowError, OSError):
                     pass
             if versioned and event_time is None and candle_timestamp is not None:
                 # Candle timestamps mark the minute start. Evaluate completed
                 # bars at their close so a T1 tick within that minute is not
                 # mistaken for an observation that predates T1.
-                event_ts_base = __import__("storage").to_utc_iso(
+                event_ts_base = _storage.to_utc_iso(
                     candle_timestamp + timedelta(minutes=1))
             market_context = trade.get("market_context") or {}
             context = market_context
@@ -1057,7 +1056,7 @@ class PositionManager:
             observation_high, observation_low = high, low
             if ((versioned or context.get("execution") or context.get("tracking_mode") == "SIGNAL_REFERENCE")
                     and candle_timestamp is not None and trade.get("entry_timestamp")):
-                candle_ts = __import__("storage").to_utc_iso(candle_timestamp)
+                candle_ts = _storage.to_utc_iso(candle_timestamp)
                 activation_ts = opt.get("activated_at") or trade["entry_timestamp"]
                 if parse_candle_timestamp(candle_ts) <= parse_candle_timestamp(activation_ts):
                     # A limit filled after this candle opened; its earlier wicks
@@ -1219,7 +1218,6 @@ class PositionManager:
                     event_ts = entry_ts_val
             price_event_ts = source_event_ts or event_ts
 
-            state_changed = False
             update_type = None
             event_price = spot_price
             direction = trade["direction"]
@@ -1593,7 +1591,7 @@ class PositionManager:
                 return False
             if source_at <= entry_at:
                 high = low = spot_price
-                event_ts = __import__("storage").to_utc_iso(entry_at)
+                event_ts = _storage.to_utc_iso(entry_at)
                 time_basis = "entry_boundary"
         touched = high >= target if trade["direction"] == "BULLISH" else low <= target
         if not touched:
@@ -2176,7 +2174,7 @@ class PositionManager:
                     source_at, (high, low, close) = eligible[cursor]
                     cursor += 1
                     if await self._record_t2_touch(
-                        trade, high, low, __import__("storage").to_utc_iso(source_at), source_at, close,
+                        trade, high, low, _storage.to_utc_iso(source_at), source_at, close,
                     ):
                         events.append((trade["id"], "T2_TOUCHED"))
                 if bar is None:
@@ -2201,7 +2199,7 @@ class PositionManager:
                         update_type = "ATR_SL_UPDATED"
                 atr["atr"] = bar["atr"]
                 await self._record_trade_update(trade, bar["close"], update_type,
-                                                __import__("storage").to_utc_iso(bar["timestamp"]), pnl)
+                                                _storage.to_utc_iso(bar["timestamp"]), pnl)
                 if update_type:
                     events.append((trade["id"], update_type))
                 if trade["state"] == "CLOSED":
@@ -2962,7 +2960,7 @@ class PositionManager:
             if protective_at < decision[1]:
                 decision = ("OPTION_EXIT", protective_at)
         kind, at = decision
-        stamp = __import__("storage").to_utc_iso(at)
+        stamp = _storage.to_utc_iso(at)
         opt["ambiguity_resolution"] = {"source_minute": ambiguity["source_minute"],
             "event_at": stamp, "outcome": kind, "evidence_source": observations[0]["source"]}
         # The SQL transition merges JSONB objects. An explicit JSON null is
@@ -5489,7 +5487,7 @@ class PositionManager:
                 ambiguity = opt["ambiguous_index_touch"] = {
                     "kind": "SPOT_OPTION_EXIT_TIE",
                     "source_minute": source_start.replace(second=0, microsecond=0).isoformat(),
-                    "event_at": __import__("storage").to_utc_iso(event_at),
+                    "event_at": _storage.to_utc_iso(event_at),
                     "source": source,
                     "premium_source": (quote_trigger.get("source") or "OPTION_QUOTE")
                         if quote_trigger else "completed_5m_option_close",
@@ -5501,7 +5499,7 @@ class PositionManager:
                 }
                 if not v2:
                     ambiguity["protective_option_exit"] = {
-                        "event_at": __import__("storage").to_utc_iso(bar.end_time),
+                        "event_at": _storage.to_utc_iso(bar.end_time),
                         "option_close": bar.close,
                         "option_stop": active_stop,
                         "reason": reason,
