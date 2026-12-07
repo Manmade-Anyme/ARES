@@ -37,7 +37,7 @@ def _number(value):
     try:
         result = float(value)
         return result if isfinite(result) else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
 
 

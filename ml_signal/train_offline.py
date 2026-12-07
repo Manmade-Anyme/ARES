@@ -25,7 +25,7 @@ from sklearn.metrics import (
 )
 
 from .config import MLConfig, DEFAULT_CONFIG
-from .dataset import feature_columns
+from .dataset import stage1_feature_columns
 from .labeling import OPTION_MILESTONE_POLICIES
 from .calibration import compute_brier_decomposition, compute_calibration_curve, test_tier_significance
 from .pipeline_trade_outcomes import (
@@ -1406,7 +1406,7 @@ def _write_walk_forward_calibration_artifacts(
 
 from ml_signal.pipeline_market_movement import MarketMovementPipeline
 from ml_signal.pipeline_trade_outcomes import TradeOutcomePipeline
-from ml_signal.promotion_gate import enforce_promotion_or_raise, ModelPromotionError
+from ml_signal.promotion_gate import ModelPromotionError
 from ml_signal.predictor import HybridPredictorBundle
 
 
@@ -1589,12 +1589,7 @@ def main(argv=None) -> None:
         if args.pipeline == "market_movement":
             final_metrics = metrics.copy()
             leakage_guard_passed = metrics.get("leakage_guard_passed", False)
-            shap_feature_cols = [
-                c for c in feature_columns(market_df)
-                if not c.startswith("detector_scores__")
-                and not c.startswith("structure__")
-                and not c.startswith("greek__")
-            ]
+            shap_feature_cols = stage1_feature_columns(market_df)
             if stage1_model is not None and len(market_df) > 1:
                 market_train_df, market_eval_df = _reserved_refit_split(
                     market_df, embargo_window=pd.Timedelta(minutes=15)
@@ -1708,12 +1703,7 @@ def main(argv=None) -> None:
                 if refit_reason:
                     print(f"[!] Skipping final refit: {refit_reason}")
                 if not refit_reason and args.hybrid:
-                    stage1_feat_cols = [
-                        c for c in feature_columns(market_df)
-                        if not c.startswith("detector_scores__")
-                        and not c.startswith("structure__")
-                        and not c.startswith("greek__")
-                    ]
+                    stage1_feat_cols = stage1_feature_columns(market_df)
 
                     # Generate historical transfer probabilities with the same
                     # resolution purge and embargo used by the final Stage 1.
@@ -1806,7 +1796,7 @@ def main(argv=None) -> None:
                     else:
                         print(f"[!] Saved unpromoted artifact -> {save_path}")
 
-            except ModelPromotionError as e:
+            except ModelPromotionError:
                 pass
 
             if args.promote and args.hybrid and market_model_for_save is not None:

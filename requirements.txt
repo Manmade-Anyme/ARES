@@ -5,7 +5,6 @@ supabase
 python-dateutil
 pandas
 numpy
-tqdm
 
 # ML reliability score (TASK-196). main.py imports ml_signal.predictor at module
 # scope, so these are startup dependencies, not optional extras — omitting them

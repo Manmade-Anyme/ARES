@@ -4,6 +4,24 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Ponytail Zero-Logic-Change Code Deduplication & Dead-Import Cleanup (`TASK-20261207`):**
+  - **Changes**:
+    - `fetchers/__init__.py`, `fetchers/oi_fetcher.py`, `fetchers/price_fetcher.py`: Consolidated 3 duplicate Dhan API error-parsing blocks into `fetchers.format_dhan_api_error` (preserving `remarks -> data -> empty_fallback_prefix` precedence and `Unknown API error (Empty Remarks)` formatting).
+    - `ml_signal/dataset.py`, `ml_signal/pipeline_market_movement.py`, `ml_signal/pipeline_trade_outcomes.py`, `ml_signal/train_offline.py`: Extracted 5 Stage-1 ML feature-exclusion filters (`detector_scores__*`, `structure__*`, `greek__*`) into `ml_signal.dataset.stage1_feature_columns`.
+    - `oi_watch_context.py`, `trade_candles.py`: Unified duplicate numeric coercion into `oi_watch_context._number` (adding `OverflowError` handling and importing `_number` in `trade_candles.py`).
+    - `position_manager.py`: Replaced 11 dynamic `__import__("storage").to_utc_iso` lookups with `_storage.to_utc_iso`.
+    - Removed 18 verified unused imports and dead local variables across `atr_trailing.py`, `detectors/{iv_breakout,oi_wall_entry}.py`, `fetchers/price_fetcher.py`, `ml_signal/{calibrator,live,pipeline_market_movement,pipeline_trade_outcomes,train_offline}.py`, `poc/iv_breakout_expansion_poc.py`, `position_manager.py`, and `scripts/audit_ml_missingness.py` (preserving `MarketMovementPipeline` with `# noqa: F401` in `ml_signal/pipeline_trade_outcomes.py` for mock compatibility).
+    - `requirements.txt`, `.dockerignore`: Removed unused `tqdm` dependency and excluded `.git` and `**/.claude` from Docker build context.
+  - **Tests**: Merged 3 unique legacy report tests (`_legacy_report_trade`) from misplaced root `test_reports.py` into `tests/unit/test_reports.py` and removed root `test_reports.py`; full unit suite `python -m pytest tests/ -q` passed (`2,989 passed, 9 warnings, 59 subtests passed`), `ruff check --select F401,F841,F811` clean (`0` violations), and `system_one` coverage preserved at `100.00%` branch + line.
+
+- **Enforce Minimum T1-to-T2 Structural Clearance (`TASK-20261207b`):**
+  - **Root cause fixed**:
+    - After `TASK-20261202b` (`c7ec91e`) included standing OI walls (`> oi_wall_threshold`) in `LevelFetcher.build_levels`, every 50-pt strike near spot entered `levels`. Both `engine._resolve_target_2` and `detectors/trend_expansion.py` (`_build_signal`) picked the nearest level strictly beyond `target_1` (`> target_1`) with zero minimum separation, collapsing T2 right onto T1 (e.g., live trade `#0248` / signal `693`: `IV_GATED_BREAKOUT` `T1=25798.7` → `T2=25800.0`, 1.3 spot pts / `₹0.65` option gap; `#6437`: 7.55 pts; `#0453`: 11.3 pts).
+  - **Changes**:
+    - `engine.py` (`apply_per_type_levels`, `_resolve_target_2`): Require structural T2 candidates to sit at least `min_t2_gap = min(settings.structural_target_min_distance_pts, max(1.0, lv.target_2_fallback_pts - lv.target_1_pts))` beyond `target_1` (`15.0` pts for `OI_WALL_REJECTION`, `20.0` pts for all other setups), otherwise skipping cramped walls to the next valid structural level or per-type `target_2_fallback_pts`.
+    - `detectors/trend_expansion.py` (`_build_signal`): Applied the same `settings.structural_target_min_distance_pts` (`20.0` pts) minimum separation beyond `target_1` before accepting a structural T2 candidate.
+  - **Tests**: Added live-trade `#0248`/`#0453` replays, exact boundary tests, and `TrendExpansionDetector` cramped-wall tests in `tests/unit/test_per_type_levels.py` and `tests/unit/test_trend_expansion_detector.py`; full suite `python3 -m pytest tests/ -q` passed (`2,991 passed, 9 warnings, 59 subtests passed`).
+
 - **Eliminate Midday Tick-Replay Event-Loop Stall (`TASK-20261204`):**
   - **Root causes fixed**:
     - `PositionManager` keeps terminal (`CLOSED`/`STOPPED_OUT`) trades inside `self.active_trades` for end-of-day sync/recovery, so `bool(position_manager.active_trades)` in `main._sleep_with_tick_exits` and `_fetch_candle_with_protection` stayed `True` all session after the first closed trade and ran `_monitor_completed_atr` on every 2s wakeup with zero open trades.

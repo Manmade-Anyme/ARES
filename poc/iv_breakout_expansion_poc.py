@@ -344,20 +344,16 @@ class IVGatedBreakoutEngine:
                     if self.enable_iv_filter and not iv_passed:
                         # Simulate what would have happened if taken to measure filter efficacy
                         sim_pnl = 0.0
-                        sim_exit_t = self.eod_exit_time
                         for k in range(i + 1, len(df)):
                             c_k = df.iloc[k]
                             if c_k["low"] <= sl:
                                 sim_pnl = sl - candle["close"]
-                                sim_exit_t = c_k["time_str"]
                                 break
                             if c_k["high"] >= candle["close"] + self.t1_reward_pts:
                                 sim_pnl = self.t1_reward_pts
-                                sim_exit_t = c_k["time_str"]
                                 break
                             if c_k["time_str"] >= self.eod_exit_time:
                                 sim_pnl = c_k["close"] - candle["close"]
-                                sim_exit_t = c_k["time_str"]
                                 break
 
                         rejected_breakouts.append(RejectedBreakoutRecord(
