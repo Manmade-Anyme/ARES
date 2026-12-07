@@ -1406,6 +1406,9 @@ class PositionManager:
                     await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
 
+            # Pre-T1 time-stop / half-SL tightening for 0-1 DTE trades
+            sl_tightened = self._maybe_tighten_pre_t1_sl(trade, price_event_ts)
+
             # Pre-T1 touch evaluations (trade state == "OPEN")
             target_1_hit = trade_high >= trade["target_1"] if sign == 1 else trade_low <= trade["target_1"]
             target_2_hit = trade_high >= trade["target_2"] if sign == 1 else trade_low <= trade["target_2"]
@@ -1568,7 +1571,177 @@ class PositionManager:
                 await self._record_trade_update(trade, event_price, update_type, transition_event_ts)
                 continue
 
+            elif sl_tightened:
+                await self._record_trade_update(trade, None, None, transition_event_ts)
+
         return events
+
+    @staticmethod
+    def _resolve_trade_expiry_date(trade: Dict[str, Any]) -> Optional[date]:
+        """Resolve the option contract expiry date from trade or market_context."""
+        context = trade.get("market_context") or {}
+        opt = context.get("option_trailing") or {}
+        opt_ref = context.get("option_reference") or {}
+        sizing = context.get("options_sizing") or {}
+        candidates = (
+            trade.get("expiry_date"),
+            trade.get("expiry"),
+            (opt.get("contract") or {}).get("expiry"),
+            (opt.get("contract") or {}).get("expiry_date"),
+            (opt_ref.get("contract") or {}).get("expiry_date"),
+            (opt_ref.get("contract") or {}).get("expiry"),
+            sizing.get("expiry_date"),
+            sizing.get("expiry"),
+            context.get("expiry_date"),
+            context.get("expiry"),
+        )
+        for raw in candidates:
+            if raw is None:
+                continue
+            if isinstance(raw, datetime):
+                return raw.date()
+            if isinstance(raw, date):
+                return raw
+            try:
+                return datetime.strptime(str(raw).strip()[:10], "%Y-%m-%d").date()
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return None
+
+    def _maybe_tighten_pre_t1_sl(self, trade: Dict[str, Any], observed_at) -> bool:
+        """One-way pre-T1 time-stop SL tightening for 0-1 DTE trades.
+
+        When an OPEN trade has not reached T1 after ``pre_t1_sl_tighten_minutes``
+        and its contract DTE is within ``0..pre_t1_sl_tighten_max_dte``, tighten
+        both the Spot SL and option trailing SL to ``pre_t1_sl_tighten_risk_fraction``
+        of initial risk without ever loosening an existing stop. Idempotent.
+        """
+        enabled_raw = getattr(settings, "pre_t1_sl_tighten_enabled", True)
+        enabled = enabled_raw if isinstance(enabled_raw, bool) else True
+        if not enabled:
+            return False
+
+        if trade.get("state") != "OPEN":
+            return False
+
+        market_context = trade.get("market_context")
+        if not isinstance(market_context, dict):
+            market_context = {}
+            trade["market_context"] = market_context
+
+        if market_context.get("pre_t1_sl_tightened"):
+            return False
+
+        opt_ctx = market_context.get("option_trailing")
+        if isinstance(opt_ctx, dict):
+            if (opt_ctx.get("phase") in {"POST_T1", "POST_T2", "CLOSED"}
+                    or opt_ctx.get("t1_at")
+                    or int(opt_ctx.get("highest_milestone") or 0) >= 1):
+                return False
+
+        entry_raw = trade.get("entry_timestamp")
+        if not entry_raw or observed_at is None:
+            return False
+        try:
+            entry_dt = parse_candle_timestamp(entry_raw)
+            obs_dt = parse_candle_timestamp(observed_at)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return False
+
+        minutes_raw = getattr(settings, "pre_t1_sl_tighten_minutes", 35)
+        tighten_minutes = (
+            float(minutes_raw)
+            if isinstance(minutes_raw, (int, float)) and not isinstance(minutes_raw, bool)
+            else 35.0
+        )
+        elapsed_minutes = (obs_dt - entry_dt).total_seconds() / 60.0
+        if elapsed_minutes < tighten_minutes:
+            return False
+
+        expiry_date = self._resolve_trade_expiry_date(trade)
+        if expiry_date is None:
+            return False
+
+        max_dte_raw = getattr(settings, "pre_t1_sl_tighten_max_dte", 1)
+        max_dte = (
+            int(max_dte_raw)
+            if isinstance(max_dte_raw, (int, float)) and not isinstance(max_dte_raw, bool)
+            else 1
+        )
+        entry_date = entry_dt.astimezone(IST).date()
+        dte = (expiry_date - entry_date).days
+        if not (0 <= dte <= max_dte):
+            return False
+
+        direction = str(trade.get("direction") or "").upper()
+        sign = 1 if direction == "BULLISH" else -1 if direction == "BEARISH" else 0
+        if sign == 0:
+            return False
+
+        risk_frac_raw = getattr(settings, "pre_t1_sl_tighten_risk_fraction", 0.5)
+        risk_fraction = (
+            float(risk_frac_raw)
+            if isinstance(risk_frac_raw, (int, float)) and not isinstance(risk_frac_raw, bool)
+            else 0.5
+        )
+
+        try:
+            entry_price = float(trade["entry_price"])
+            current_sl = float(trade["stop_loss"])
+            raw_initial_sl = (
+                trade.get("initial_sl")
+                if trade.get("initial_sl") is not None
+                else market_context.get("initial_sl")
+                if market_context.get("initial_sl") is not None
+                else current_sl
+            )
+            initial_sl = float(raw_initial_sl)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+
+        spot_risk = abs(entry_price - initial_sl)
+        tightened_sl = round(entry_price - sign * risk_fraction * spot_risk, 2)
+        new_sl = max(current_sl, tightened_sl) if sign == 1 else min(current_sl, tightened_sl)
+        trade["stop_loss"] = new_sl
+
+        if isinstance(opt_ctx, dict):
+            if opt_ctx.get("index_guard_stop") is not None:
+                try:
+                    cur_guard = float(opt_ctx["index_guard_stop"])
+                    opt_ctx["index_guard_stop"] = (
+                        max(cur_guard, new_sl) if sign == 1 else min(cur_guard, new_sl)
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+            sizing = market_context.get("options_sizing") or {}
+            opt_entry = (
+                opt_ctx.get("original_option_entry")
+                if opt_ctx.get("original_option_entry") is not None
+                else opt_ctx.get("entry_limit")
+                if opt_ctx.get("entry_limit") is not None
+                else sizing.get("entry_limit")
+            )
+            orig_opt_sl = opt_ctx.get("original_option_sl")
+            if opt_entry is not None and orig_opt_sl is not None:
+                try:
+                    opt_entry_f = float(opt_entry)
+                    orig_opt_sl_f = float(orig_opt_sl)
+                    initial_opt_risk = max(0.0, opt_entry_f - orig_opt_sl_f)
+                    tightened_opt_sl = round(opt_entry_f - risk_fraction * initial_opt_risk, 2)
+                    opt_ctx["original_option_sl"] = max(orig_opt_sl_f, tightened_opt_sl)
+                    if opt_ctx.get("locked_option_sl") is not None:
+                        cur_locked = float(opt_ctx["locked_option_sl"])
+                        opt_ctx["locked_option_sl"] = max(cur_locked, tightened_opt_sl)
+                    else:
+                        opt_ctx["locked_option_sl"] = max(orig_opt_sl_f, tightened_opt_sl)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+        market_context["pre_t1_sl_tightened"] = True
+        market_context["pre_t1_sl_tightened_at"] = _storage.to_utc_iso(obs_dt)
+        market_context["pre_t1_initial_sl"] = initial_sl
+        return True
 
     async def _record_t2_touch(self, trade, high, low, event_ts, candle_timestamp, spot_price):
         """Record one spot milestone without changing the ATR runner lifecycle."""

@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Tighten `IV_GATED_BREAKOUT` Levels, Add `14:30 IST` Late-Session Cutoff & Pre-T1 Half-SL Tightening (`TASK-20261208`):**
+  - **Changes**:
+    - `config_profiles.py`: Tightened `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"]` from `SetupLevels(30.0, 35.0, 70.0)` to `SetupLevels(18.0, 30.0, 70.0)` (preserving `iv_breakout_min_overhead_room_pts = 35.0`), added `iv_breakout_latest_entry_ist: str = "14:30"`, and added pre-T1 SL tightening config fields (`pre_t1_sl_tighten_enabled: bool = True`, `pre_t1_sl_tighten_minutes: int = 35`, `pre_t1_sl_tighten_max_dte: int = 1`, `pre_t1_sl_tighten_risk_fraction: float = 0.5`).
+    - `detectors/iv_breakout.py`: Added late-session cutoff check blocking new `IV_GATED_BREAKOUT` entries at or after `iv_breakout_latest_entry_ist` (`"14:30"` IST) with `latest_rejection_reason = "LATE_SESSION_CUTOFF"` before setting `fired_today`.
+    - `position_manager.py`: Added `PositionManager._resolve_trade_expiry_date` and `PositionManager._maybe_tighten_pre_t1_sl` wired into `update_trades` before pre-T1 touch checks; for `OPEN` 0–1 DTE trades at `>= 35` minutes without T1, one-way tightens Spot SL and `option_trailing` stops (`index_guard_stop`, `original_option_sl`, `locked_option_sl`) to `0.5x` initial risk, records `market_context["pre_t1_sl_tightened"] = True` (idempotent), and persists via `_record_trade_update` when no exit fires on that tick.
+  - **Tests**: Updated `tests/unit/test_iv_breakout_detector.py` and `tests/unit/test_per_type_levels.py`, and added 8 unit tests in `tests/unit/test_pre_t1_sl_tightening.py`; full unit suite `python -m pytest tests/ -q` passed (`3,004 passed, 9 warnings, 59 subtests passed`) and `system_one` coverage held `100.00%` branch + line (`443 passed, 35 subtests passed`).
+
 - **Ponytail Zero-Logic-Change Code Deduplication & Dead-Import Cleanup (`TASK-20261207`):**
   - **Changes**:
     - `fetchers/__init__.py`, `fetchers/oi_fetcher.py`, `fetchers/price_fetcher.py`: Consolidated 3 duplicate Dhan API error-parsing blocks into `fetchers.format_dhan_api_error` (preserving `remarks -> data -> empty_fallback_prefix` precedence and `Unknown API error (Empty Remarks)` formatting).

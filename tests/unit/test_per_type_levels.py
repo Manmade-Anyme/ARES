@@ -27,7 +27,7 @@ APPROVED = {
     "TREND_CONTINUATION": (18.0, 22.0, 55.0),
     "OI_WALL_REJECTION": (16.0, 25.0, 40.0),
     "FAILED_BREAKOUT": (16.0, 22.0, 55.0),
-    "IV_GATED_BREAKOUT": (30.0, 35.0, 70.0),
+    "IV_GATED_BREAKOUT": (18.0, 30.0, 70.0),
 }
 
 
@@ -182,19 +182,19 @@ def test_both_profiles_carry_all_setup_types():
 # ── TASK-20261207b: Minimum T1→T2 structural clearance ─────────────────────────
 
 def test_bullish_t2_skips_cramped_oi_wall_just_above_t1_signal_693(settings):
-    """Replay live trade #0248 (signal 693): 25800 CE wall sat 1.3 pts above T1=25798.7."""
-    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25798.7, T2fb=25833.7, min_gap=20.0
+    """Replay live trade #0248 (signal 693): 25800 CE wall sat 1.3 pts above T1=25793.7 at 18/30/70."""
+    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25793.7, T2fb=25833.7, min_gap=20.0
     levels = [lvl(25800.0), lvl(25850.0)]
     sig = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry,
                       stop_loss=0.0, target_1=0.0, target_2=0.0)
     apply_per_type_levels(sig, settings, levels)
-    assert sig.target_1 == pytest.approx(25798.7)
+    assert sig.target_1 == pytest.approx(25793.7)
     assert sig.target_2 == pytest.approx(25850.0)
 
 
 def test_bullish_t2_falls_back_when_only_cramped_level_beyond_t1(settings):
     """When the only structural level beyond T1 is too close, fall back to T2fb."""
-    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25798.7, T2fb=25833.7
+    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25793.7, T2fb=25833.7
     levels = [lvl(25800.0)]
     sig = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry,
                       stop_loss=0.0, target_1=0.0, target_2=0.0)

@@ -191,6 +191,12 @@ class IVBreakoutDetector:
             self.latest_rejection_reason = "MIDDAY_THETA_LULL"
             return None
 
+        # 1c. Late-session cutoff: block new entries at/after the configured IST HH:MM
+        cutoff = getattr(settings, "iv_breakout_latest_entry_ist", "14:30")
+        if cutoff and hhmm >= cutoff:
+            self.latest_rejection_reason = "LATE_SESSION_CUTOFF"
+            return None
+
         # 1c. Overhead structural resistance clearance gate
         if levels:
             min_overhead_room = getattr(settings, "iv_breakout_min_overhead_room_pts", 35.0)
