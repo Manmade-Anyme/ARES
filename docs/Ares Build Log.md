@@ -16,6 +16,16 @@ Executed a verified Ponytail audit & zero-logic-change deduplication pass across
   - Removed unused `tqdm` from `requirements.txt` and added `.git` + `**/.claude` to `.dockerignore`.
 - **Verification**: `ruff check --select F401,F841,F811 --exclude '.claude,tests' .` passed (`0` errors), full unit suite `python -m pytest tests/ -q` passed (`2,989 passed, 9 warnings, 59 subtests passed`), and `system_one` coverage gate held `100.00%` branch + line (`920` stmts, `282` branches, `0` missed).
 
+## 2026-12-07 · Enforce Minimum T1-to-T2 Structural Clearance (TASK-20261207b)
+
+Investigated live trade `#0248` (`signal_id=693`, `IV_GATED_BREAKOUT BULLISH`, `25800 CE`, `11:02 IST`) where Spot T1=`25798.7` and Spot T2=`25800.0` sat only `1.3` pts apart (`₹113.25` vs `₹113.90` on option):
+- **Root Cause**: `TASK-20261202b` (`c7ec91e`) fixed `LevelFetcher.build_levels` to include standing OI walls (`> 40L` OI) without requiring a `+5%` 1-minute spike. That exposed a pre-existing missing clearance guard in `engine._resolve_target_2` and `detectors/trend_expansion.py` (`_build_signal`), which accepted any structural level strictly beyond `target_1` (`> 0` pts) — collapsing T2 onto cramped 50-pt OI walls on signals `691` (`7.55` pts), `692` (`11.3` pts), and `693` (`1.3` pts).
+- **Decisions & Changes**:
+  - `engine.py` (`apply_per_type_levels`, `_resolve_target_2`): Reused `settings.structural_target_min_distance_pts` (`20.0` pts), capped by `max(1.0, lv.target_2_fallback_pts - lv.target_1_pts)` (`15.0` pts for `OI_WALL_REJECTION`, `20.0` pts for other setups), so cramped OI walls are skipped in favor of the next valid structural level or per-type `target_2_fallback_pts`.
+  - `detectors/trend_expansion.py` (`_build_signal`): Required structural T2 levels to sit at least `settings.structural_target_min_distance_pts` (`20.0` pts) beyond `target_1`.
+  - Preserved `TASK-20261202c` (`62f6ce2`) option bracket contract (sub-`0.5x` favorable drift does not reject static option R:R per `MANM-176`).
+- **Verification**: Added `#0248`/`#0453` replay + boundary tests in `tests/unit/test_per_type_levels.py` and `tests/unit/test_trend_expansion_detector.py`; full suite passed (`2,991 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-04 · Eliminate Midday Tick-Replay Event-Loop Stall (TASK-20261204)
 
 Investigated live Trade `#4969` (`signal_id=690`, `TREND_CONTINUATION BULLISH`, `2026-12-04 13:49 IST`) and Fly.io (`ares-xzy-gq`, `v229`) + `ml_collection` telemetry across `2026-12-01`–`2026-12-04`:

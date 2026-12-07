@@ -45,13 +45,21 @@ def apply_per_type_levels(signal: AresSignal, settings, levels=None) -> None:
     sign = 1 if signal.direction == Direction.BULLISH else -1
     signal.stop_loss = entry - sign * lv.stop_pts
     signal.target_1 = entry + sign * lv.target_1_pts
-    signal.target_2 = _resolve_target_2(entry, sign, signal.target_1, lv, levels)
+    min_t2_gap = min(
+        float(getattr(settings, "structural_target_min_distance_pts", 20.0)),
+        max(1.0, float(lv.target_2_fallback_pts) - float(lv.target_1_pts)),
+    )
+    signal.target_2 = _resolve_target_2(entry, sign, signal.target_1, lv, levels, min_t2_gap=min_t2_gap)
 
 
-def _resolve_target_2(entry, sign, target_1, lv, levels):
-    """T2 = nearest structural level beyond T1 (favourable side), else per-type
-    fallback distance from entry."""
-    beyond = [lvl.price for lvl in (levels or []) if (lvl.price - target_1) * sign > 0]
+def _resolve_target_2(entry, sign, target_1, lv, levels, min_t2_gap: float = 0.0):
+    """T2 = nearest structural level meaningfully beyond T1 (favourable side),
+    else per-type fallback distance from entry."""
+    beyond = [
+        lvl.price
+        for lvl in (levels or [])
+        if (lvl.price - target_1) * sign >= min_t2_gap - 1e-9 and (lvl.price - target_1) * sign > 0
+    ]
     if beyond:
         return min(beyond, key=lambda p: (p - target_1) * sign)
     return entry + sign * lv.target_2_fallback_pts

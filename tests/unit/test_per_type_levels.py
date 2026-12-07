@@ -177,3 +177,58 @@ def test_both_profiles_carry_all_setup_types():
             lv = profile.per_type_levels[key]
             assert isinstance(lv, SetupLevels)
             assert (lv.stop_pts, lv.target_1_pts, lv.target_2_fallback_pts) == (sl, t1, t2)
+
+
+# ── TASK-20261207b: Minimum T1→T2 structural clearance ─────────────────────────
+
+def test_bullish_t2_skips_cramped_oi_wall_just_above_t1_signal_693(settings):
+    """Replay live trade #0248 (signal 693): 25800 CE wall sat 1.3 pts above T1=25798.7."""
+    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25798.7, T2fb=25833.7, min_gap=20.0
+    levels = [lvl(25800.0), lvl(25850.0)]
+    sig = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry,
+                      stop_loss=0.0, target_1=0.0, target_2=0.0)
+    apply_per_type_levels(sig, settings, levels)
+    assert sig.target_1 == pytest.approx(25798.7)
+    assert sig.target_2 == pytest.approx(25850.0)
+
+
+def test_bullish_t2_falls_back_when_only_cramped_level_beyond_t1(settings):
+    """When the only structural level beyond T1 is too close, fall back to T2fb."""
+    entry = 25763.7  # IV_GATED_BREAKOUT: T1=25798.7, T2fb=25833.7
+    levels = [lvl(25800.0)]
+    sig = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry,
+                      stop_loss=0.0, target_1=0.0, target_2=0.0)
+    apply_per_type_levels(sig, settings, levels)
+    assert sig.target_2 == pytest.approx(entry + 70.0)
+
+
+def test_bearish_t2_skips_cramped_oi_wall_just_below_t1_signal_692(settings):
+    """Replay signal 692: OI_WALL_REJECTION BEARISH T1=25711.3, 25700 wall only 11.3 pts away (<15)."""
+    entry = 25736.3  # OI_WALL_REJECTION: T1=25711.3, T2fb=25696.3, min_gap=15.0
+    levels = [lvl(25700.0), lvl(25650.0)]
+    sig = make_signal(SetupType.OI_WALL_REJECTION, Direction.BEARISH, entry,
+                      stop_loss=0.0, target_1=0.0, target_2=0.0)
+    apply_per_type_levels(sig, settings, levels)
+    assert sig.target_1 == pytest.approx(25711.3)
+    assert sig.target_2 == pytest.approx(25650.0)
+
+
+def test_t2_clearance_exact_boundary_accepted_and_below_rejected(settings):
+    """OI_WALL_REJECTION min_gap = min(20, 40-25) = 15.0; IV_GATED_BREAKOUT min_gap = 20.0."""
+    # Exact boundary accepted (15.0 pts past T1 for OI_WALL_REJECTION); second level ensures
+    # acceptance is distinguished from falling back to T2fb (which also equals 25807.45).
+    entry_oi = 25767.45  # T1=25792.45
+    sig_ok = make_signal(SetupType.OI_WALL_REJECTION, Direction.BULLISH, entry_oi, 0.0, 0.0, 0.0)
+    apply_per_type_levels(sig_ok, settings, [lvl(25792.45 + 15.0), lvl(25850.0)])
+    assert sig_ok.target_2 == pytest.approx(25807.45)
+
+    # Just below boundary rejected -> falls back to T2fb (25807.45) or next level
+    sig_skip = make_signal(SetupType.OI_WALL_REJECTION, Direction.BULLISH, entry_oi, 0.0, 0.0, 0.0)
+    apply_per_type_levels(sig_skip, settings, [lvl(25792.45 + 14.95), lvl(25850.0)])
+    assert sig_skip.target_2 == pytest.approx(25850.0)
+
+    # IV_GATED_BREAKOUT exact boundary 20.0 pts past T1 accepted (e.g. PDH 26 pts past T1)
+    entry_iv = 25763.7  # T1=25798.7
+    sig_iv = make_signal(SetupType.IV_GATED_BREAKOUT, Direction.BULLISH, entry_iv, 0.0, 0.0, 0.0)
+    apply_per_type_levels(sig_iv, settings, [lvl(25798.7 + 20.0), lvl(25850.0)])
+    assert sig_iv.target_2 == pytest.approx(25818.7)
