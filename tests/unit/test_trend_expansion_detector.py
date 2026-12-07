@@ -1112,3 +1112,43 @@ def test_breakout_rejects_close_overhead_resistance_and_allows_clear_room():
     )
     assert sig is not None
     assert sig.setup_type == SetupType.TREND_EXPANSION_BREAKOUT
+
+
+def test_trend_expansion_t2_skips_cramped_structural_level_near_t1():
+    """Structural levels within structural_target_min_distance_pts past T1 must not collapse T2."""
+    detector = TrendExpansionDetector()
+    candle = OHLCVCandle(
+        datetime(2026, 12, 7, 11, 1),
+        open=25745.0,
+        high=25765.0,
+        low=25743.0,
+        close=25763.7,
+        volume=1000,
+        vwap=25740.0,
+    )
+    # T1 = 25798.7; 25800.0 is only 1.3 pts above T1 (<20 pts) -> must skip to 25850.0
+    sig = detector._build_signal(
+        candle=candle,
+        levels=[
+            ResistanceLevel(price=25800.0, source="oi_wall_ce", strength=2),
+            ResistanceLevel(price=25850.0, source="oi_wall_ce", strength=2),
+        ],
+        setup_type=SetupType.TREND_EXPANSION_BREAKOUT,
+        setup_name="ROLLING_BREAKOUT",
+        stop_loss=25733.7,
+        target_1=25798.7,
+        reasons=[],
+    )
+    assert sig.target_2 == pytest.approx(25850.0)
+
+    # If only cramped level exists beyond T1, fall back to trend_expansion_target_2_fallback_pts
+    sig_fb = detector._build_signal(
+        candle=candle,
+        levels=[ResistanceLevel(price=25800.0, source="oi_wall_ce", strength=2)],
+        setup_type=SetupType.TREND_EXPANSION_BREAKOUT,
+        setup_name="ROLLING_BREAKOUT",
+        stop_loss=25733.7,
+        target_1=25798.7,
+        reasons=[],
+    )
+    assert sig_fb.target_2 == pytest.approx(25763.7 + 70.0)
