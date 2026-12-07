@@ -215,10 +215,11 @@ def test_bearish_t2_skips_cramped_oi_wall_just_below_t1_signal_692(settings):
 
 def test_t2_clearance_exact_boundary_accepted_and_below_rejected(settings):
     """OI_WALL_REJECTION min_gap = min(20, 40-25) = 15.0; IV_GATED_BREAKOUT min_gap = 20.0."""
-    # Exact boundary accepted (15.0 pts past T1 for OI_WALL_REJECTION)
+    # Exact boundary accepted (15.0 pts past T1 for OI_WALL_REJECTION); second level ensures
+    # acceptance is distinguished from falling back to T2fb (which also equals 25807.45).
     entry_oi = 25767.45  # T1=25792.45
     sig_ok = make_signal(SetupType.OI_WALL_REJECTION, Direction.BULLISH, entry_oi, 0.0, 0.0, 0.0)
-    apply_per_type_levels(sig_ok, settings, [lvl(25792.45 + 15.0)])
+    apply_per_type_levels(sig_ok, settings, [lvl(25792.45 + 15.0), lvl(25850.0)])
     assert sig_ok.target_2 == pytest.approx(25807.45)
 
     # Just below boundary rejected -> falls back to T2fb (25807.45) or next level

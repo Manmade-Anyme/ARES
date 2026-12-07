@@ -1152,3 +1152,23 @@ def test_trend_expansion_t2_skips_cramped_structural_level_near_t1():
         reasons=[],
     )
     assert sig_fb.target_2 == pytest.approx(25763.7 + 70.0)
+
+    # Zero clearance config must still enforce strict target_2 > target_1
+    prev_gap = settings.structural_target_min_distance_pts
+    try:
+        settings.structural_target_min_distance_pts = 0.0
+        sig_zero = detector._build_signal(
+            candle=candle,
+            levels=[
+                ResistanceLevel(price=25798.7, source="oi_wall_ce", strength=2),
+                ResistanceLevel(price=25850.0, source="oi_wall_ce", strength=2),
+            ],
+            setup_type=SetupType.TREND_EXPANSION_BREAKOUT,
+            setup_name="ROLLING_BREAKOUT",
+            stop_loss=25733.7,
+            target_1=25798.7,
+            reasons=[],
+        )
+        assert sig_zero.target_2 == pytest.approx(25850.0)
+    finally:
+        settings.structural_target_min_distance_pts = prev_gap

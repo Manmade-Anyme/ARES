@@ -405,7 +405,9 @@ class TrendExpansionDetector:
     ) -> AresSignal:
         min_t2_gap = float(getattr(settings, "structural_target_min_distance_pts", 20.0))
         structural_targets = [
-            level.price for level in levels if (level.price - target_1) >= min_t2_gap - 1e-9
+            level.price
+            for level in levels
+            if level.price > target_1 and (level.price - target_1) >= min_t2_gap - 1e-9
         ]
         fallback_target_2 = max(
             candle.close + settings.trend_expansion_target_2_fallback_pts,
