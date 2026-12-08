@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-08 · Reduce Expiry-Day Option SL (`25%` Cap + `2.0 pt` Buffer + No `0DTE` Stale-IV Surcharge) (`TASK-20261208e`)
+
+Audit of `2026-12-08` expiry trades (`trade_analytics` `#697–#703`) showed afternoon 0DTE option premiums decayed from `₹72.50` to `₹41.00` while fixed `EXPIRY_CONFIG.option_sl_noise_buffer_pts` (`4.5`) + `+1.5` `IV_FEED_STALE` surcharge (firing on 13/14 historical 0DTE trades) kept SL drops at `14.3–18.4 pts`, inflating SL risk to `44.9%` on Signal `#702` (`26000 PE` entry `41.00`, SL `22.60`, exit `-18.55 pts`).
+- **Changes**:
+  - `config_profiles.py`: Added `option_sl_stale_iv_buffer_pts: float = 1.5` and `option_sl_max_loss_pct: float | None = None` on `TuningConfig`; set `EXPIRY_CONFIG` to `option_sl_noise_buffer_pts = 2.0`, `option_sl_stale_iv_buffer_pts = 0.0`, and `option_sl_max_loss_pct = 0.25`.
+  - `options_math.py` (`build_option_bracket`): Validated the new bounds, replaced the hardcoded `1.5` surcharge with `config.option_sl_stale_iv_buffer_pts`, and capped `sl` against tick-rounded `entry` floored at `min_sl_drop` on the `0.05` tick grid (preventing `SL_TOO_TIGHT` on `< ₹20` contracts, never widening tighter natural SLs, and preserving `abs(delta) * effective_spot_sl_dist` in `risk_loss_pts`).
+- **Verification**: Added 11 unit tests in `tests/unit/test_options_math.py` and updated `tests/unit/test_config_profiles.py` + `tests/unit/test_task20261201_production_forensics.py`; full suite `python3 -m pytest tests/ -q` passed (`3,034 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-08 · Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch (`TASK-20261208d`)
 
 2-week audit (`Nov 25 – Dec 8`, `1,746` rows) showed `TrendContinuationDetector`'s `VWAP <= 8/10 pts` pullback gate missed trend days (`0` signals on `2026-12-08`) and lost `-61.0` pts (`16.7%` win rate), whereas `9/15 EMA` stacked + `15 EMA` touch produced `63.6%` win rate (`+142.5` pts, capturing today's `10:06` `+38.5` pt `T2_HIT` while skipping the `09:50` shallow `9 EMA` scratch):
