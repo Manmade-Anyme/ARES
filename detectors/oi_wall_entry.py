@@ -90,6 +90,10 @@ class OIWallEntryFilter:
             if action == "CANCEL":
                 self._watchlist_emitted_keys.discard(observation.bias.wall_key)
                 self._watchlist_emitted_keys.difference_update(self._episode_wall_keys)
+            else:
+                # RESOLVE: only the traded wall stays muted (consumed cooldown owns it).
+                keep = {self.current_wall_key} if self.current_wall_key else set()
+                self._watchlist_emitted_keys.difference_update(self._episode_wall_keys - keep)
             self._episode_wall_keys.clear()
             self._watch_observation = None
 
@@ -122,6 +126,7 @@ class OIWallEntryFilter:
     ) -> None:
         """Resolve the watch only after final signal persistence/delivery is known."""
         in_episode = wall_key in self._episode_wall_keys
+        episode_keys = set(self._episode_wall_keys)
         if self._watch_observation is not None and (
             self._watch_observation.bias.wall_key == wall_key or in_episode
         ):
@@ -130,6 +135,10 @@ class OIWallEntryFilter:
                 "Watch superseded by confirmed signal" if delivered else reason,
                 candle,
             )
+        if delivered and in_episode:
+            # Also covers the no-observation path: unmute rolled-from strikes.
+            self._watchlist_emitted_keys.difference_update(episode_keys - {wall_key})
+            self._episode_wall_keys.clear()
         if self._delivered_watch is None or (
             self._delivered_watch[0].wall_key != wall_key and not in_episode
         ):

@@ -582,6 +582,61 @@ class TestOIWallEntryFilter(unittest.TestCase):
         flt.acknowledge_signal_alert("PE:25950", True, roll, "signal sent")
         self.assertIsNone(flt._watch_observation)
         self.assertIsNone(flt._delivered_watch)
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+
+    def test_roll_outbox_consume_resolve_and_unmutes_prior_strike(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        obs = flt.latest_watch_observation
+        self.assertIsNotNone(obs)
+        flt.acknowledge_watch_outbox(obs.event_id)
+
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        self.assertEqual(flt.update(bias=new_bias, candle=roll, levels=[]).status, "WAITING")
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25961.0,
+                               high=25967.0, low=25958.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=pullback, levels=[])
+        self.assertEqual(dec.status, "QUALIFIED")
+        flt.acknowledge(dec, "EMITTED")
+        flt.acknowledge_signal_alert("PE:25950", True, pullback, "signal sent")
+
+        self.assertEqual([e.action for e in flt.pending_watch_lifecycle], ["CONSUME", "RESOLVE"])
+        self.assertIsNone(flt._watch_observation)
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+        self.assertIn("PE:25950", flt._watchlist_emitted_keys)
+
+    def test_roll_outbox_consume_cancel_unmutes_both_strikes(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        obs = flt.latest_watch_observation
+        self.assertIsNotNone(obs)
+        flt.acknowledge_watch_outbox(obs.event_id)
+
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        flt.update(bias=new_bias, candle=roll, levels=[])
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25961.0,
+                               high=25967.0, low=25958.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=pullback, levels=[])
+        flt.acknowledge(dec, "EMITTED")
+        flt.acknowledge_signal_alert("PE:25950", False, pullback, "delivery failed")
+
+        self.assertEqual([e.action for e in flt.pending_watch_lifecycle], ["CONSUME", "CANCEL"])
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+        self.assertNotIn("PE:25950", flt._watchlist_emitted_keys)
+
+    def test_roll_onto_breached_strike_expires_prior_wall(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        breached_roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25948.0,
+                                    high=25952.0, low=25940.0, close=25945.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=breached_roll, levels=[])
+        self.assertEqual(dec.status, "EXPIRED")
+        self.assertIsNotNone(flt.latest_expired_decision)
+        self.assertEqual(flt.latest_expired_decision.wall_key, "PE:25900")
 
 
 if __name__ == "__main__":
