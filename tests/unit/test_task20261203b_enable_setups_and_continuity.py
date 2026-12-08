@@ -84,8 +84,9 @@ def test_continuation_state_advances_during_cooldown_and_emits_after():
         # First 10 regime bars occur inside cooldown (< 10 min elapsed).
         for m in range(10):
             ts = base_ts + timedelta(minutes=m)
-            c = _candle(ts, close=24140.0, vwap=24100.0)
-            out = engine.tick(c, [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+            px = 24102.0 + m * 0.5
+            c = _candle(ts, close=px, vwap=24100.0)
+            out = engine.tick(c, [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0)
             assert out is None
 
         assert engine.continuation_detector.state is not None
@@ -95,8 +96,9 @@ def test_continuation_state_advances_during_cooldown_and_emits_after():
         # Next 5 regime bars + pullback + 1st resumption clear outside cooldown.
         for m in range(10, 15):
             ts = base_ts + timedelta(minutes=m)
-            c = _candle(ts, close=24140.0, vwap=24100.0)
-            assert engine.tick(c, [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+            px = 24102.0 + m * 0.5
+            c = _candle(ts, close=px, vwap=24100.0)
+            assert engine.tick(c, [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0) is None
 
         assert engine.continuation_detector.state.armed is True
 
@@ -345,7 +347,8 @@ def test_suppressed_continuation_confirm_preserves_armed_regime_in_cooldown():
         base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
         for m in range(15):
             ts = base_ts + timedelta(minutes=m)
-            assert engine.tick(_candle(ts, close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+            px = 24102.0 + m * 0.5
+            assert engine.tick(_candle(ts, close=px, vwap=24100.0), [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0) is None
         assert engine.continuation_detector.state.armed is True
 
         # Start cooldown right as pullback + 2-bar resume completes while still in cooldown
@@ -387,7 +390,7 @@ def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0930
         start = datetime(2026, 12, 8, 9, 15, tzinfo=IST)  # Tuesday expiry
         # 10 regime + 1 pullback + 2 resume = 13 bars (09:15..09:27 < 09:30 IST)
         bars = [
-            _candle(start + timedelta(minutes=m), close=24140.0, vwap=24100.0)
+            _candle(start + timedelta(minutes=m), close=24102.0 + m * 0.5, vwap=24100.0)
             for m in range(10)
         ] + [
             _candle(start + timedelta(minutes=10), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0),
