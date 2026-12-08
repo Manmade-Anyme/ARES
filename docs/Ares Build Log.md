@@ -8,7 +8,7 @@ Audit of `2026-12-08` expiry trades (`trade_analytics` `#697–#703`) showed aft
 - **Changes**:
   - `config_profiles.py`: Added `option_sl_stale_iv_buffer_pts: float = 1.5` and `option_sl_max_loss_pct: float | None = None` on `TuningConfig`; set `EXPIRY_CONFIG` to `option_sl_noise_buffer_pts = 2.0`, `option_sl_stale_iv_buffer_pts = 0.0`, and `option_sl_max_loss_pct = 0.25`.
   - `options_math.py` (`build_option_bracket`): Validated the new bounds, replaced the hardcoded `1.5` surcharge with `config.option_sl_stale_iv_buffer_pts`, and capped `sl` against tick-rounded `entry` floored at `min_sl_drop` on the `0.05` tick grid (preventing `SL_TOO_TIGHT` on `< ₹20` contracts, never widening tighter natural SLs, and preserving `abs(delta) * effective_spot_sl_dist` in `risk_loss_pts`).
-- **Verification**: Added 11 unit tests in `tests/unit/test_options_math.py` and updated `tests/unit/test_config_profiles.py` + `tests/unit/test_task20261201_production_forensics.py`; full suite `python3 -m pytest tests/ -q` passed (`3,034 passed, 9 warnings, 59 subtests passed`).
+- **Verification**: Added 11 unit tests (including `<= ₹4.00` boundary) in `tests/unit/test_options_math.py` and updated `tests/unit/test_config_profiles.py` + `tests/unit/test_task20261201_production_forensics.py`; `ruff check` clean on touched files, `system_one` `100.00%` branch+line (`443 passed, 35 subtests passed`), full suite `python3 -m pytest tests/ -q` passed (`3,034 passed, 9 warnings, 59 subtests passed`).
 
 ## 2026-12-08 · Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch (`TASK-20261208d`)
 

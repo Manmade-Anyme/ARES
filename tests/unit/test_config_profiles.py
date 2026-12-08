@@ -130,7 +130,7 @@ class TestTuningConfig:
         assert diffs == [], f"NON_EXPIRY_CONFIG unexpectedly diverged from TuningConfig defaults: {diffs}"
 
     def test_expiry_only_diverges_on_tuned_parameters(self):
-        """EXPIRY_CONFIG should only override the 13 specific tuned parameters."""
+        """EXPIRY_CONFIG should only override its explicit expiry-tuned parameters."""
         expected_expiry_divergences = {
             "breakout_confirmation_candles",
             "breakout_writers_active_min_pct",

@@ -334,8 +334,7 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
         pct_drop_tick = (Decimal(str(max_loss_pct)) * d_entry / tick).quantize(
             Decimal('1'), rounding=ROUND_FLOOR) * tick
         cap_sl = float(d_entry - max(min_drop_tick, pct_drop_tick))
-        if cap_sl >= 0.05:
-            sl = max(sl, cap_sl)
+        sl = max(sl, cap_sl)
     bracket = replace(bracket, security_id=security_id, expiry_date=row['expiry_date'],
                       strike=strike, option_type=option_type, entry_limit=entry,
                       synthetic_spot_sl=signal.stop_loss, catastrophic_opt_sl=sl,

@@ -838,6 +838,16 @@ def test_expiry_sl_cap_respects_min_sl_floor_and_does_not_widen_tight_sl():
     assert not tight_bracket.is_valid
     assert tight_bracket.rejection_reason == 'SL_TOO_TIGHT'
 
+    # Premium <= ₹4.00 floor produces negative cap_sl; SL stays >= 0.05 and rejects SL_TOO_TIGHT.
+    tiny_row = make_row(
+        strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0,
+        pe_ltp=3.50, pe_bid=3.45, pe_ask=3.50, pe_gamma=0.002, pe_iv=14.0,
+    )
+    tiny_bracket = build_option_bracket(signal, [tiny_row], 100000.0, EXPIRY_CONFIG)
+    assert not tiny_bracket.is_valid
+    assert tiny_bracket.catastrophic_opt_sl == 0.05
+    assert tiny_bracket.rejection_reason == 'SL_TOO_TIGHT'
+
 
 @pytest.mark.parametrize('bad_pct', [0.0, -0.1, 1.0, 1.2, float('nan')])
 def test_invalid_option_sl_max_loss_pct_rejected(bad_pct):
