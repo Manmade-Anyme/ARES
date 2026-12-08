@@ -70,7 +70,7 @@ _PER_TYPE_LEVELS_DEFAULT = {
     "TREND_CONTINUATION":  SetupLevels(18.0, 22.0, 55.0),
     "OI_WALL_REJECTION":   SetupLevels(16.0, 25.0, 40.0),
     "FAILED_BREAKOUT":     SetupLevels(16.0, 22.0, 55.0),
-    "IV_GATED_BREAKOUT":   SetupLevels(30.0, 35.0, 70.0),
+    "IV_GATED_BREAKOUT":   SetupLevels(18.0, 30.0, 70.0),
 }
 
 
@@ -229,6 +229,8 @@ class TuningConfig:
     iv_breakout_min_warmup_candles: int = 15
     iv_breakout_min_overhead_room_pts: float = 35.0
     iv_breakout_block_midday_lull: bool = True
+    # No new IV_GATED_BREAKOUT entries at or after this IST HH:MM (late-session theta/chop).
+    iv_breakout_latest_entry_ist: str = "14:30"
     iv_breakout_max_iv_percentile: float = 92.0
     iv_breakout_execution_eligible: bool = True
 
@@ -294,6 +296,12 @@ class TuningConfig:
     # with entry within this many points is treated as a duplicate (TASK-172
     # guard; tolerance was hardcoded 1.0).
     trade_dedupe_tolerance_pts: float = 1.0
+
+    # Pre-T1 SL tightening on short-DTE open trades to cap late-session theta bleed.
+    pre_t1_sl_tighten_enabled: bool = True
+    pre_t1_sl_tighten_minutes: int = 35
+    pre_t1_sl_tighten_max_dte: int = 1
+    pre_t1_sl_tighten_risk_fraction: float = 0.5
 
 
 

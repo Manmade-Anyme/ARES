@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-08 · Tighten `IV_GATED_BREAKOUT` Levels, Late-Session Cutoff & Pre-T1 Half-SL Tightening (TASK-20261208)
+
+Implemented tighter risk/reward parameters and late-session protection for `IV_GATED_BREAKOUT` along with a 0–1 DTE pre-T1 time-stop SL tightening mechanism in `PositionManager`:
+- **`IV_GATED_BREAKOUT` Tuning & Cutoff**:
+  - `config_profiles.py` & `README.md`: Tightened `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"]` from `SetupLevels(30.0, 35.0, 70.0)` to `SetupLevels(18.0, 30.0, 70.0)` while keeping `iv_breakout_min_overhead_room_pts = 35.0`, and synced `README.md` setup geometry table.
+  - `config_profiles.py` & `detectors/iv_breakout.py`: Added `iv_breakout_latest_entry_ist: str = "14:30"` and blocked new entries at/after `14:30` IST via `parse_ist_time` (`latest_rejection_reason = "LATE_SESSION_CUTOFF"`) before `fired_today = True`.
+- **Pre-T1 Half-SL Tightening (0–1 DTE)**:
+  - `config_profiles.py`: Added `pre_t1_sl_tighten_enabled: bool = True`, `pre_t1_sl_tighten_minutes: int = 35`, `pre_t1_sl_tighten_max_dte: int = 1`, and `pre_t1_sl_tighten_risk_fraction: float = 0.5`.
+  - `position_manager.py`, `execution/order_manager.py`, `execution/signal_dispatch.py`: Added `_resolve_trade_expiry_date`, `_pre_t1_option_stop`, and `_maybe_tighten_pre_t1_sl`, invoked in `update_trades` before pre-T1 touch checks. For `OPEN` 0–1 DTE trades at `>= 35m` without T1, performs one-way tightening (never loosens) of Spot SL and `option_trailing` (`index_guard_stop` and `locked_option_sl`, keeping `original_option_sl` immutable for PostgreSQL `apply_option_lifecycle_transition` compatibility) to `0.5x` initial risk, evaluates `PRE_T1` option stops/ambiguities against `max(original_option_sl, locked_option_sl)`, persists `pre_t1_sl_tightened` state across restarts in both `option_trailing` and `market_context`, and ratchets paper `OrderRecord.active_spot_sl` one-way via `OrderManager.ratchet_spot_sl` / `SignalDispatcher._sync_active_spot_sl`.
+- **Verification**: Updated `tests/unit/test_iv_breakout_detector.py` and `tests/unit/test_per_type_levels.py`, added 12 unit tests (`ImmutableBracketLedger`, quote breach, restart idempotency, paper `active_spot_sl` sync) in `tests/unit/test_pre_t1_sl_tightening.py`; full unit suite `python -m pytest tests/ -q` passed (`3,008 passed, 9 warnings, 59 subtests passed`) and `system_one` coverage gate held `100.00%` branch + line (`920` stmts, `282` branches, `0` missed).
+
 ## 2026-12-07 · Ponytail Zero-Logic-Change Code Deduplication & Hygiene Cleanup (TASK-20261207)
 
 Executed a verified Ponytail audit & zero-logic-change deduplication pass across fetchers, ML feature pipelines, option candle helpers, `PositionManager`, test layout, and Docker hygiene while preserving every runtime, mock, and security contract:
