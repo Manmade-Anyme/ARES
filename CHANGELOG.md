@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Roll `RETEST_READY` OI Wall Forward on Same-Direction Trend Shifts (`TASK-20261208c`):**
+  - **Root cause**: `OIWallEntryFilter.update()` expired any `RETEST_READY` wall the moment a different strike was selected (`"Wall replaced by another qualifying strike"`), even when writers merely rolled the same-side wall *with* the trend (e.g. `PE:25900 -> PE:25950`). That cancelled the armed watch, zeroed excursion, and missed runaway expiry-day moves (live `2026-12-08`: `PE:25900 -> 25950 -> 26000 -> 26050`).
+  - **Changes** (`detectors/oi_wall_entry.py` only): A favorable same-direction roll (bullish: higher PE strike, bearish: lower CE strike) while `RETEST_READY` now keeps the episode alive (interaction, excursion, watch lifecycle) and moves `current_wall_key` to the new strike. The roll bar cannot qualify itself (`retest_ready_timestamp = candle.timestamp`); entry still needs a later pullback/retest candle on the new strike, so the liquidity-sweep pullback rule is unchanged. Opposite-direction (gamma flip), adverse-shift, already-breached and consumed-cooldown strikes still expire exactly as before. `_episode_wall_keys` ties the old/new keys to one watch so no duplicate heads-up fires and `acknowledge_signal_alert`/cancellation resolve the original watch.
+  - **Replay audit** (`ml_collection` `2026-11-15..12-08`, 2,496 rows): baseline `27` trades / `+49.0` pts -> `32` trades / `+143.0` pts with next-bar pullback (`+111.0` if same-bar entry were allowed).
+  - **Tests**: Added 7 tests in `tests/unit/test_task073_oi_wall_entry.py`; targeted OI-wall/watch suites `164 passed`; full suite results in PR.
+
 - **Lower Opening Entry Filter from `09:45` to `09:30` IST (`TASK-20261208b`):**
   - **Changes**:
     - `config_profiles.py`, `engine.py`: Lowered `signal_earliest_entry_time_ist` (and `engine.py` fallback) from `"09:45"` to `"09:30"` IST after auditing `trade_analytics` (`09:30–09:44` net `+10.4` pts, `OI_WALL_REJECTION` `+13.0` pts) and confirming all 15-bar warmups (`opening_range_15m`, `speed_filter_window_candles`, `continuation_regime_min_candles`) complete by `09:30` IST.
