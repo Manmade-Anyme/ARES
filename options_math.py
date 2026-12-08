@@ -3,7 +3,7 @@ import asyncio
 import math
 from dataclasses import asdict, replace
 from datetime import date, datetime, time, timezone, timedelta
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_FLOOR
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP, ROUND_FLOOR
 from typing import Any, Iterable, Optional, Tuple
 
 from config import settings
@@ -261,9 +261,13 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     buffer = config.options_slippage_buffer_pts
     horizon = config.options_holding_horizon_minutes
     noise_buffer_base = getattr(config, 'option_sl_noise_buffer_pts', 3.0)
-    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, noise_buffer_base, config.risk_per_trade_pct))
+    stale_iv_buffer_pts = getattr(config, 'option_sl_stale_iv_buffer_pts', 1.5)
+    max_loss_pct = getattr(config, 'option_sl_max_loss_pct', None)
+    if (not all(_finite(v) for v in (lot_size, cap, buffer, horizon, noise_buffer_base,
+                                    stale_iv_buffer_pts, config.risk_per_trade_pct))
             or lot_size <= 0 or int(lot_size) != lot_size or cap < 0 or int(cap) != cap
-            or buffer < 0 or horizon < 0 or noise_buffer_base < 0
+            or buffer < 0 or horizon < 0 or noise_buffer_base < 0 or stale_iv_buffer_pts < 0
+            or (max_loss_pct is not None and (not _finite(max_loss_pct) or not 0 < max_loss_pct < 1))
             or not 0 < config.risk_per_trade_pct <= 100
             or _validated_strike_window(config) is None):
         return replace(bracket, rejection_reason='INVALID_SIZING_CONFIG')
@@ -301,7 +305,9 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     entry_raw = min(ask, premium + buffer) if ask is not None else premium + buffer
     spread = ask - bid if ask is not None and bid is not None else buffer
     effective_spot_sl_dist = max(abs(spot - signal.stop_loss), spot_sl_dist)
-    noise_buffer = float(noise_buffer_base) + (1.5 if bracket.iv_feed_warning == 'IV_FEED_STALE' else 0.0)
+    noise_buffer = float(noise_buffer_base) + (
+        float(stale_iv_buffer_pts) if bracket.iv_feed_warning == 'IV_FEED_STALE' else 0.0
+    )
     raw_opt_sl_drop = abs(greeks.delta) * effective_spot_sl_dist + spread + noise_buffer
     sl_raw = max(0.05, premium - raw_opt_sl_drop)
     projected_targets = [
@@ -318,6 +324,17 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
                 Decimal('1'), rounding=ROUND_FLOOR) * Decimal('.05'))
     except ValueError:
         return replace(bracket, rejection_reason='INVALID_DATA')
+    d_entry = Decimal(str(entry))
+    min_sl_drop = max(Decimal('4.0'), min(Decimal('8.0'), Decimal('0.08') * d_entry))
+    if max_loss_pct is not None:
+        # Cap initial option SL drop as a fraction of entry, floored at min_sl_drop
+        # on the tick grid so low-premium 0DTE contracts are not rejected as SL_TOO_TIGHT.
+        tick = Decimal('.05')
+        min_drop_tick = (min_sl_drop / tick).quantize(Decimal('1'), rounding=ROUND_CEILING) * tick
+        pct_drop_tick = (Decimal(str(max_loss_pct)) * d_entry / tick).quantize(
+            Decimal('1'), rounding=ROUND_FLOOR) * tick
+        cap_sl = float(d_entry - max(min_drop_tick, pct_drop_tick))
+        sl = max(sl, cap_sl)
     bracket = replace(bracket, security_id=security_id, expiry_date=row['expiry_date'],
                       strike=strike, option_type=option_type, entry_limit=entry,
                       synthetic_spot_sl=signal.stop_loss, catastrophic_opt_sl=sl,
@@ -339,8 +356,6 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
         return replace(bracket, rejection_reason='INVALID_BRACKET_ORDERING')
     # Cap the 8% cushion floor at 8.0 pts so 5-7 DTE options (~₹200+) with valid 16pt
     # spot SLs are not rejected as SL_TOO_TIGHT (TASK-20261202d).
-    d_entry = Decimal(str(entry))
-    min_sl_drop = max(Decimal('4.0'), min(Decimal('8.0'), Decimal('0.08') * d_entry))
     if (d_entry - Decimal(str(sl))) < min_sl_drop:
         return replace(bracket, rejection_reason='SL_TOO_TIGHT')
     return replace(bracket, is_valid=lots > 0,

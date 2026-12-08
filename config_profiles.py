@@ -284,6 +284,8 @@ class TuningConfig:
     options_max_lots_cap: int = 10
     options_slippage_buffer_pts: float = 0.50
     option_sl_noise_buffer_pts: float = 3.0
+    option_sl_stale_iv_buffer_pts: float = 1.5
+    option_sl_max_loss_pct: float | None = None
     options_holding_horizon_minutes: float = 15.0
     options_delta_min: float = 0.45
     options_delta_max: float = 0.55
@@ -334,6 +336,8 @@ EXPIRY_CONFIG = TuningConfig(
     continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
 
-    # Option SL noise buffer — wider 0DTE theta/spread allowance on expiry
-    option_sl_noise_buffer_pts=4.5,
+    # Option SL — tighter 0DTE noise buffer, no stale-IV surcharge, and 25% premium loss cap
+    option_sl_noise_buffer_pts=2.0,
+    option_sl_stale_iv_buffer_pts=0.0,
+    option_sl_max_loss_pct=0.25,
 )

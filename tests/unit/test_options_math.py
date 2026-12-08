@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from config_profiles import TuningConfig
+from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG, TuningConfig
 from models import AresSignal, Direction, OptionGreeks, SetupType
 from options_math import (
     _expected_move_diagnostics, attach_options_sizing, build_option_bracket, calculate_affordable_lots,
@@ -754,3 +754,126 @@ def test_sl_too_tight_8pt_cap_boundary_on_high_premium():
     assert not tight_bracket.is_valid
     assert tight_bracket.rejection_reason == 'SL_TOO_TIGHT'
     assert round(tight_bracket.entry_limit - tight_bracket.catastrophic_opt_sl, 2) == 7.90
+
+
+def test_expiry_option_sl_max_loss_pct_caps_0dte_drop_and_skips_stale_iv_surcharge():
+    """Live #702 scenario: EXPIRY_CONFIG drops stale-IV surcharge and caps SL drop at 25%."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25991.65,
+        26007.65, 25966.65, 25951.65, 'MEDIUM', [],
+        datetime(2026, 12, 8, 13, 40, tzinfo=ist), 26000, 'PE',
+    )
+    row = make_row(
+        strike=26000, delta=0.55742, expiry_date='2026-12-08', underlying_spot=25991.65,
+        pe_ltp=41.0, pe_bid=37.50, pe_ask=41.0, pe_gamma=0.002, pe_iv=1.0,
+    )
+    bracket = build_option_bracket(signal, [row], 100000.0, EXPIRY_CONFIG)
+    assert bracket.is_valid
+    assert bracket.iv_feed_warning == 'IV_FEED_STALE'
+    assert bracket.entry_limit == 41.0
+    # 25% of 41.00 = 10.25 -> SL capped at 30.75 (instead of 22.60 / 44.9% drop)
+    assert bracket.catastrophic_opt_sl == 30.75
+    assert bracket.risk_loss_pts >= abs(-0.55742) * 16.0
+
+    # Non-expiry profile still applies the +1.5 IV_FEED_STALE surcharge and has no % cap.
+    non_exp_row = make_row(
+        strike=26000, delta=0.55742, expiry_date='2026-12-10', underlying_spot=25991.65,
+        pe_ltp=41.0, pe_bid=37.50, pe_ask=41.0, pe_gamma=0.002, pe_iv=1.0,
+    )
+    non_exp_bracket = build_option_bracket(signal, [non_exp_row], 100000.0, NON_EXPIRY_CONFIG)
+    # 0.55742 * 16 + 3.5 (spread) + 3.0 (noise) + 1.5 (stale IV) = 16.92 -> 41 - 16.92 = 24.08 -> 24.10
+    assert non_exp_bracket.iv_feed_warning == 'IV_FEED_STALE'
+    assert non_exp_bracket.catastrophic_opt_sl == 24.10
+
+
+def test_expiry_profile_skips_stale_iv_surcharge_even_below_pct_cap():
+    """On EXPIRY_CONFIG when natural SL drop is under 25%, IV_FEED_STALE adds 0.0 pts."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 26000.0,
+        25984.0, 26025.0, 26040.0, 'MEDIUM', [],
+        datetime(2026, 12, 8, 10, 0, tzinfo=ist), 26000, 'CE',
+    )
+    row = make_row(
+        strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0,
+        ce_ltp=100.0, ce_bid=99.5, ce_ask=100.5, ce_gamma=0.002, ce_iv=1.0,
+    )
+    bracket = build_option_bracket(signal, [row], 100000.0, EXPIRY_CONFIG)
+    assert bracket.is_valid
+    assert bracket.iv_feed_warning == 'IV_FEED_STALE'
+    # 0.50 * 16 + 1.0 (spread) + 2.0 (expiry noise, 0.0 stale IV) = 11.0 -> 89.0
+    assert bracket.catastrophic_opt_sl == 89.0
+
+
+def test_expiry_sl_cap_respects_min_sl_floor_and_does_not_widen_tight_sl():
+    """Low premium (₹15) floors cap at 4.0pt min drop; tight SL still rejects as SL_TOO_TIGHT."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 26000.0,
+        26020.0, 25975.0, 25960.0, 'MEDIUM', [],
+        datetime(2026, 12, 8, 14, 30, tzinfo=ist), 26000, 'PE',
+    )
+    low_prem_row = make_row(
+        strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0,
+        pe_ltp=15.0, pe_bid=14.75, pe_ask=15.25, pe_gamma=0.002, pe_iv=14.0,
+    )
+    bracket = build_option_bracket(signal, [low_prem_row], 100000.0, EXPIRY_CONFIG)
+    assert bracket.is_valid
+    assert bracket.entry_limit == 15.25
+    # 25% of 15.25 = 3.81 < 4.00 floor -> floored to 4.00 drop -> 11.25
+    assert bracket.catastrophic_opt_sl == 11.25
+
+    # Tiny spot SL (4pt) on entry=100 must still fail SL_TOO_TIGHT, never widened by cap.
+    tight_sig = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 26000.0,
+        25996.0, 26025.0, 26040.0, 'MEDIUM', [],
+        datetime(2026, 12, 8, 10, 0, tzinfo=ist), 26000, 'CE',
+    )
+    high_row = make_row(
+        strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0,
+        ce_ltp=100.0, ce_bid=99.75, ce_ask=100.25, ce_gamma=0.002, ce_iv=14.0,
+    )
+    tight_bracket = build_option_bracket(tight_sig, [high_row], 100000.0, EXPIRY_CONFIG)
+    assert not tight_bracket.is_valid
+    assert tight_bracket.rejection_reason == 'SL_TOO_TIGHT'
+
+    # Premium <= ₹4.00 floor produces negative cap_sl; SL stays >= 0.05 and rejects SL_TOO_TIGHT.
+    tiny_row = make_row(
+        strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0,
+        pe_ltp=3.50, pe_bid=3.45, pe_ask=3.50, pe_gamma=0.002, pe_iv=14.0,
+    )
+    tiny_bracket = build_option_bracket(signal, [tiny_row], 100000.0, EXPIRY_CONFIG)
+    assert not tiny_bracket.is_valid
+    assert tiny_bracket.catastrophic_opt_sl == 0.05
+    assert tiny_bracket.rejection_reason == 'SL_TOO_TIGHT'
+
+
+@pytest.mark.parametrize('bad_pct', [0.0, -0.1, 1.0, 1.2, float('nan')])
+def test_invalid_option_sl_max_loss_pct_rejected(bad_pct):
+    ist = timezone(timedelta(hours=5, minutes=30))
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 26000.0,
+        25984.0, 26025.0, 26040.0, 'MEDIUM', [],
+        datetime(2026, 12, 8, 10, 0, tzinfo=ist), 26000, 'CE',
+    )
+    row = make_row(strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0)
+    bad_cfg = replace(EXPIRY_CONFIG, option_sl_max_loss_pct=bad_pct)
+    bracket = build_option_bracket(signal, [row], 100000.0, bad_cfg)
+    assert not bracket.is_valid
+    assert bracket.rejection_reason == 'INVALID_SIZING_CONFIG'
+
+
+@pytest.mark.parametrize('bad_stale_buf', [-0.5, float('nan'), float('inf')])
+def test_invalid_option_sl_stale_iv_buffer_pts_rejected(bad_stale_buf):
+    ist = timezone(timedelta(hours=5, minutes=30))
+    signal = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BULLISH, 26000.0,
+        25984.0, 26025.0, 26040.0, 'MEDIUM', [],
+        datetime(2026, 12, 8, 10, 0, tzinfo=ist), 26000, 'CE',
+    )
+    row = make_row(strike=26000, delta=0.50, expiry_date='2026-12-08', underlying_spot=26000.0)
+    bad_cfg = replace(EXPIRY_CONFIG, option_sl_stale_iv_buffer_pts=bad_stale_buf)
+    bracket = build_option_bracket(signal, [row], 100000.0, bad_cfg)
+    assert not bracket.is_valid
+    assert bracket.rejection_reason == 'INVALID_SIZING_CONFIG'
