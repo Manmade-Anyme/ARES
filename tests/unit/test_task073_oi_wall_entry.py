@@ -476,6 +476,168 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.assertEqual(dec_locked.status, "CONSUMED")
         self.assertIn("CE:26000", flt_lock.consumed_wall_keys)
 
+    # --- TASK-20261208c: same-direction wall roll-over keeps RETEST_READY alive ---
+
+    def _armed_with_latest_bias(self, strike, direction):
+        flt, bias = self._arm_retest_ready(strike=strike, direction=direction)
+        if direction == Direction.BULLISH:
+            far = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=3), open=strike + 32.0,
+                              high=strike + 40.0, low=strike + 30.0, close=strike + 35.0, volume=1000)
+        else:
+            far = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=3), open=strike - 32.0,
+                              high=strike - 30.0, low=strike - 40.0, close=strike - 35.0, volume=1000)
+        self.assertEqual(flt.update(bias=bias, candle=far, levels=[]).status, "WAITING")
+        self.assertEqual(flt.state, "RETEST_READY")
+        return flt
+
+    def test_bullish_same_direction_roll_keeps_retest_ready_and_needs_pullback(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=roll, levels=[])
+        self.assertEqual(dec.status, "WAITING")  # roll bar must not qualify itself
+        self.assertEqual(flt.state, "RETEST_READY")
+        self.assertEqual(flt.current_wall_key, "PE:25950")
+        self.assertIsNone(flt.latest_expired_decision)
+        self.assertEqual(flt.pending_watchlist_cancellations, ())
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25961.0,
+                               high=25967.0, low=25958.0, close=25965.0, volume=1000)
+        dec2 = flt.update(bias=new_bias, candle=pullback, levels=[])
+        self.assertEqual(dec2.status, "QUALIFIED")
+        self.assertEqual(dec2.wall_key, "PE:25950")
+
+    def test_bearish_same_direction_roll_keeps_retest_ready_and_needs_pullback(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BEARISH)
+        new_bias = self._make_ce_bias(strike=25850.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25836.0,
+                           high=25840.0, low=25832.0, close=25834.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=roll, levels=[])
+        self.assertEqual(dec.status, "WAITING")
+        self.assertEqual(flt.state, "RETEST_READY")
+        self.assertIsNone(flt.latest_expired_decision)
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25836.0,
+                               high=25842.0, low=25832.0, close=25834.0, volume=1000)
+        dec2 = flt.update(bias=new_bias, candle=pullback, levels=[])
+        self.assertEqual(dec2.status, "QUALIFIED")
+        self.assertEqual(dec2.wall_key, "CE:25850")
+
+    def test_opposite_direction_wall_still_expires_and_resets(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        flip = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25930.0,
+                           high=25940.0, low=25928.0, close=25935.0, volume=1000)
+        flt.update(bias=self._make_ce_bias(strike=26000.0, persistence=5), candle=flip, levels=[])
+        self.assertIsNotNone(flt.latest_expired_decision)
+        self.assertEqual(flt.latest_expired_decision.wall_key, "PE:25900")
+        self.assertIn("replaced", flt.latest_expired_decision.rejection_reason.lower())
+        self.assertEqual(flt.current_wall_key, "CE:26000")
+        self.assertNotEqual(flt.state, "RETEST_READY")
+
+    def test_adverse_same_direction_shift_still_expires(self):
+        flt = self._armed_with_latest_bias(25950.0, Direction.BULLISH)
+        c = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25985.0,
+                        high=25990.0, low=25982.0, close=25988.0, volume=1000)
+        flt.update(bias=self._make_pe_bias(strike=25900.0, persistence=5), candle=c, levels=[])
+        self.assertIsNotNone(flt.latest_expired_decision)
+        self.assertEqual(flt.latest_expired_decision.wall_key, "PE:25950")
+        self.assertNotEqual(flt.state, "RETEST_READY")
+
+    def test_roll_onto_consumed_wall_does_not_roll(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        flt.consumed_wall_timestamps["PE:25950"] = self.t0
+        c = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                        high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=self._make_pe_bias(strike=25950.0, persistence=5), candle=c, levels=[])
+        self.assertEqual(dec.status, "CONSUMED")
+        self.assertIsNotNone(flt.latest_expired_decision)
+
+    def test_roll_keeps_one_watch_episode_across_lifecycle(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        flt.acknowledge_watchlist("PE:25900")
+        self.assertIn("PE:25900", flt._watchlist_emitted_keys)
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        flt.update(bias=new_bias, candle=roll, levels=[])
+        self.assertIsNone(flt.latest_watchlist_event)  # no duplicate heads-up on the rolled wall
+        self.assertIn("PE:25950", flt._watchlist_emitted_keys)
+
+        # Breach after roll cancels the single episode and clears both keys.
+        breach = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25955.0,
+                             high=25956.0, low=25938.0, close=25940.0, volume=1000)
+        flt.update(bias=new_bias, candle=breach, levels=[])
+        self.assertEqual(len(flt.pending_watchlist_cancellations), 1)
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+        self.assertNotIn("PE:25950", flt._watchlist_emitted_keys)
+
+    def test_roll_then_signal_alert_resolves_original_watch(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        flt.acknowledge_watchlist("PE:25900")
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        flt.update(bias=new_bias, candle=roll, levels=[])
+        flt.acknowledge_signal_alert("PE:25950", True, roll, "signal sent")
+        self.assertIsNone(flt._watch_observation)
+        self.assertIsNone(flt._delivered_watch)
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+
+    def test_roll_outbox_consume_resolve_and_unmutes_prior_strike(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        obs = flt.latest_watch_observation
+        self.assertIsNotNone(obs)
+        flt.acknowledge_watch_outbox(obs.event_id)
+
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        self.assertEqual(flt.update(bias=new_bias, candle=roll, levels=[]).status, "WAITING")
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25961.0,
+                               high=25967.0, low=25958.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=pullback, levels=[])
+        self.assertEqual(dec.status, "QUALIFIED")
+        flt.acknowledge(dec, "EMITTED")
+        flt.acknowledge_signal_alert("PE:25950", True, pullback, "signal sent")
+
+        self.assertEqual([e.action for e in flt.pending_watch_lifecycle], ["CONSUME", "RESOLVE"])
+        self.assertIsNone(flt._watch_observation)
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+        self.assertIn("PE:25950", flt._watchlist_emitted_keys)
+
+    def test_roll_outbox_consume_cancel_unmutes_both_strikes(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        obs = flt.latest_watch_observation
+        self.assertIsNotNone(obs)
+        flt.acknowledge_watch_outbox(obs.event_id)
+
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25961.0,
+                           high=25967.0, low=25960.0, close=25965.0, volume=1000)
+        flt.update(bias=new_bias, candle=roll, levels=[])
+
+        pullback = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=5), open=25961.0,
+                               high=25967.0, low=25958.0, close=25965.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=pullback, levels=[])
+        flt.acknowledge(dec, "EMITTED")
+        flt.acknowledge_signal_alert("PE:25950", False, pullback, "delivery failed")
+
+        self.assertEqual([e.action for e in flt.pending_watch_lifecycle], ["CONSUME", "CANCEL"])
+        self.assertNotIn("PE:25900", flt._watchlist_emitted_keys)
+        self.assertNotIn("PE:25950", flt._watchlist_emitted_keys)
+
+    def test_roll_onto_breached_strike_expires_prior_wall(self):
+        flt = self._armed_with_latest_bias(25900.0, Direction.BULLISH)
+        new_bias = self._make_pe_bias(strike=25950.0, persistence=5)
+        breached_roll = OHLCVCandle(timestamp=self.t0 + timedelta(minutes=4), open=25948.0,
+                                    high=25952.0, low=25940.0, close=25945.0, volume=1000)
+        dec = flt.update(bias=new_bias, candle=breached_roll, levels=[])
+        self.assertEqual(dec.status, "EXPIRED")
+        self.assertIsNotNone(flt.latest_expired_decision)
+        self.assertEqual(flt.latest_expired_decision.wall_key, "PE:25900")
+
 
 if __name__ == "__main__":
     unittest.main()

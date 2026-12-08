@@ -29,6 +29,8 @@ class OIWallEntryFilter:
         self.latest_watchlist_event: Optional[OIWallBias] = None
         self.latest_expired_decision: Optional[OIWallEntryDecision] = None
         self._watchlist_emitted_keys: Set[str] = set()
+        # Wall keys sharing one RETEST_READY watch episode (same-direction roll-overs).
+        self._episode_wall_keys: Set[str] = set()
         self._delivered_watch: Optional[Tuple[OIWallBias, datetime]] = None
         self._pending_cancellations: List[OIWallWatchCancellation] = []
         self._last_candle: Optional[OHLCVCandle] = None
@@ -41,6 +43,7 @@ class OIWallEntryFilter:
             if self._latest_bias is not None and self.retest_ready_timestamp is not None:
                 self._delivered_watch = (self._latest_bias, self.retest_ready_timestamp)
             self._watchlist_emitted_keys.add(wall_key)
+            self._watchlist_emitted_keys.update(self._episode_wall_keys)
             self.latest_watchlist_event = None
 
     @property
@@ -68,6 +71,7 @@ class OIWallEntryFilter:
         """Acknowledge queue ownership, without claiming webhook delivery."""
         if self._watch_observation is not None and self._watch_observation.event_id == event_id:
             self._watchlist_emitted_keys.add(self._watch_observation.bias.wall_key)
+            self._watchlist_emitted_keys.update(self._episode_wall_keys)
             self.latest_watchlist_event = None
 
     def _terminal_watch(self, action: str, reason: str = "", candle=None) -> None:
@@ -85,6 +89,12 @@ class OIWallEntryFilter:
         if action in ("CANCEL", "RESOLVE"):
             if action == "CANCEL":
                 self._watchlist_emitted_keys.discard(observation.bias.wall_key)
+                self._watchlist_emitted_keys.difference_update(self._episode_wall_keys)
+            else:
+                # RESOLVE: only the traded wall stays muted (consumed cooldown owns it).
+                keep = {self.current_wall_key} if self.current_wall_key else set()
+                self._watchlist_emitted_keys.difference_update(self._episode_wall_keys - keep)
+            self._episode_wall_keys.clear()
             self._watch_observation = None
 
     @property
@@ -97,7 +107,10 @@ class OIWallEntryFilter:
         ]
 
     def _cancel_delivered_watch(self, reason: str, candle: OHLCVCandle) -> None:
+        episode_keys = set(self._episode_wall_keys)
         self._terminal_watch("CANCEL", reason, candle)
+        self._watchlist_emitted_keys.difference_update(episode_keys)
+        self._episode_wall_keys.clear()
         if self._delivered_watch is None:
             return
         bias, watch_timestamp = self._delivered_watch
@@ -112,13 +125,23 @@ class OIWallEntryFilter:
         self, wall_key: str, delivered: bool, candle: OHLCVCandle, reason: str,
     ) -> None:
         """Resolve the watch only after final signal persistence/delivery is known."""
-        if self._watch_observation is not None and self._watch_observation.bias.wall_key == wall_key:
+        in_episode = wall_key in self._episode_wall_keys
+        episode_keys = set(self._episode_wall_keys)
+        if self._watch_observation is not None and (
+            self._watch_observation.bias.wall_key == wall_key or in_episode
+        ):
             self._terminal_watch(
                 "RESOLVE" if delivered else "CANCEL",
                 "Watch superseded by confirmed signal" if delivered else reason,
                 candle,
             )
-        if self._delivered_watch is None or self._delivered_watch[0].wall_key != wall_key:
+        if delivered and in_episode:
+            # Also covers the no-observation path: unmute rolled-from strikes.
+            self._watchlist_emitted_keys.difference_update(episode_keys - {wall_key})
+            self._episode_wall_keys.clear()
+        if self._delivered_watch is None or (
+            self._delivered_watch[0].wall_key != wall_key and not in_episode
+        ):
             return
         if delivered:
             self._delivered_watch = None
@@ -134,6 +157,7 @@ class OIWallEntryFilter:
         self.latest_expired_decision = None
         self.consumed_wall_timestamps.clear()
         self._watchlist_emitted_keys.clear()
+        self._episode_wall_keys.clear()
         self._last_candle = None
 
     def _reset_candidate(self) -> None:
@@ -145,6 +169,7 @@ class OIWallEntryFilter:
         self.rejection_reason = None
         self.latest_watchlist_event = None
         self._watch_observation = None
+        self._episode_wall_keys.clear()
         self.state = "NO_WALL"
 
     def _build_telemetry(
@@ -232,32 +257,62 @@ class OIWallEntryFilter:
         # If wall identity changed while a previous wall was actively tracked,
         # record EXPIRED decision for the prior wall and initialize + evaluate the replacement.
         if self.current_wall_key != bias.wall_key:
-            if self.state not in ("NO_WALL", "CONSUMED", "EXPIRED") and self._latest_bias:
-                previous_bias = self._latest_bias
-                reason = "Wall replaced by another qualifying strike"
-                self._cancel_delivered_watch(reason, candle)
-                telemetry = self._build_telemetry(
-                    previous_bias,
-                    entry_status="EXPIRED",
-                    filter_state="EXPIRED",
-                    candle=candle,
-                    rejection_reason=reason,
+            prev = self._latest_bias
+            is_bearish_new = bias.direction == Direction.BEARISH
+            # Same-direction writers rolling the wall WITH the trend (e.g. PE 25900 -> PE 25950)
+            # is fresh trend confirmation, not invalidation: keep the armed RETEST_READY
+            # episode. A later pullback to the new strike is still required to qualify.
+            favorable_same_dir_roll = (
+                self.state == "RETEST_READY"
+                and prev is not None
+                and prev.direction == bias.direction
+                and (
+                    bias.wall_strike < prev.wall_strike
+                    if is_bearish_new
+                    else bias.wall_strike > prev.wall_strike
                 )
-                self.latest_expired_decision = OIWallEntryDecision(
-                    status="EXPIRED",
-                    wall_key=previous_bias.wall_key,
-                    decision_id=None,
-                    bias=previous_bias,
-                    telemetry=telemetry,
-                    trigger_price=None,
-                    retest_timestamp=None,
-                    rejection_reason=reason,
-                    reference_price=previous_bias.wall_strike,
+                and not (
+                    candle.close > bias.wall_strike
+                    if is_bearish_new
+                    else candle.close < bias.wall_strike
                 )
+                and bias.wall_key not in self.consumed_wall_timestamps
+            )
+            if favorable_same_dir_roll:
+                self._episode_wall_keys.update((prev.wall_key, bias.wall_key))
+                if prev.wall_key in self._watchlist_emitted_keys:
+                    self._watchlist_emitted_keys.add(bias.wall_key)
+                self.current_wall_key = bias.wall_key
+                # Roll bar itself must not qualify; entry needs a later pullback candle.
+                self.retest_ready_timestamp = candle.timestamp
+                self.rejection_reason = None
+            else:
+                if self.state not in ("NO_WALL", "CONSUMED", "EXPIRED") and self._latest_bias:
+                    previous_bias = self._latest_bias
+                    reason = "Wall replaced by another qualifying strike"
+                    self._cancel_delivered_watch(reason, candle)
+                    telemetry = self._build_telemetry(
+                        previous_bias,
+                        entry_status="EXPIRED",
+                        filter_state="EXPIRED",
+                        candle=candle,
+                        rejection_reason=reason,
+                    )
+                    self.latest_expired_decision = OIWallEntryDecision(
+                        status="EXPIRED",
+                        wall_key=previous_bias.wall_key,
+                        decision_id=None,
+                        bias=previous_bias,
+                        telemetry=telemetry,
+                        trigger_price=None,
+                        retest_timestamp=None,
+                        rejection_reason=reason,
+                        reference_price=previous_bias.wall_strike,
+                    )
 
-            self._reset_candidate()
-            self.current_wall_key = bias.wall_key
-            self.state = "TRACKING"
+                self._reset_candidate()
+                self.current_wall_key = bias.wall_key
+                self.state = "TRACKING"
 
         self._latest_bias = bias
 
@@ -357,6 +412,7 @@ class OIWallEntryFilter:
             if self.state in ("INTERACTED", "PERSISTENT") and persistence_met and excursion_met:
                 self.state = "RETEST_READY"
                 self.retest_ready_timestamp = candle.timestamp
+                self._episode_wall_keys.add(bias.wall_key)
 
             # In RETEST_READY, check for secondary re-test
             if (
