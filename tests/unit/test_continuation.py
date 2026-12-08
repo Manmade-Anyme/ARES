@@ -59,12 +59,12 @@ class TestContinuationStateMachine(unittest.TestCase):
     def tearDown(self):
         settings.apply_profile(NON_EXPIRY_CONFIG)
 
-    def _run_regime(self, n, close=24150.0, vwap=24100.0, start=0):
-        """Feed n consecutive aligned (uptrend) candles."""
+    def _run_regime(self, n, close=24110.0, vwap=24100.0, start=0):
+        """Feed n consecutive aligned (uptrend) candles with rising closes so EMA9 > EMA15."""
         sig = None
         for i in range(n):
             sig = self.det.update(
-                candle(close, vwap, minute=start + i), avg_volume=100000, levels=[],
+                candle(close + i * 0.5, vwap, minute=start + i), avg_volume=100000, levels=[],
                 pdh=self.pdh, pdl=self.pdl,
             )
         return sig
@@ -170,7 +170,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         pdh, pdl = 24200.0, 23900.0
         n = settings.continuation_regime_min_candles
         for i in range(n):
-            self.det.update(candle(24010.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+            self.det.update(candle(24045.0 - i * 0.5, 24050.0, minute=i), avg_volume=100000, levels=[],
                             pdh=pdh, pdl=pdl)
         self.assertTrue(self.det.state.armed)
         self.assertEqual(self.det.state.direction, Direction.BEARISH)
@@ -311,7 +311,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         pdh, pdl = 24200.0, 23900.0
         n = settings.continuation_regime_min_candles
         for i in range(2 * n):
-            self.det.update(candle(24010.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+            self.det.update(candle(24045.0 - i * 0.5, 24050.0, minute=i), avg_volume=100000, levels=[],
                             pdh=pdh, pdl=pdl)
 
         pullback = candle(24055.0, 24050.0, open_=24045.0, high=24060.0, low=24044.0, minute=2 * n)
@@ -450,10 +450,10 @@ class TestContinuationStateMachine(unittest.TestCase):
                 self.assertFalse(det.state.in_pullback)
                 self.assertEqual(det.state.pullback_candles, 0)
 
-        # Brushing a standing OI wall away from VWAP must not hijack a later real VWAP pullback
+        # Brushing a standing OI wall above EMA15 must not hijack a later EMA15 pullback
         self._run_regime(n, close=24150.0, vwap=24100.0)
-        wall = [ResistanceLevel(price=24150.0, source="oi_wall_ce", strength=2)]
-        self.det.update(candle(24148.0, 24100.0, minute=n), avg_volume=100000, levels=wall,
+        wall = [ResistanceLevel(price=24162.0, source="oi_wall_ce", strength=2)]
+        self.det.update(candle(24160.0, 24100.0, minute=n), avg_volume=100000, levels=wall,
                         pdh=self.pdh, pdl=self.pdl)
         self.assertFalse(self.det.state.in_pullback)
 
@@ -512,7 +512,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         pdh, pdl = 24200.0, 23900.0
         bear_det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
         for i in range(2 * n):
-            bear_det.update(candle(24010.0, 24050.0, minute=i), avg_volume=100000, levels=[],
+            bear_det.update(candle(24045.0 - i * 0.5, 24050.0, minute=i), avg_volume=100000, levels=[],
                             pdh=pdh, pdl=pdl)
         bear_det.update(candle(24052.0, 24050.0, open_=24045.0, high=24058.0, low=24044.0, minute=2 * n),
                         avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
@@ -526,3 +526,72 @@ class TestContinuationStateMachine(unittest.TestCase):
         )
         self.assertIsNone(bear_sig)
         self.assertIsNone(bear_det.state)
+
+    def test_bullish_ema15_pullback_arms_and_fires_far_above_vwap(self):
+        """9/15 EMA stacked + 15 EMA touch arms pullback even +40 pts above VWAP."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24140.0, vwap=24100.0)
+        self.assertTrue(self.det.state.armed)
+        self.assertGreater(self.det._ema9, self.det._ema15)
+
+        # Pullback touches EMA15 while remaining > 35 pts above VWAP
+        pb = candle(24143.0, 24100.0, open_=24146.0, high=24147.0, low=self.det._ema15 - 1.0, minute=n)
+        self.det.update(pb, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertTrue(self.det.state.in_pullback)
+
+        r1 = candle(24148.0, 24100.0, open_=24143.0, volume=150000, minute=n + 1)
+        self.assertIsNone(self.det.update(r1, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl))
+        r2 = candle(24152.0, 24100.0, open_=24148.0, volume=150000, minute=n + 2)
+        sig = self.det.update(r2, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.direction, Direction.BULLISH)
+
+    def test_bearish_ema15_pullback_arms_and_fires_far_below_vwap(self):
+        """Bearish 9/15 EMA stacked + 15 EMA touch arms pullback far below VWAP."""
+        pdh, pdl = 24200.0, 23900.0
+        n = settings.continuation_regime_min_candles
+        for i in range(n):
+            self.det.update(candle(24010.0 - i * 0.5, 24040.0, minute=i), avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        self.assertTrue(self.det.state.armed)
+        self.assertLess(self.det._ema9, self.det._ema15)
+
+        pb = candle(24006.0, 24040.0, open_=24002.0, high=self.det._ema15 + 1.0, low=24001.0, minute=n)
+        self.det.update(pb, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        self.assertTrue(self.det.state.in_pullback)
+
+        r1 = candle(24000.0, 24040.0, open_=24006.0, volume=150000, minute=n + 1)
+        self.assertIsNone(self.det.update(r1, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl))
+        r2 = candle(23996.0, 24040.0, open_=24000.0, volume=150000, minute=n + 2)
+        sig = self.det.update(r2, avg_volume=100000, levels=[], pdh=pdh, pdl=pdl)
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.direction, Direction.BEARISH)
+
+    def test_shallow_ema9_scratch_does_not_arm_pullback(self):
+        """Dipping to EMA9 without touching EMA15 must not arm pullback."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24140.0, vwap=24100.0)
+        mid = (self.det._ema9 + self.det._ema15) / 2.0
+        scratch = candle(self.det._ema9 + 0.5, 24100.0, open_=24148.0, high=24149.0, low=mid, minute=n)
+        self.det.update(scratch, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertFalse(self.det.state.in_pullback)
+
+    def test_unstacked_emas_do_not_arm_pullback_on_ema15_touch(self):
+        """Even if candle touches EMA15, unstacked EMAs (ema9 <= ema15 in uptrend) do not arm."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24140.0, vwap=24100.0)
+        self.det._ema9 = self.det._ema15 - 1.0  # force unstacked
+        touch = candle(self.det._ema15 + 1.0, 24100.0, open_=24142.0, low=self.det._ema15 - 0.5, minute=n)
+        self.det.update(touch, avg_volume=100000, levels=[], pdh=self.pdh, pdl=self.pdl)
+        self.assertFalse(self.det.state.in_pullback)
+
+    def test_session_date_change_resets_emas_and_state(self):
+        """New session date resets _ema9, _ema15, and state."""
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n, close=24140.0, vwap=24100.0)
+        self.assertIsNotNone(self.det._ema9)
+        next_day = datetime(2026, 9, 6, 9, 15)
+        c_next = OHLCVCandle(timestamp=next_day, open=24200.0, high=24205.0, low=24198.0, close=24202.0, volume=1000, vwap=24190.0)
+        self.det.update(c_next, avg_volume=100000, levels=[], pdh=24250.0, pdl=24100.0)
+        self.assertEqual(self.det._ema9, 24202.0)
+        self.assertEqual(self.det._ema15, 24202.0)
+        self.assertEqual(self.det.state.regime_candles, 1)

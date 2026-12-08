@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-08 · Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch (`TASK-20261208d`)
+
+2-week audit (`Nov 25 – Dec 8`, `1,746` rows) showed `TrendContinuationDetector`'s `VWAP <= 8/10 pts` pullback gate missed trend days (`0` signals on `2026-12-08`) and lost `-61.0` pts (`16.7%` win rate), whereas `9/15 EMA` stacked + `15 EMA` touch produced `63.6%` win rate (`+142.5` pts, capturing today's `10:06` `+38.5` pt `T2_HIT` while skipping the `09:50` shallow `9 EMA` scratch):
+- **Changes** (`detectors/continuation.py`): Added session-scoped `_ema9` and `_ema15` tracking (reset on date change) and replaced `near_vwap` pullback arming with `9/15 EMA` stacked (`prev_ema9 > prev_ema15` bullish, `<` bearish) + `15 EMA` touch (`low <= _ema15` / `high >= _ema15`), keeping `near_level`, VWAP trend regime, and 2-candle resumption intact.
+- **Verification**: Added 5 unit tests + aligned fixtures in `tests/unit/test_continuation.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py` (`46 passed, 11 subtests passed`).
+
 ## 2026-12-08 · Roll `RETEST_READY` OI Wall Forward on Same-Direction Shifts (`TASK-20261208c`)
 
 Audit of live `2026-12-08` (no trades despite a +170 pt expiry rally) showed a `132.7L` / `+15%` `PE:25900` wall armed `RETEST_READY` at `09:21`, then cancelled at `09:32` when `PE:25950` became the nearest wall (repeated at `10:16`, `10:18`). Over `2026-11-15..12-08`, `25` of `67` `RETEST_READY` walls died this way; `9/11` same-direction roll-ups ran `+30..+190` pts.
