@@ -4,6 +4,23 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch in `TrendContinuationDetector` (`TASK-20261208d`):**
+  - **Root cause**: `TrendContinuationDetector` required price to close within `continuation_pullback_vwap_pts` (`8.0` / `10.0` pts) of VWAP to arm `in_pullback`. On strong trend days (e.g. `2026-12-08`, spot `+26..+94 pts` above VWAP), price never returned to VWAP (`0` signals); across `Nov 25 – Dec 8` (`1,746` rows), the VWAP gate had `16.7%` win rate (`-61.0` pts).
+  - **Changes** (`detectors/continuation.py` only): Added per-session `_ema9` and `_ema15` tracking (reset on session date change) and replaced `near_vwap` pullback arming with `9/15 EMA` stacked (`prev_ema9 > prev_ema15` bullish, `<` bearish) + `15 EMA` touch (`low <= _ema15` bullish, `high >= _ema15` bearish), while preserving `near_level` (non-OI-wall structural levels), VWAP direction regime, and 2-candle resumption confirmation.
+  - **Replay audit** (`2026-11-25..12-08`): `6` -> `11` trades, `16.7%` -> `63.6%` win rate, `-61.0` -> `+142.5` pts (capturing `2026-12-08 10:06` `T2_HIT` `+38.5` pts while filtering `09:50` shallow `9 EMA` scratch).
+  - **Tests**: Updated legacy VWAP-proximity fixtures and added 5 unit tests (`bullish/bearish far-from-VWAP`, `shallow 9-EMA scratch`, `unstacked EMAs`, `session reset`) in `tests/unit/test_continuation.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; targeted continuation suites `46 passed, 11 subtests passed`.
+
+- **Roll `RETEST_READY` OI Wall Forward on Same-Direction Trend Shifts (`TASK-20261208c`):**
+  - **Root cause**: `OIWallEntryFilter.update()` expired any `RETEST_READY` wall the moment a different strike was selected (`"Wall replaced by another qualifying strike"`), even when writers merely rolled the same-side wall *with* the trend (e.g. `PE:25900 -> PE:25950`). That cancelled the armed watch, zeroed excursion, and missed runaway expiry-day moves (live `2026-12-08`: `PE:25900 -> 25950 -> 26000 -> 26050`).
+  - **Changes** (`detectors/oi_wall_entry.py` only): A favorable same-direction roll (bullish: higher PE strike, bearish: lower CE strike) while `RETEST_READY` now keeps the episode alive (interaction, excursion, watch lifecycle) and moves `current_wall_key` to the new strike. The roll bar cannot qualify itself (`retest_ready_timestamp = candle.timestamp`); entry still needs a later pullback/retest candle on the new strike, so the liquidity-sweep pullback rule is unchanged. Opposite-direction (gamma flip), adverse-shift, already-breached and consumed-cooldown strikes still expire exactly as before. `_episode_wall_keys` ties the old/new keys to one watch so no duplicate heads-up fires and `acknowledge_signal_alert`/cancellation resolve the original watch.
+  - **Replay audit** (`ml_collection` `2026-11-15..12-08`, 2,496 rows): baseline `27` trades / `+49.0` pts -> `32` trades / `+143.0` pts with next-bar pullback (`+111.0` if same-bar entry were allowed).
+  - **Tests**: Added 7 tests in `tests/unit/test_task073_oi_wall_entry.py`; targeted OI-wall/watch suites `164 passed`; full suite results in PR.
+
+- **Lower Opening Entry Filter from `09:45` to `09:30` IST (`TASK-20261208b`):**
+  - **Changes**:
+    - `config_profiles.py`, `engine.py`: Lowered `signal_earliest_entry_time_ist` (and `engine.py` fallback) from `"09:45"` to `"09:30"` IST after auditing `trade_analytics` (`09:30–09:44` net `+10.4` pts, `OI_WALL_REJECTION` `+13.0` pts) and confirming all 15-bar warmups (`opening_range_15m`, `speed_filter_window_candles`, `continuation_regime_min_candles`) complete by `09:30` IST.
+  - **Tests**: Updated opening-filter boundary tests in `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; verified `python3 -m pytest tests/ -q` (`3,007 passed, 59 subtests passed`, plus isolated re-run of `test_task211_watch_startup.py`).
+
 - **Tighten `IV_GATED_BREAKOUT` Levels, Add `14:30 IST` Late-Session Cutoff & Pre-T1 Half-SL Tightening (`TASK-20261208`):**
   - **Changes**:
     - `config_profiles.py`, `README.md`: Tightened `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"]` from `SetupLevels(30.0, 35.0, 70.0)` to `SetupLevels(18.0, 30.0, 70.0)` (preserving `iv_breakout_min_overhead_room_pts = 35.0`), synced `README.md` setup geometry table, added `iv_breakout_latest_entry_ist: str = "14:30"`, and added pre-T1 SL tightening config fields (`pre_t1_sl_tighten_enabled: bool = True`, `pre_t1_sl_tighten_minutes: int = 35`, `pre_t1_sl_tighten_max_dte: int = 1`, `pre_t1_sl_tighten_risk_fraction: float = 0.5`).

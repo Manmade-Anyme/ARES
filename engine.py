@@ -274,7 +274,7 @@ class AresEngine:
         self._sync_oi_wall_interaction(oi_wall_decision)
         self._release_terminal_oi_wall(oi_wall_decision)
 
-        earliest_time = _parse_ist_time(getattr(settings, "signal_earliest_entry_time_ist", "09:45"))
+        earliest_time = _parse_ist_time(getattr(settings, "signal_earliest_entry_time_ist", "09:30"))
         if (
             earliest_time is not None
             and isinstance(candle.timestamp, datetime)

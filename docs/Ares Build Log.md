@@ -2,6 +2,27 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-08 · Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch (`TASK-20261208d`)
+
+2-week audit (`Nov 25 – Dec 8`, `1,746` rows) showed `TrendContinuationDetector`'s `VWAP <= 8/10 pts` pullback gate missed trend days (`0` signals on `2026-12-08`) and lost `-61.0` pts (`16.7%` win rate), whereas `9/15 EMA` stacked + `15 EMA` touch produced `63.6%` win rate (`+142.5` pts, capturing today's `10:06` `+38.5` pt `T2_HIT` while skipping the `09:50` shallow `9 EMA` scratch):
+- **Changes** (`detectors/continuation.py`): Added session-scoped `_ema9` and `_ema15` tracking (reset on date change) and replaced `near_vwap` pullback arming with `9/15 EMA` stacked (`prev_ema9 > prev_ema15` bullish, `<` bearish) + `15 EMA` touch (`low <= _ema15` / `high >= _ema15`), keeping `near_level`, VWAP trend regime, and 2-candle resumption intact.
+- **Verification**: Added 5 unit tests + aligned fixtures in `tests/unit/test_continuation.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py` (`46 passed, 11 subtests passed`).
+
+## 2026-12-08 · Roll `RETEST_READY` OI Wall Forward on Same-Direction Shifts (`TASK-20261208c`)
+
+Audit of live `2026-12-08` (no trades despite a +170 pt expiry rally) showed a `132.7L` / `+15%` `PE:25900` wall armed `RETEST_READY` at `09:21`, then cancelled at `09:32` when `PE:25950` became the nearest wall (repeated at `10:16`, `10:18`). Over `2026-11-15..12-08`, `25` of `67` `RETEST_READY` walls died this way; `9/11` same-direction roll-ups ran `+30..+190` pts.
+- **Fix** (`detectors/oi_wall_entry.py`): favorable same-direction wall roll while `RETEST_READY` keeps interaction/excursion/watch and moves to the new strike; roll bar cannot qualify, a later pullback is still required (pullback/liquidity-sweep rule preserved). Opposite-direction, adverse, breached or consumed strikes still expire. `_episode_wall_keys` keeps one watch episode across keys (no duplicate heads-up, correct resolve/cancel).
+- **Replay** (`2,496` rows): baseline `27` trades `+49.0` pts -> `32` trades `+143.0` pts (next-bar pullback); same-bar entry only `+111.0`.
+- **Verification**: 7 new tests; targeted OI-wall/watch suites `164 passed`.
+- **Also explained**: `TREND_CONTINUATION` armed (`41` bars) but never fired because spot stayed `+26..+94` pts above VWAP, never within `continuation_pullback_vwap_pts = 8.0` — no code change.
+
+## 2026-12-08 · Lower Opening Entry Filter to `09:30` IST (`TASK-20261208b`)
+
+Audited live production data (`ml_collection`, `trade_analytics`) and Fly.io logs (`ares-xzy-gq`) and lowered the global opening entry gate from `09:45` to `09:30` IST:
+- **Audit Findings**: `09:30–09:44 IST` was net `+10.4` pts (`OI_WALL_REJECTION` `+13.0` pts), while all 15-minute warmup windows (`opening_range_15m`, `speed_filter_window_candles`, `continuation_regime_min_candles = 15` / `10` expiry) complete by `09:30 IST`. `candle_buffer_size = 30` only smooths `avg_volume` and does not block detectors.
+- **Changes**: Updated `signal_earliest_entry_time_ist` in `config_profiles.py` and fallback in `engine.py` from `"09:45"` to `"09:30"`, and aligned `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`.
+- **Verification**: Full pytest suite + targeted watch-startup/opening-filter re-run green.
+
 ## 2026-12-08 · Tighten `IV_GATED_BREAKOUT` Levels, Late-Session Cutoff & Pre-T1 Half-SL Tightening (TASK-20261208)
 
 Implemented tighter risk/reward parameters and late-session protection for `IV_GATED_BREAKOUT` along with a 0–1 DTE pre-T1 time-stop SL tightening mechanism in `PositionManager`:

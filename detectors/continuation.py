@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional, List
 
 from models import OHLCVCandle, ResistanceLevel, AresSignal, SetupType, Direction, confidence_from_score
@@ -47,6 +48,9 @@ class TrendContinuationDetector:
         """Initialize the detector with no active regime candidate."""
         self.state: Optional[ContinuationState] = None
         self.calibration_policy = calibration_policy
+        self._ema9: Optional[float] = None
+        self._ema15: Optional[float] = None
+        self._session_date = None
 
     def observe(
         self,
@@ -108,6 +112,18 @@ class TrendContinuationDetector:
         *,
         allow_signal: bool,
     ) -> Optional[AresSignal]:
+        if isinstance(candle.timestamp, datetime):
+            candle_date = candle.timestamp.date()
+            if self._session_date is not None and candle_date != self._session_date:
+                self._ema9 = None
+                self._ema15 = None
+                self.state = None
+            self._session_date = candle_date
+
+        prev_ema9, prev_ema15 = self._ema9, self._ema15
+        self._ema9 = candle.close if self._ema9 is None else (2.0 / 10.0) * candle.close + (8.0 / 10.0) * self._ema9
+        self._ema15 = candle.close if self._ema15 is None else (2.0 / 16.0) * candle.close + (14.0 / 16.0) * self._ema15
+
         if pdh is None or pdl is None:
             return None
 
@@ -166,16 +182,23 @@ class TrendContinuationDetector:
                 else:
                     state.swing_extreme = min(state.swing_extreme, candle.low)
 
-            near_vwap = abs(candle.close - candle.vwap) <= settings.continuation_pullback_vwap_pts
+            ema_stacked = (
+                prev_ema9 is not None
+                and prev_ema15 is not None
+                and (prev_ema9 > prev_ema15 if bull else prev_ema9 < prev_ema15)
+            )
+            ema_pullback = ema_stacked and (
+                (candle.low <= self._ema15) if bull else (candle.high >= self._ema15)
+            )
             # Standing OI walls sit on nearly every 50-pt strike (TASK-20261202b);
-            # exclude them from pullback arming so they don't hijack VWAP retraces
+            # exclude them from pullback arming so they don't hijack retraces
             # while still enforcing the opposing room_to_run gate in _build_signal.
             near_level = any(
                 not str(lvl.source).lower().startswith("oi_wall")
                 and abs(lvl.price - candle.close) <= settings.continuation_pullback_vwap_pts
                 for lvl in levels
             )
-            if near_vwap or near_level:
+            if ema_pullback or near_level:
                 state.in_pullback = True
                 state.pullback_candles = 1
                 state.pullback_extreme = candle.low if bull else candle.high
