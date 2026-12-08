@@ -4,6 +4,11 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Lower Opening Entry Filter from `09:45` to `09:30` IST (`TASK-20261208b`):**
+  - **Changes**:
+    - `config_profiles.py`, `engine.py`: Lowered `signal_earliest_entry_time_ist` (and `engine.py` fallback) from `"09:45"` to `"09:30"` IST after auditing `trade_analytics` (`09:30–09:44` net `+10.4` pts, `OI_WALL_REJECTION` `+13.0` pts) and confirming all 15-bar warmups (`opening_range_15m`, `speed_filter_window_candles`, `continuation_regime_min_candles`) complete by `09:30` IST.
+  - **Tests**: Updated opening-filter boundary tests in `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; verified `python3 -m pytest tests/ -q` (`3,007 passed, 59 subtests passed`, plus isolated re-run of `test_task211_watch_startup.py`).
+
 - **Tighten `IV_GATED_BREAKOUT` Levels, Add `14:30 IST` Late-Session Cutoff & Pre-T1 Half-SL Tightening (`TASK-20261208`):**
   - **Changes**:
     - `config_profiles.py`, `README.md`: Tightened `_PER_TYPE_LEVELS_DEFAULT["IV_GATED_BREAKOUT"]` from `SetupLevels(30.0, 35.0, 70.0)` to `SetupLevels(18.0, 30.0, 70.0)` (preserving `iv_breakout_min_overhead_room_pts = 35.0`), synced `README.md` setup geometry table, added `iv_breakout_latest_entry_ist: str = "14:30"`, and added pre-T1 SL tightening config fields (`pre_t1_sl_tighten_enabled: bool = True`, `pre_t1_sl_tighten_minutes: int = 35`, `pre_t1_sl_tighten_max_dte: int = 1`, `pre_t1_sl_tighten_risk_fraction: float = 0.5`).

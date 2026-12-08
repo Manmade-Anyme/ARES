@@ -721,22 +721,22 @@ def test_deep_itm_strike_guard_rejects_far_strikes_even_with_stale_row_spot():
 # ---------------------------------------------------------------------------
 
 
-def test_opening_filter_warms_buffers_and_does_not_consume_oi_wall_before_0945():
+def test_opening_filter_warms_buffers_and_does_not_consume_oi_wall_before_0930():
     engine = AresEngine()
     atm = _make_atm(25900.0)
 
     # Simulate an OI wall decision reaching QUALIFIED during warmup
-    bias = _make_bias(ts=datetime(2026, 12, 1, 9, 25, tzinfo=IST))
-    # Pre-seed filter to RETEST_READY and feed a qualifying retest at 09:40 IST
+    bias = _make_bias(ts=datetime(2026, 12, 1, 9, 20, tzinfo=IST))
+    # Pre-seed filter to RETEST_READY and feed a qualifying retest at 09:28 IST
     engine.oi_wall_filter.current_wall_key = "CE:25950"
     engine.oi_wall_filter.state = "RETEST_READY"
-    engine.oi_wall_filter.initial_interaction_timestamp = datetime(2026, 12, 1, 9, 25, tzinfo=IST)
+    engine.oi_wall_filter.initial_interaction_timestamp = datetime(2026, 12, 1, 9, 20, tzinfo=IST)
     engine.oi_wall_filter.initial_interaction_price = 25940.0
     engine.oi_wall_filter.favourable_excursion_pts = 30.0
-    engine.oi_wall_filter.retest_ready_timestamp = datetime(2026, 12, 1, 9, 30, tzinfo=IST)
+    engine.oi_wall_filter.retest_ready_timestamp = datetime(2026, 12, 1, 9, 25, tzinfo=IST)
 
-    ts_0940 = datetime(2026, 12, 1, 9, 40, tzinfo=IST)
-    retest_candle = _make_candle(ts_0940, 25942.0, 25945.0, 25932.0, 25935.0, vwap=25920.0)
+    ts_0928 = datetime(2026, 12, 1, 9, 28, tzinfo=IST)
+    retest_candle = _make_candle(ts_0928, 25942.0, 25945.0, 25932.0, 25935.0, vwap=25920.0)
 
     with patch.object(engine.oi_wall_detector, "update", return_value=bias):
         res = engine.tick(retest_candle, [], atm, 0.0, [])
@@ -747,9 +747,9 @@ def test_opening_filter_warms_buffers_and_does_not_consume_oi_wall_before_0945()
     assert engine.oi_wall_filter.state == "RETEST_READY"
     assert engine.latest_oi_wall_context["rejection_reason"] == "SUPPRESSED_BY_OPENING_FILTER"
 
-    # At 09:45 IST, the same wall can qualify and emit!
-    ts_0945 = datetime(2026, 12, 1, 9, 45, tzinfo=IST)
-    emit_candle = _make_candle(ts_0945, 25942.0, 25945.0, 25932.0, 25935.0, vwap=25920.0)
+    # At 09:30 IST, the same wall can qualify and emit!
+    ts_0930 = datetime(2026, 12, 1, 9, 30, tzinfo=IST)
+    emit_candle = _make_candle(ts_0930, 25942.0, 25945.0, 25932.0, 25935.0, vwap=25920.0)
     with patch.object(engine.oi_wall_detector, "update", return_value=bias):
         sig = engine.tick(emit_candle, [], atm, 0.0, [])
 

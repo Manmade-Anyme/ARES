@@ -378,14 +378,14 @@ def test_suppressed_continuation_confirm_preserves_armed_regime_in_cooldown():
         settings.apply_profile(NON_EXPIRY_CONFIG)
 
 
-def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0945():
-    """Expiry continuation completing before 09:45 uses observe() and keeps armed regime intact at 09:45."""
+def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0930():
+    """Expiry continuation completing before 09:30 uses observe() and keeps armed regime intact at 09:30."""
     settings.apply_profile(EXPIRY_CONFIG)
     engine = AresEngine()
     _disable_unrelated_detectors(engine)
     try:
-        start = datetime(2026, 12, 8, 9, 30, tzinfo=IST)  # Tuesday expiry
-        # 10 regime + 1 pullback + 2 resume = 13 bars (09:30..09:42 < 09:45 IST)
+        start = datetime(2026, 12, 8, 9, 15, tzinfo=IST)  # Tuesday expiry
+        # 10 regime + 1 pullback + 2 resume = 13 bars (09:15..09:27 < 09:30 IST)
         bars = [
             _candle(start + timedelta(minutes=m), close=24140.0, vwap=24100.0)
             for m in range(10)
@@ -405,8 +405,8 @@ def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0945
         assert state.in_pullback is False
         assert state.resume_pending is False
 
-        # First pullback at 09:45 fires immediately without spending another 10 bars
-        t_open = datetime(2026, 12, 8, 9, 45, tzinfo=IST)
+        # First pullback at 09:30 fires immediately without spending another 10 bars
+        t_open = datetime(2026, 12, 8, 9, 30, tzinfo=IST)
         pb = _candle(t_open, close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
         r1 = _candle(t_open + timedelta(minutes=1), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
         r2 = _candle(t_open + timedelta(minutes=2), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)

@@ -88,7 +88,7 @@ class TuningConfig:
     # Engine
     poll_interval_seconds: int = 60
     signal_cooldown_minutes: int = 10
-    signal_earliest_entry_time_ist: str = "09:45"
+    signal_earliest_entry_time_ist: str = "09:30"
     executable_setup_types: tuple[str, ...] = ("OI_WALL_REJECTION", "TREND_CONTINUATION")
     candle_buffer_size: int = 30
     iv_buffer_size: int = 10
