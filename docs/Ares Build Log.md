@@ -2,6 +2,13 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-08 · Lower Opening Entry Filter to `09:30` IST (`TASK-20261208b`)
+
+Audited live production data (`ml_collection`, `trade_analytics`) and Fly.io logs (`ares-xzy-gq`) and lowered the global opening entry gate from `09:45` to `09:30` IST:
+- **Audit Findings**: `09:30–09:44 IST` was net `+10.4` pts (`OI_WALL_REJECTION` `+13.0` pts), while all 15-minute warmup windows (`opening_range_15m`, `speed_filter_window_candles`, `continuation_regime_min_candles = 15` / `10` expiry) complete by `09:30 IST`. `candle_buffer_size = 30` only smooths `avg_volume` and does not block detectors.
+- **Changes**: Updated `signal_earliest_entry_time_ist` in `config_profiles.py` and fallback in `engine.py` from `"09:45"` to `"09:30"`, and aligned `tests/unit/test_task20261201_production_forensics.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`.
+- **Verification**: Full pytest suite + targeted watch-startup/opening-filter re-run green.
+
 ## 2026-12-08 · Tighten `IV_GATED_BREAKOUT` Levels, Late-Session Cutoff & Pre-T1 Half-SL Tightening (TASK-20261208)
 
 Implemented tighter risk/reward parameters and late-session protection for `IV_GATED_BREAKOUT` along with a 0–1 DTE pre-T1 time-stop SL tightening mechanism in `PositionManager`:
