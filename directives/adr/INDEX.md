@@ -35,3 +35,4 @@
 | TASK-20261124 | 2026-11-24 | Dual-Channel Signal Broadcasting (Discord & Telegram) with Resilient Transport | Proposed |
 
 | TASK-20261127 | 2026-11-27 | Multiplexed Option WebSocket Streaming in ARES TickFeed | Implemented; PR #188 under review |
+| TASK-20261209 | 2026-12-09 | Decoupled Shadow Market Regime Monitor (5m ADX + Efficiency Hysteresis) | Proposed — Pending Human Approval |

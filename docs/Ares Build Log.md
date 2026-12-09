@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-09 · Design-First Audit, Directive, ADR & Tasks for Shadow Market Regime Monitor (`TASK-20261209` — Docs Only)
+
+Audited post-reset live Supabase records (`75` `excl=False` trades across `Nov 12–Dec 09`, `67` trades in the last 3 weeks `Nov 18–Dec 09`, `3,459` `ml_collection` rows, `73` Jev rows, `77` XGBoost rows) alongside `1,401` `^NSEI` 5-minute bars and Kairos's Obsidian scoring docs to isolate flat-market SL bleed and prepare a decoupled shadow-mode architecture (documentation only; zero runtime code changes):
+- **Audit & Deliverables**:
+  - `docs/ARES_Market_Regime_Audit_2026-12-09.md`: Quantified the 3-week bleed (`-77.10` spot / `-107.26` executed option / `-239.75` 1-lot option-reference pts, `63%` SL rate), showed raw IV (`AUC 0.508`) and 1m volume (`AUC 0.523`) do not separate regimes, and validated a DhanAPI-only `5m` `ADX(14)` + `Session ER` + `ER30` + `PDHL/OR15` breakout hysteresis gate (`1.67` flips/day in 3W vs. Kairos `7.0–29.2`/day; simulated 3W `67 -> 42` trades lifting Option PnL `-107.3 -> +23.6`, or `+73.8` with primary setups).
+  - `directives/TASK-20261209_shadow-market-regime-monitor.md`, `directives/adr/TASK-20261209_shadow-market-regime-monitor.md`, `directives/adr/INDEX.md`, `tasks/TASK-20261209_shadow-market-regime-monitor.md`, `tasks/BACKLOG.md`: Authored Phase 1 Design-First specification for a standalone `market_regime/` package surfaced as a third observational indicator (`TRENDING` / `FLAT` / `WARMING_UP`) in alerts alongside `ML Prediction` and `Jev` with zero trade control, plus Phase 2 enforcement items parked pending live observation.
+- **Verification**: No runtime Python files modified (`docs/`/`directives/`/`tasks/`/`CHANGELOG.md` only); `system_one` coverage gate passed (`100.00%`, `443 passed, 35 subtests passed`); `python3 -m pytest tests/ -q` reported `3,033 passed, 1 failed` due to pre-existing wall-clock expiry fixture (`expiry_date="2026-12-08"` in `tests/unit/test_pre_t1_sl_tightening.py:514` now `< 2026-12-09`).
+
 ## 2026-12-08 · Reduce Expiry-Day Option SL (`25%` Cap + `2.0 pt` Buffer + No `0DTE` Stale-IV Surcharge) (`TASK-20261208e`)
 
 Audit of `2026-12-08` expiry trades (`trade_analytics` `#697–#703`) showed afternoon 0DTE option premiums decayed from `₹72.50` to `₹41.00` while fixed `EXPIRY_CONFIG.option_sl_noise_buffer_pts` (`4.5`) + `+1.5` `IV_FEED_STALE` surcharge (firing on 13/14 historical 0DTE trades) kept SL drops at `14.3–18.4 pts`, inflating SL risk to `44.9%` on Signal `#702` (`26000 PE` entry `41.00`, SL `22.60`, exit `-18.55 pts`).
