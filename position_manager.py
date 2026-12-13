@@ -3727,7 +3727,7 @@ class PositionManager:
                                                 alert["trade"]["state"] = queued["active_state"]
                                                 alert["trade"]["market_context"]["option_trailing"] = deepcopy(alert["option_trailing"])
                                             if trade.get("state") not in {"CLOSED", "STOPPED_OUT"}:
-                                                opt.update({key: candidate[key] for key in ("phase", "highest_milestone", "booked_fraction", "remaining_fraction", "index_guard_enabled", "index_guard_stop", "locked_option_sl", "protection_mode", "observed_index_guard_exit", "pending_index_observations", "deferred_option_exit") if key in candidate})
+                                                opt.update({key: candidate[key] for key in ("phase", "highest_milestone", "booked_fraction", "remaining_fraction", "index_guard_enabled", "index_guard_stop", "locked_option_sl", "protection_mode", "premium_stop_source", "atr_eligible", "stop_effective_at", "observed_index_guard_exit", "pending_index_observations", "deferred_option_exit") if key in candidate})
                                                 trade["state"] = queued["active_state"]
                                             kept.append((queued_id, queued))
                                         elif older_stop and (candidate.get("highest_milestone", 0) > persisted_opt.get("highest_milestone", 0)
