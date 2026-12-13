@@ -152,18 +152,19 @@ def ratchet_option_stop(
         current = max(floor, float(current_stop or 0.0))
         if new_raw_line is not None and float(new_raw_line) > current:
             return float(new_raw_line), "ATR", True
-        mode = "ATR" if protection_mode == "ATR" else "BREAK_EVEN_COST"
+        mode = protection_mode if protection_mode in {"ATR", "T1_FLOOR"} else "BREAK_EVEN_COST"
         return current, mode, current_stop is None or current > float(current_stop)
 
-    if protection_mode == "ORIGINAL_OPTION_SL_FLOOR":
-        base_floor = float(original_option_sl)
+    if protection_mode in {"ORIGINAL_OPTION_SL_FLOOR", "T1_FLOOR"}:
+        base_floor = (max(float(original_option_sl), float(current_stop or 0.0))
+                      if protection_mode == "T1_FLOOR" else float(original_option_sl))
         if new_raw_line is not None and new_raw_line > base_floor:
             # Upgrade from floor fallback to active ATR
             new_stop = max(base_floor, float(current_stop or 0.0), new_raw_line)
             increased = current_stop is None or new_stop > current_stop
             return (new_stop, "ATR", increased)
         locked = max(base_floor, float(current_stop or 0.0))
-        return (locked, "ORIGINAL_OPTION_SL_FLOOR", current_stop is None or locked > current_stop)
+        return (locked, protection_mode, current_stop is None or locked > current_stop)
 
     if protection_mode == "ATR":
         base = max(float(original_option_sl), float(current_stop or 0.0))

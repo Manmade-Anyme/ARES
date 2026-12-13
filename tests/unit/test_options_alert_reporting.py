@@ -367,3 +367,6 @@ async def test_trade_4163_end_to_end_supabase_discord_and_telegram_match_25650_c
 
     tg = telegram_alerts.format_telegram_signal(signal, 25612.30)
     assert '<b>25650 CE</b>' in tg
+    assert f"₹ {signal.bracket.entry_limit:.2f}" in tg
+    assert f"₹ {signal.bracket.catastrophic_opt_sl:.2f}" in tg
+    assert f"T1=₹ {signal.bracket.target_1:.2f} | T2=₹ {signal.bracket.target_2:.2f}" in tg

@@ -2,6 +2,33 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Promote Stop Loss to T1 on `T2_HIT` with ATR Override (`TASK-20261214b`)
+
+Previously, reaching T1 moved Spot and Option SL to breakeven, and reaching T2 left SL at breakeven until Option ATR trailing activated.
+- **Changes**:
+  - `atr_trailing.py` (`ratchet_option_stop`): Preserved `"T1_FLOOR"` protection mode until `raw_line` rises strictly above the T1 floor, activating `"ATR"` only above T1.
+  - `position_manager.py`: Added `_promote_sl_on_t2(trade, event_ts)` across all 5 `POST_T2` transition sites (`update_trades` spot T2 and same-tick T1+T2, `_resolve_ambiguous_index_touch`, `update_option_quotes` option T2 and same-tick T1+T2). Moves Spot SL to `target_1` and Option SL to `options_sizing.target_1` (`protection_mode="T1_FLOOR"`, `premium_stop_source="T1_FLOOR"`, `atr_eligible=False`) when `t1_opt > locked_option_sl` (including when pre-T2 ATR was active below T1), while retaining active ATR SL if already `>= t1_opt`. Mapped `T1_FLOOR` exits to `OPTION_SL_FLOOR_HIT` in `_close_option_premium_trade` and `_retain_t2_tied_premium_quote_exit`.
+  - `alerts.py`, `telegram_alerts.py`: Updated Discord and Telegram `T2_HIT`/`T2_REACHED` and `OPTION_SL_FLOOR_HIT` messages to distinguish `T1_FLOOR` promotion from retained `ATR` trailing SL.
+- **Verification**: Added `tests/unit/test_t2_sl_trail_to_t1.py` (`6 passed`); full suite `python -m pytest tests/ -q` passed (`3,042 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Add Option Entry, SL, T1, and T2 to Telegram Signal Alerts (`TASK-20261214`)
+
+Compact `telegram_alerts.format_telegram_signal` (introduced in `TASK-20261126`) previously emitted only Spot Entry, SL, and T1/T2 while omitting option Entry, SL, T1, and T2.
+- **Changes** (`telegram_alerts.py`): Added `_rupee` and `_format_telegram_option_lines(signal)` called at the end of `format_telegram_signal`:
+  - Renders `Option Entry` (`bracket.entry_limit` + `(LTP: ₹ ...)` from `signal.option_premium` / `bracket.reference_premium`), `Option SL` (`bracket.catastrophic_opt_sl`), and `Option Target` (`T1=₹ ... | T2=₹ ...`) whenever `bracket.greeks` is present (even when `lots == 0` due to capital/risk budget).
+  - Supports legacy `signal.option_*` + `options_sizing.target_2` fallback when `bracket is None`, renders `Option prices unavailable (<reason>).` on `INVALID_DATA` / `greeks is None` failures, and keeps `PENDING` Spot-only test signals unchanged.
+  - Removed strategy name (`setup_type`) and `(direction)` from the remaining `format_telegram_trade_update` header so all Telegram trade updates consistently render `#<id> TRADE UPDATE:`.
+  - Pinned `execution.order_manager._exchange_date` to `entry_dt.date()` in `tests/unit/test_pre_t1_sl_tightening.py::test_signal_dispatcher_syncs_paper_active_spot_sl_on_pre_t1_tightening` to fix the CI failure caused by hardcoded `expiry_date="2026-12-08"` drifting past wall-clock date.
+- **Verification**: `ruff check` clean on touched files; `telegram_alerts.py` `100%` branch+line (`203` stmts, `64` branches, `112 passed` across Telegram/option/continuity suites); `system_one` `100.00%` (`443 passed, 35 subtests passed`); `python -m pytest tests/ -q` `3,036 passed, 9 warnings, 59 subtests passed`.
+
+## 2026-12-08 · Reduce Expiry-Day Option SL (`25%` Cap + `2.0 pt` Buffer + No `0DTE` Stale-IV Surcharge) (`TASK-20261208e`)
+
+Audit of `2026-12-08` expiry trades (`trade_analytics` `#697–#703`) showed afternoon 0DTE option premiums decayed from `₹72.50` to `₹41.00` while fixed `EXPIRY_CONFIG.option_sl_noise_buffer_pts` (`4.5`) + `+1.5` `IV_FEED_STALE` surcharge (firing on 13/14 historical 0DTE trades) kept SL drops at `14.3–18.4 pts`, inflating SL risk to `44.9%` on Signal `#702` (`26000 PE` entry `41.00`, SL `22.60`, exit `-18.55 pts`).
+- **Changes**:
+  - `config_profiles.py`: Added `option_sl_stale_iv_buffer_pts: float = 1.5` and `option_sl_max_loss_pct: float | None = None` on `TuningConfig`; set `EXPIRY_CONFIG` to `option_sl_noise_buffer_pts = 2.0`, `option_sl_stale_iv_buffer_pts = 0.0`, and `option_sl_max_loss_pct = 0.25`.
+  - `options_math.py` (`build_option_bracket`): Validated the new bounds, replaced the hardcoded `1.5` surcharge with `config.option_sl_stale_iv_buffer_pts`, and capped `sl` against tick-rounded `entry` floored at `min_sl_drop` on the `0.05` tick grid (preventing `SL_TOO_TIGHT` on `< ₹20` contracts, never widening tighter natural SLs, and preserving `abs(delta) * effective_spot_sl_dist` in `risk_loss_pts`).
+- **Verification**: Added 11 unit tests (including `<= ₹4.00` boundary) in `tests/unit/test_options_math.py` and updated `tests/unit/test_config_profiles.py` + `tests/unit/test_task20261201_production_forensics.py`; `ruff check` clean on touched files, `system_one` `100.00%` branch+line (`443 passed, 35 subtests passed`), full suite `python3 -m pytest tests/ -q` passed (`3,034 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-08 · Replace `VWAP` Pullback Gate with `9/15 EMA` Stacked `15-EMA` Touch (`TASK-20261208d`)
 
 2-week audit (`Nov 25 – Dec 8`, `1,746` rows) showed `TrendContinuationDetector`'s `VWAP <= 8/10 pts` pullback gate missed trend days (`0` signals on `2026-12-08`) and lost `-61.0` pts (`16.7%` win rate), whereas `9/15 EMA` stacked + `15 EMA` touch produced `63.6%` win rate (`+142.5` pts, capturing today's `10:06` `+38.5` pt `T2_HIT` while skipping the `09:50` shallow `9 EMA` scratch):
