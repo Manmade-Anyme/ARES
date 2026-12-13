@@ -215,9 +215,18 @@ class TestFormatters:
         assert "Estimated Option Exit" not in text
 
     def test_format_trade_update_sl_hit(self):
-        trade = {"direction": "BEARISH", "entry_price": 24000.0, "stop_loss": 24025.0, "state": "CLOSED"}
+        trade = {
+            "display_id": "1140",
+            "setup_type": "FAILED_BREAKOUT",
+            "direction": "BEARISH",
+            "entry_price": 24000.0,
+            "stop_loss": 24025.0,
+            "state": "CLOSED",
+        }
         text = telegram_alerts.format_telegram_trade_update(trade, 24025.0, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "💥 🛑" in text
+        assert "💥 🛑 <b>#1140 TRADE UPDATE:</b>" in text
+        assert "FAILED_BREAKOUT" not in text
+        assert "(BEARISH)" not in text
         assert "Stop Loss Hit. Trade Closed." in text
         assert "⭐ <b>Status:</b> <b>CLOSED</b>" in text
 

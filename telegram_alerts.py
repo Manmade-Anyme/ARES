@@ -298,8 +298,6 @@ def format_telegram_trade_update(
     sl_val = _number(trade.get("stop_loss"))
 
     display_id = _esc(trade.get("display_id") or trade.get("signal_id", "0000"))
-    setup_type = trade.get("setup_type", "TRADE")
-    direction = trade.get("direction", "NEUTRAL")
     opt_trailing = (trade.get("market_context") or {}).get("option_trailing")
 
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
@@ -341,7 +339,7 @@ def format_telegram_trade_update(
         ])
 
     lines = [
-        f"{icon} <b>#{display_id} TRADE UPDATE: {_esc(setup_type)} ({_esc(direction)})</b>",
+        f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
         "",
         f"🕒 <b>Time:</b> {_esc(display_time)}",
         f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
