@@ -123,8 +123,62 @@ class TestFormatters:
             "🕒 <b>Time:</b> 24-Nov-2026 10:15:00 IST 📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
             "✅ <b>Entry:</b> <b>24150.25</b>\n"
             "🛑 <b>SL:</b> <b>24120.00</b>\n"
-            "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>"
+            "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>\n"
+            "✅ <b>Option Entry:</b> <b>₹ 112.50</b> (LTP: ₹ 112.50)\n"
+            "🛑 <b>Option SL:</b> <b>₹ 89.00</b>\n"
+            "🎯 <b>Option Target:</b> <b>T1=₹ 138.00 | T2=₹ 162.00</b>"
         )
+
+    def test_format_signal_option_bracket_zero_lots_and_distinct_ltp(self):
+        from dataclasses import replace
+
+        bracket = replace(make_bracket(), entry_limit=114.25, lots=0, is_valid=False,
+                          rejection_reason="INSUFFICIENT_CAPITAL_OR_RISK_BUDGET")
+        signal = make_signal(
+            bracket=bracket,
+            options_sizing_status="INSUFFICIENT_CAPITAL_OR_RISK_BUDGET",
+            option_premium=112.5,
+        )
+        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        assert "✅ <b>Option Entry:</b> <b>₹ 114.25</b> (LTP: ₹ 112.50)" in text
+        assert "🛑 <b>Option SL:</b> <b>₹ 89.00</b>" in text
+        assert "🎯 <b>Option Target:</b> <b>T1=₹ 138.00 | T2=₹ 162.00</b>" in text
+
+    def test_format_signal_option_unavailable_and_legacy_fallback(self):
+        from dataclasses import replace
+
+        no_greeks_bracket = replace(make_bracket(), greeks=None, is_valid=False, rejection_reason="SL_TOO_TIGHT")
+        sig_no_greeks = make_signal(bracket=no_greeks_bracket, options_sizing_status="INVALID_DATA")
+        text_no_greeks = telegram_alerts.format_telegram_signal(
+            sig_no_greeks, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST)
+        )
+        assert "📐 <b>Option:</b> Option prices unavailable (SL_TOO_TIGHT)." in text_no_greeks
+
+        sig_calc_failed = make_signal(
+            bracket=None,
+            options_sizing_status="INVALID_DATA",
+            suggested_lots=0,
+            market_context={"options_sizing": {"status": "INVALID_DATA", "rejection_reason": "CALCULATION_FAILED"}},
+        )
+        text_failed = telegram_alerts.format_telegram_signal(
+            sig_calc_failed, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST)
+        )
+        assert "📐 <b>Option:</b> Option prices unavailable (CALCULATION_FAILED)." in text_failed
+
+        sig_legacy = make_signal(
+            bracket=None,
+            suggested_lots=2,
+            option_premium=105.0,
+            option_sl=82.5,
+            option_target=130.0,
+            market_context={"options_sizing": {"target_2": 155.0}},
+        )
+        text_legacy = telegram_alerts.format_telegram_signal(
+            sig_legacy, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST)
+        )
+        assert "✅ <b>Option Entry:</b> <b>₹ 105.00</b>" in text_legacy
+        assert "🛑 <b>Option SL:</b> <b>₹ 82.50</b>" in text_legacy
+        assert "🎯 <b>Option Target:</b> <b>T1=₹ 130.00 | T2=₹ 155.00</b>" in text_legacy
 
     def test_format_signal_bearish_minimal(self):
         signal = make_signal(
