@@ -9,7 +9,8 @@ Compact `telegram_alerts.format_telegram_signal` (introduced in `TASK-20261126`)
   - Renders `Option Entry` (`bracket.entry_limit` + `(LTP: ₹ ...)` from `signal.option_premium` / `bracket.reference_premium`), `Option SL` (`bracket.catastrophic_opt_sl`), and `Option Target` (`T1=₹ ... | T2=₹ ...`) whenever `bracket.greeks` is present (even when `lots == 0` due to capital/risk budget).
   - Supports legacy `signal.option_*` + `options_sizing.target_2` fallback when `bracket is None`, renders `Option prices unavailable (<reason>).` on `INVALID_DATA` / `greeks is None` failures, and keeps `PENDING` Spot-only test signals unchanged.
   - Removed strategy name (`setup_type`) and `(direction)` from the remaining `format_telegram_trade_update` header so all Telegram trade updates consistently render `#<id> TRADE UPDATE:`.
-- **Verification**: `ruff check` clean on touched files; `telegram_alerts.py` `100%` branch+line (`203` stmts, `64` branches, `112 passed` across Telegram/option/continuity suites); `system_one` `100.00%` (`443 passed, 35 subtests passed`); prior full suite `3,035 passed, 1 pre-existing failure` (`tests/unit/test_pre_t1_sl_tightening.py:514`).
+  - Pinned `execution.order_manager._exchange_date` to `entry_dt.date()` in `tests/unit/test_pre_t1_sl_tightening.py::test_signal_dispatcher_syncs_paper_active_spot_sl_on_pre_t1_tightening` to fix the CI failure caused by hardcoded `expiry_date="2026-12-08"` drifting past wall-clock date.
+- **Verification**: `ruff check` clean on touched files; `telegram_alerts.py` `100%` branch+line (`203` stmts, `64` branches, `112 passed` across Telegram/option/continuity suites); `system_one` `100.00%` (`443 passed, 35 subtests passed`); `python -m pytest tests/ -q` `3,036 passed, 9 warnings, 59 subtests passed`.
 
 ## 2026-12-08 · Reduce Expiry-Day Option SL (`25%` Cap + `2.0 pt` Buffer + No `0DTE` Stale-IV Surcharge) (`TASK-20261208e`)
 
