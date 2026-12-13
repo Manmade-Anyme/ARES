@@ -2,6 +2,15 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Promote Stop Loss to T1 on `T2_HIT` with ATR Override (`TASK-20261214b`)
+
+Previously, reaching T1 moved Spot and Option SL to breakeven, and reaching T2 left SL at breakeven until Option ATR trailing activated.
+- **Changes**:
+  - `atr_trailing.py` (`ratchet_option_stop`): Preserved `"T1_FLOOR"` protection mode until `raw_line` rises strictly above the T1 floor, activating `"ATR"` only above T1.
+  - `position_manager.py`: Added `_promote_sl_on_t2(trade, event_ts)` across all 5 `POST_T2` transition sites (`update_trades` spot T2 and same-tick T1+T2, `_resolve_ambiguous_index_touch`, `update_option_quotes` option T2 and same-tick T1+T2). Moves Spot SL to `target_1` and Option SL to `options_sizing.target_1` (`protection_mode="T1_FLOOR"`, `premium_stop_source="T1_FLOOR"`, `atr_eligible=False`) when `t1_opt > locked_option_sl` (including when pre-T2 ATR was active below T1), while retaining active ATR SL if already `>= t1_opt`. Mapped `T1_FLOOR` exits to `OPTION_SL_FLOOR_HIT` in `_close_option_premium_trade` and `_retain_t2_tied_premium_quote_exit`.
+  - `alerts.py`, `telegram_alerts.py`: Updated Discord and Telegram `T2_HIT`/`T2_REACHED` and `OPTION_SL_FLOOR_HIT` messages to distinguish `T1_FLOOR` promotion from retained `ATR` trailing SL.
+- **Verification**: Added `tests/unit/test_t2_sl_trail_to_t1.py` (`6 passed`); full suite `python -m pytest tests/ -q` passed (`3,042 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-14 · Add Option Entry, SL, T1, and T2 to Telegram Signal Alerts (`TASK-20261214`)
 
 Compact `telegram_alerts.format_telegram_signal` (introduced in `TASK-20261126`) previously emitted only Spot Entry, SL, and T1/T2 while omitting option Entry, SL, T1, and T2.
