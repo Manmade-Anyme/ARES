@@ -1353,9 +1353,7 @@ class PositionManager:
                     opt_ctx["index_guard_enabled"] = False
                     opt_ctx["observed_index_guard_exit"] = None
                     opt_ctx["target_trigger_domain"] = "SPOT_INDEX"
-                    if opt_ctx.get("locked_option_sl") is None:
-                        opt_ctx["locked_option_sl"] = opt_ctx.get("original_option_sl")
-                        opt_ctx["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
+                    self._promote_sl_on_t2(trade, price_event_ts)
                     update_type = "T2_HIT"
                     event_price = trade["target_2"]
                     self._queue_option_reference_target_touch(
@@ -1534,9 +1532,7 @@ class PositionManager:
                     opt_ctx["index_guard_enabled"] = False
                     opt_ctx["observed_index_guard_exit"] = None
                     opt_ctx["target_trigger_domain"] = "SPOT_INDEX"
-                    if opt_ctx.get("locked_option_sl") is None:
-                        opt_ctx["locked_option_sl"] = opt_ctx.get("original_option_sl")
-                        opt_ctx["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
+                    self._promote_sl_on_t2(trade, price_event_ts)
                     update_type_t2 = "T2_HIT"
                     event_price_t2 = trade["target_2"]
                     self._queue_option_reference_target_touch(
@@ -3211,8 +3207,7 @@ class PositionManager:
         opt.update(phase="POST_T2", highest_milestone=2, t2_at=stamp,
                    booked_fraction=.8, remaining_fraction=.2, index_guard_enabled=False,
                    observed_index_guard_exit=None, target_trigger_domain="SPOT_INDEX")
-        if opt.get("locked_option_sl") is None:
-            opt.update(locked_option_sl=opt["original_option_sl"], protection_mode="ORIGINAL_OPTION_SL_FLOOR")
+        self._promote_sl_on_t2(trade, stamp)
         source = (later_spot.get("candle_timestamp") if t1_entry_only and 'later_spot' in locals() and later_spot else None)
         self._capture_reference_leg(trade, "T2", trade["target_2"], stamp,
                                     parse_candle_timestamp(source) if source else None)
@@ -4002,6 +3997,47 @@ class PositionManager:
                 else:
                     await self._flush_option_trade(trade)
 
+    @staticmethod
+    def _promote_sl_on_t2(trade, event_ts):
+        """Move Spot & Option SL to T1 on T2 hit unless active ATR SL is already >= T1."""
+        target_1 = trade.get("target_1")
+        if target_1 is not None:
+            try:
+                t1_spot = float(target_1)
+                sign = 1 if trade.get("direction") == "BULLISH" else -1
+                cur_spot_sl = trade.get("stop_loss")
+                if isfinite(t1_spot) and (cur_spot_sl is None or sign * (t1_spot - float(cur_spot_sl)) > 0):
+                    trade["stop_loss"] = t1_spot
+            except (TypeError, ValueError, OverflowError):
+                pass
+        mc = trade.get("market_context") or {}
+        opt = mc.get("option_trailing")
+        if not isinstance(opt, dict):
+            return
+        sizing = mc.get("options_sizing") or {}
+        raw_t1_opt = sizing.get("target_1") or sizing.get("option_target")
+        try:
+            t1_opt = float(raw_t1_opt) if raw_t1_opt is not None else None
+            entry_opt = float(opt.get("original_option_entry") or 0)
+            if t1_opt is None or not isfinite(t1_opt) or t1_opt <= entry_opt:
+                t1_opt = None
+        except (TypeError, ValueError, OverflowError):
+            t1_opt = None
+        old_stop = opt.get("locked_option_sl")
+        if t1_opt is not None:
+            if old_stop is None or t1_opt > float(old_stop):
+                opt["previous_locked_option_sl"] = (
+                    float(old_stop) if old_stop is not None else opt.get("original_option_sl")
+                )
+                opt["locked_option_sl"] = t1_opt
+                opt["protection_mode"] = "T1_FLOOR"
+                opt["premium_stop_source"] = "T1_FLOOR"
+                opt["atr_eligible"] = False
+                opt["stop_effective_at"] = event_ts
+        elif old_stop is None:
+            opt["locked_option_sl"] = opt.get("original_option_sl")
+            opt["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
+
     def _seed_option_stop(self, trade, event_at):
         """Arm the last line known before T1 without replaying pre-activation closes."""
         self._option_runtime()
@@ -4334,6 +4370,8 @@ class PositionManager:
             reason = "SL_HIT"
         elif stop_source == "ATR_TRAILING":
             reason = "ATR_SL_HIT"
+        elif stop_source == "T1_FLOOR":
+            reason = "OPTION_SL_FLOOR_HIT"
         elif stop_source == "BREAK_EVEN_COST":
             reason = "STOPPED_OUT_AT_BE"
         else:
@@ -4704,7 +4742,8 @@ class PositionManager:
                 stop_source = prior_stop["previous_stop_source"]
                 atr_raise_ordering = prior_stop
             reason = ("STOPPED_OUT_AT_BE" if stop_source == "BREAK_EVEN_COST" else
-                      "ATR_SL_HIT" if stop_source == "ATR_TRAILING" else "SL_HIT")
+                      "ATR_SL_HIT" if stop_source == "ATR_TRAILING" else
+                      "OPTION_SL_FLOOR_HIT" if stop_source == "T1_FLOOR" else "SL_HIT")
 
         existing = opt.get("ambiguous_premium_quote")
         existing = existing if isinstance(existing, dict) else {}
@@ -4958,9 +4997,7 @@ class PositionManager:
                         opt["index_guard_enabled"] = False
                         opt["observed_index_guard_exit"] = None
                         opt["target_trigger_domain"] = "OPTION_PREMIUM"
-                        if opt.get("locked_option_sl") is None:
-                            opt["locked_option_sl"] = opt.get("original_option_sl")
-                            opt["protection_mode"] = "ORIGINAL_OPTION_SL_FLOOR"
+                        self._promote_sl_on_t2(trade, observed_at.isoformat())
                         update_type = "T2_HIT"
                         current_spot = (opt.get("last_index_mark") or {}).get("price") or trade.get("entry_price")
                         self._capture_reference_leg(trade, "T2", current_spot, observed_at.isoformat(), option_close=price)
@@ -5004,6 +5041,7 @@ class PositionManager:
                             opt["index_guard_enabled"] = False
                             opt["observed_index_guard_exit"] = None
                             opt["target_trigger_domain"] = "OPTION_PREMIUM"
+                            self._promote_sl_on_t2(trade, observed_at.isoformat())
                             update_type_t2 = "T2_HIT"
                             self._capture_reference_leg(trade, "T2", current_spot, observed_at.isoformat(), option_close=price)
                             events.append((trade["id"], update_type_t2))

@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Promote Stop Loss to T1 on `T2_HIT` with ATR Override & Alert Updates (`TASK-20261214b`):**
+  - **Changes**:
+    - `atr_trailing.py` (`ratchet_option_stop`): Preserved `"T1_FLOOR"` in both v2 (`entry_premium_floor` set) and v1 (`entry_premium_floor is None`) branches so ATR trailing only activates (or re-activates) when `raw_line` rises strictly above the T1 floor.
+    - `position_manager.py`: Added `PositionManager._promote_sl_on_t2(trade, event_ts)` and invoked it across all 5 `POST_T2` transition sites (`update_trades` POST_T1->POST_T2 and single-observation T1+T2, `_resolve_ambiguous_index_touch`, `update_option_quotes` POST_T1->POST_T2 and single-quote T1+T2). Moves Spot SL to `target_1` (unless already beyond `target_1`) and Option SL to `options_sizing.target_1` (`protection_mode="T1_FLOOR"`, `premium_stop_source="T1_FLOOR"`, `atr_eligible=False`) unless active ATR SL is already at or above T1 (in which case ATR SL is retained). Mapped `stop_source == "T1_FLOOR"` to `"OPTION_SL_FLOOR_HIT"` in `_close_option_premium_trade` and `_retain_t2_tied_premium_quote_exit`.
+    - `alerts.py`, `telegram_alerts.py`: Updated Discord (`trade_update_action_text`, `_option_lifecycle_estimate`) and Telegram (`format_telegram_trade_update`) `T2_HIT`/`T2_REACHED` and `OPTION_SL_FLOOR_HIT` messages to report whether SL moved to T1 (ATR activates above) or retained active ATR Trailing SL.
+  - **Tests**: Added 6 unit tests in `tests/unit/test_t2_sl_trail_to_t1.py` covering `ratchet_option_stop`, Spot/Option T2->T1 promotion, post-T2 ATR activation threshold, pre-T2 ATR below/above T1 edge cases, `OPTION_SL_FLOOR_HIT` exit & PnL, and Discord/Telegram payloads; full suite `python -m pytest tests/ -q` passed (`3,042 passed, 9 warnings, 59 subtests passed`).
+
 - **Add Option Entry, SL, T1, and T2 to Telegram Signal Alerts (`TASK-20261214`):**
   - **Root cause**: `TASK-20261126` compacted `telegram_alerts.format_telegram_signal` to 5 Spot-only lines, omitting `signal.bracket` option Entry, SL, T1, and T2 while Discord signal alerts and Telegram trade lifecycle updates continued rendering option figures.
   - **Changes** (`telegram_alerts.py`):

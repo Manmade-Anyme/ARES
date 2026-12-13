@@ -624,6 +624,10 @@ def trade_update_action_text(update_type: str, trade: dict) -> str:
         return "Target 1 Reached! Stop Loss trailed to Entry."
     if update_type in ("T2_HIT", "T2_REACHED"):
         if is_option_atr:
+            if opt_ctx.get("protection_mode") == "ATR":
+                return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). 20% Runner active; ATR Trailing SL retained."
+            if opt_ctx.get("protection_mode") == "T1_FLOOR":
+                return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). Stop Loss moved to T1; 20% Runner active."
             return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). 20% Runner active."
         return "Target 2 Reached! Trade Closed with Full Profit."
     if update_type == "ATR_ACTIVE":
@@ -644,6 +648,8 @@ def trade_update_action_text(update_type: str, trade: dict) -> str:
         return "5-minute close crossed ATR Stop Loss. Runner exit triggered."
     if update_type == "OPTION_SL_FLOOR_HIT":
         if is_option_atr and opt_ctx.get("policy_version") == "option_premium_protection_v2":
+            if opt_ctx.get("premium_stop_source") == "T1_FLOOR" or (opt_ctx.get("exit") or {}).get("stop_source") == "T1_FLOOR":
+                return "T1 Trailing Stop Loss Hit. Final 20% Runner Closed (Score: 2 retained)."
             return "Option SL Floor Hit. Final 20% Runner Closed (Score: 2 retained)."
         return "Option SL Floor Hit on 5-Minute Close. Final 20% Runner Closed (Score: 2 retained)."
     if update_type == "T2_TOUCHED":
@@ -795,6 +801,11 @@ def _option_lifecycle_estimate(trade, spot, update_type, event_time=None):
     )
     if update_type == "T1_HIT":
         text += f"\n🛡️ **SL Status**: Break-Even Spot {_number(trade.get('entry_price'))}; entry premium reference ₹ {_number(entry)}. 50% partial-booking model."
+    elif update_type in ("T2_HIT", "T2_REACHED") and is_versioned:
+        if opt_ctx.get("protection_mode") == "ATR" and opt_ctx.get("locked_option_sl") is not None:
+            text += f"\n🛡️ **SL Status**: ATR Trailing Option SL ₹ {_number(opt_ctx.get('locked_option_sl'))} retained (above T1 ₹ {_number(t1)})."
+        elif opt_ctx.get("protection_mode") == "T1_FLOOR" and opt_ctx.get("locked_option_sl") is not None:
+            text += f"\n🛡️ **SL Status**: Moved to T1 Spot {_number(trade.get('target_1'))}; Option SL ₹ {_number(opt_ctx.get('locked_option_sl'))} (ATR activates above this level)."
     show_blended_pnl = update_type == "STOPPED_OUT_AT_BE" or (
         is_versioned
         and opt_ctx.get("phase") == "CLOSED"

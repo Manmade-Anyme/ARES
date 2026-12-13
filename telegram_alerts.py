@@ -307,7 +307,7 @@ def format_telegram_trade_update(
             trigger_line = f"🎯 <b>Trigger Source:</b> Option Premium Quote (₹ {_esc(_number(quote_price))})"
         else:
             trigger_line = "🎯 <b>Trigger Source:</b> Spot Index Touch"
-        return "\n".join([
+        lines = [
             f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
             f"🕒 <b>Time:</b> {_esc(display_time)}",
             f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
@@ -316,7 +316,15 @@ def format_telegram_trade_update(
             f"🛑 <b>New SL:</b> <b>{_esc(sl_val)}</b>",
             f"⭐ <b>Status:</b> <b>{_esc(trade.get('state', 'OPEN'))}</b>",
             trigger_line,
-        ])
+        ]
+        if update_type in {"T2_HIT", "T2_REACHED"} and isinstance(opt_trailing, dict):
+            locked_opt_sl = opt_trailing.get("locked_option_sl")
+            mode = opt_trailing.get("protection_mode")
+            if locked_opt_sl is not None and mode == "ATR":
+                lines.append(f"🛡️ <b>Option SL:</b> <b>₹ {_esc(_number(locked_opt_sl))}</b> (ATR Trailing retained)")
+            elif locked_opt_sl is not None and mode == "T1_FLOOR":
+                lines.append(f"🛡️ <b>Option SL:</b> <b>₹ {_esc(_number(locked_opt_sl))}</b> (Moved to T1; ATR above)")
+        return "\n".join(lines)
 
     if update_type == "T2_TOUCHED":
         marker = ((trade.get("market_context") or {}).get("target_milestones") or {}).get("t2") or {}
