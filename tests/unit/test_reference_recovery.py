@@ -373,6 +373,7 @@ async def test_premium_trigger_recovery_fetches_missing_spot_without_changing_tr
 @pytest.mark.asyncio
 async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery(caplog):
     pm = _make_pm()
+    post_expiry_exit = datetime(2026, 12, 9, 9, 20, tzinfo=IST)
     post_expiry = closed_row("post-expiry")
     post_expiry["option_trailing"]["contract"] = {
         "security_id": "42761",
@@ -383,13 +384,9 @@ async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_bl
     }
     post_expiry["option_trailing"]["accounting"] = {"legs": {
         "T1": {"event_at": "2026-12-08T09:58:02+00:00", "spot_price": 25913.2, "option_price": 20.8},
-        "EXIT": {"event_at": "2026-12-09T03:38:00+00:00", "spot_price": 25938.2},
+        "EXIT": {"event_at": post_expiry_exit.isoformat(), "spot_price": None,
+                 "option_source": "completed_5m_close"},
     }}
-    post_totals = pm._reference_totals(post_expiry["active_trade"])
-    post_expiry.update(
-        pnl_points=post_totals["spot_total_points"],
-        option_pnl_points=post_totals["option_total_points"],
-    )
 
     incomplete = closed_row("incomplete-pin")
     incomplete["option_trailing"]["contract"] = {"security_id": "42762"}
@@ -402,9 +399,6 @@ async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_bl
         option_pnl_points=inc_totals["option_total_points"],
     )
 
-    spot_only = closed_row("spot-only")
-    spot_only["option_trailing"]["accounting"]["legs"]["T1"]["option_price"] = 150
-
     real_validation = PriceFetcher.__new__(PriceFetcher)
 
     async def strict_option_minutes(contract, event_at):
@@ -414,10 +408,10 @@ async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_bl
     fetcher = SimpleNamespace(
         fetch_option_minutes=AsyncMock(side_effect=strict_option_minutes),
         fetch_option_observation=AsyncMock(side_effect=strict_option_minutes),
-        fetch_spot_minutes=AsyncMock(return_value=[bar(EXIT - timedelta(minutes=1), 22520)]),
+        fetch_spot_minutes=AsyncMock(return_value=[bar(post_expiry_exit - timedelta(minutes=1), 25938.2)]),
     )
     logger = SimpleNamespace(
-        list_incomplete_option_accounting=Mock(return_value=[post_expiry, incomplete, spot_only]),
+        list_incomplete_option_accounting=Mock(return_value=[post_expiry, incomplete]),
         apply_option_accounting_correction=Mock(return_value={"success": True}),
         sync_option_reference_ml_label=Mock(return_value={"success": True, "matched": 0}),
     )
@@ -426,8 +420,65 @@ async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_bl
         result = await run_reference_recovery(pm, fetcher, logger)
 
     assert result["corrected"] == 1
+    args = logger.apply_option_accounting_correction.call_args.args
+    assert args[0] == "post-expiry"
+    assert args[3]["legs"]["EXIT"]["spot_price"] == 25938.2
     fetcher.fetch_option_minutes.assert_not_awaited()
     fetcher.fetch_option_observation.assert_not_awaited()
     fetcher.fetch_spot_minutes.assert_awaited_once()
     assert not [rec for rec in caplog.records if "reference history unavailable" in rec.message]
+
+
+@pytest.mark.asyncio
+async def test_quote_requests_skipped_when_now_crosses_expiry_midnight():
+    pm = _make_pm()
+    row = closed_row("midnight-quote")
+    opt = row["option_trailing"]
+    opt["contract"] = {
+        "security_id": "42761",
+        "exchange_segment": "NSE_FNO",
+        "expiry": "2026-12-08",
+        "strike": 25950,
+        "option_type": "PE",
+    }
+    opt["accounting"] = {"legs": {
+        "T1": {"source_minute": None, "event_at": "2026-12-08T23:59:58+05:30",
+               "spot_price": 25913.2, "option_price": None},
+        "EXIT": {"event_at": "2026-12-08T15:30:00+05:30", "spot_price": 25920.0, "option_price": 21.0},
+    }}
+    totals = pm._reference_totals(row["active_trade"])
+    row.update(pnl_points=totals["spot_total_points"], option_pnl_points=totals["option_total_points"])
+
+    real_validation = PriceFetcher.__new__(PriceFetcher)
+
+    async def strict_option_minutes(contract, event_at):
+        real_validation._reference_contract(contract, event_at)
+        return []
+
+    async def strict_option_observation(contract):
+        real_validation._reference_contract(contract, datetime(2026, 12, 8, 18, 30, 2, tzinfo=timezone.utc))
+        return None
+
+    fetcher = SimpleNamespace(
+        fetch_option_minutes=AsyncMock(side_effect=strict_option_minutes),
+        fetch_option_observation=AsyncMock(side_effect=strict_option_observation),
+        fetch_spot_minutes=AsyncMock(return_value=[]),
+    )
+    logger = SimpleNamespace(
+        list_incomplete_option_accounting=Mock(return_value=[row]),
+        apply_option_accounting_correction=Mock(),
+        sync_option_reference_ml_label=Mock(return_value={"success": True, "matched": 0}),
+    )
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 8, 18, 30, 2, tzinfo=timezone.utc).astimezone(tz) if tz else datetime(2026, 12, 8, 18, 30, 2)
+
+    with patch("execution.reference_recovery.datetime", _FrozenDatetime):
+        await run_reference_recovery(pm, fetcher, logger)
+
+    fetcher.fetch_option_minutes.assert_awaited_once()
+    fetcher.fetch_option_observation.assert_not_awaited()
+
 
