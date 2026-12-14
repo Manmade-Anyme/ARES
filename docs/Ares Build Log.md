@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Skip Post-Expiry & Incomplete Option Pins in Reference Recovery (`TASK-20261214c`)
+
+Fly.io production log inspection (`ares-xzy-gq`) showed `Option reference history unavailable` / `ValueError: Reference price requires a complete option pin` firing every 60 seconds during `run_reference_recovery` for closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`expiry=2026-12-08`, `EXIT=2026-12-09T03:38:00+00:00`, `event.date() > expiry_date`). While caught off the hot path, the recurring traceback flooded Fly's log buffer.
+- **Fix** (`execution/reference_recovery.py`): Added `_valid_option_pin(contract, event_at)` reusing `PriceFetcher._reference_contract`, gating `option_requests` (against `event`) and `quote_requests` (against `now`) while keeping `EXIT` `spot_requests` active.
+- **Verification**: Added `test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery` (verifying same-row `EXIT.spot_price` recovery alongside a post-expiry pin) and `test_quote_requests_skipped_when_now_crosses_expiry_midnight` in `tests/unit/test_reference_recovery.py`; `ruff check` clean; `49 passed` in targeted suites (100% branch+line on new helper/gates) and `3,044 passed, 9 warnings, 59 subtests passed` in `python -m pytest tests/ -q`.
+
 ## 2026-12-14 · Promote Stop Loss to T1 on `T2_HIT` with ATR Override (`TASK-20261214b`)
 
 Previously, reaching T1 moved Spot and Option SL to breakeven, and reaching T2 left SL at breakeven until Option ATR trailing activated.
