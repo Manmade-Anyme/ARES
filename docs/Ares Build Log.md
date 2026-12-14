@@ -2,6 +2,27 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Omit Estimated Option Exit & PnL Block from Telegram Alerts (`TASK-20261214e`)
+
+Telegram exit/closure trade updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`) previously appended `_option_lifecycle_estimate` (`Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, and `Estimated Trade PnL` with the break-even note).
+- **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate(...)` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}`, omitting estimated option exit/PnL lines from Telegram exit alerts while keeping `Active Option SL` updates on Telegram and preserving full `_option_lifecycle_estimate` output on Discord (`alerts.py`).
+- **Verification**: Replaced `test_format_trade_update_with_option_estimate` with `test_format_trade_update_omits_estimated_option_exit_and_pnl` and added `test_format_trade_update_keeps_active_option_sl_on_ratchet` in `tests/unit/test_telegram_alerts.py` (`64 passed`); `ruff check telegram_alerts.py tests/unit/test_telegram_alerts.py` clean; full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`)
+
+Offline training run `48983192759` (`2026-12-12`) trained candidate `v12` on only 88 post-reset trades (`2026-11-12..12-11`) because `reports/backups/2026-11-12/` is gitignored and unavailable on GitHub Actions runners. That produced `evaluable_folds = 0` (`AUC: null`), failed all 5 promotion gates, left `v11` active, and posted `ARES weekly ML report — v12` to Discord without showing `promoted: false` or `gate_reasons`.
+- **Changes**:
+  - Packaged `ml_collection_pre_2026-11-12.csv` and `trade_analytics_pre_2026-11-12_lossless.csv` as `ml-backups-2026-11-12.tar.gz` under private GitHub Release `ml-backups-2026-11-12`.
+  - `.github/workflows/ml_training.yml`: Added `Restore archived pre-reset ML backups` (downloads via `GITHUB_TOKEN` and extracts to `reports/backups/2026-11-12` before `train_offline.py`), and updated `Post weekly ML report to Discord` to include `Status: **PROMOTED**` / `**NOT PROMOTED** (active remains: ...)` and `Gate reasons`.
+  - `tests/unit/test_task205_ml_workflow.py`: Added `test_ml_workflow_restores_backups_and_reports_promotion_status`.
+- **Verification**: YAML syntax valid; `ruff check tests/unit/test_task205_ml_workflow.py` clean; `tests/unit/test_task205_ml_workflow.py` (`4 passed`); full suite `python3 -m pytest tests/ -q` (`3,045 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Skip Post-Expiry & Incomplete Option Pins in Reference Recovery (`TASK-20261214c`)
+
+Fly.io production log inspection (`ares-xzy-gq`) showed `Option reference history unavailable` / `ValueError: Reference price requires a complete option pin` firing every 60 seconds during `run_reference_recovery` for closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`expiry=2026-12-08`, `EXIT=2026-12-09T03:38:00+00:00`, `event.date() > expiry_date`). While caught off the hot path, the recurring traceback flooded Fly's log buffer.
+- **Fix** (`execution/reference_recovery.py`): Added `_valid_option_pin(contract, event_at)` reusing `PriceFetcher._reference_contract`, gating `option_requests` (against `event`) and `quote_requests` (against `now`) while keeping `EXIT` `spot_requests` active.
+- **Verification**: Added `test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery` (verifying same-row `EXIT.spot_price` recovery alongside a post-expiry pin) and `test_quote_requests_skipped_when_now_crosses_expiry_midnight` in `tests/unit/test_reference_recovery.py`; `ruff check` clean; `49 passed` in targeted suites (100% branch+line on new helper/gates) and `3,044 passed, 9 warnings, 59 subtests passed` in `python -m pytest tests/ -q`.
+
 ## 2026-12-14 · Promote Stop Loss to T1 on `T2_HIT` with ATR Override (`TASK-20261214b`)
 
 Previously, reaching T1 moved Spot and Option SL to breakeven, and reaching T2 left SL at breakeven until Option ATR trailing activated.

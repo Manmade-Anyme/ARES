@@ -6,7 +6,7 @@ import hashlib
 import json
 import logging
 
-from fetchers.price_fetcher import ReferencePriceDeferred
+from fetchers.price_fetcher import PriceFetcher, ReferencePriceDeferred
 from execution.reference_prices import is_premium_trigger_exit, spot_exit_evidence
 from oi_watch_context import parse_candle_timestamp
 
@@ -29,6 +29,15 @@ def _stamp(value):
         return parse_candle_timestamp(value)
     except (TypeError, ValueError, OverflowError, OSError):
         return None
+
+
+def _valid_option_pin(contract, event_at):
+    """Return True when contract and event satisfy PriceFetcher option pin rules."""
+    try:
+        PriceFetcher._reference_contract(contract, event_at)
+        return True
+    except ValueError:
+        return False
 
 
 def _option(trade):
@@ -195,7 +204,7 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
             event = _stamp(leg.get("source_minute") or leg.get("event_at"))
             if event is None:
                 continue
-            if leg.get("option_price") is None and security:
+            if leg.get("option_price") is None and security and _valid_option_pin(contract, event):
                 # Response contains the whole session; fetch once per pinned contract/date.
                 key = (security, str(contract.get("exchange_segment") or contract.get("exchange")),
                        str(contract.get("expiry_date") or contract.get("expiry")),
@@ -204,7 +213,8 @@ async def run_reference_recovery(manager, fetcher, analytics, *, limit=100, offs
                 required_option_minutes.setdefault(security, set()).add(
                     event.replace(second=0, microsecond=0))
                 exact = _stamp(leg.get("event_at")) if not leg.get("source_minute") else None
-                if exact is not None and 0 <= (now - exact).total_seconds() <= 10:
+                if (exact is not None and 0 <= (now - exact).total_seconds() <= 10
+                        and _valid_option_pin(contract, now)):
                     quote_requests[key[:-1]] = contract
             if (name == "EXIT" and leg.get("spot_price") is None
                     and (leg.get("option_source") == "completed_5m_close" or is_premium_trigger_exit(opt, leg))):

@@ -34,6 +34,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r ml_signal/requirements.txt
 
+      - name: Restore archived pre-reset ML backups
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p reports/backups/2026-11-12
+          if gh release download ml-backups-2026-11-12 \
+            -p "ml-backups-2026-11-12.tar.gz" \
+            -D /tmp \
+            --clobber; then
+            tar -xzf /tmp/ml-backups-2026-11-12.tar.gz -C reports/backups/2026-11-12
+            rm -f /tmp/ml-backups-2026-11-12.tar.gz
+            ls -lh reports/backups/2026-11-12
+          else
+            echo "::warning::Archived backup release ml-backups-2026-11-12 unavailable — continuing with primary data"
+          fi
+
       - name: Run offline ML model training
         id: train_step
         env:
@@ -77,14 +93,25 @@ jobs:
           fi
 
           VERSION="$(jq -r '.model_version // "unknown"' "$METRICS_PATH")"
+          PROMOTED="$(jq -r '.promoted // false' "$METRICS_PATH")"
+          ACTIVE_VER="$(jq -r '.active_production_version // "unknown"' "$METRICS_PATH")"
+          GATE_REASONS="$(jq -r 'if (.gate_reasons // [] | length) > 0 then (.gate_reasons | join("; ")) else "none" end' "$METRICS_PATH")"
+          AUC="$(jq -r 'if (.auc_roc == null or .auc_roc == "null" or ((.auc_roc | type) == "number" and (.auc_roc | isnan))) then "n/a" else (.auc_roc | tostring) end' "$METRICS_PATH")"
+          if [ "$PROMOTED" = "true" ]; then
+            STATUS_LINE="Status: **PROMOTED** (active: ${VERSION})"
+          else
+            STATUS_LINE="Status: **NOT PROMOTED** (active remains: ${ACTIVE_VER})
+          Gate reasons: ${GATE_REASONS}"
+          fi
           SHAP_PLOT="reports/ml/${VERSION}_shap_summary.png"
           SHARPE="$(jq -r 'if .sharpe_status == "computed" then (.sharpe_annualized | tostring) else "n/a" end' "$METRICS_PATH")"
           SHARPE_DETAIL="$(jq -r 'if .sharpe_status == "computed" then "\(.sharpe_days) days, \(.sharpe_trades) trades, \(.sharpe_window_start) to \(.sharpe_window_end)" else .sharpe_status end' "$METRICS_PATH")"
           CONTENT="📊 **ARES weekly ML report — ${VERSION}**
+          ${STATUS_LINE}
           Sharpe (annualized): **${SHARPE}**
           Basis: active-trading-day NIFTY spot P&L points, zero risk-free rate
           Window: ${SHARPE_DETAIL}
-          AUC: $(jq -r '.auc_roc // "n/a"' "$METRICS_PATH") | SHAP: $(jq -r '.shap_status // "n/a"' "$METRICS_PATH")"
+          AUC: ${AUC} | SHAP: $(jq -r '.shap_status // "n/a"' "$METRICS_PATH")"
 
           if [ -f "$SHAP_PLOT" ]; then
             PAYLOAD="$(jq -n --arg content "$CONTENT" --arg image "attachment://$(basename "$SHAP_PLOT")" '{content: $content, embeds: [{image: {url: $image}}]}')"

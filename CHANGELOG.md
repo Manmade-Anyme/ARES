@@ -4,6 +4,22 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Omit Estimated Option Exit & PnL Block from Telegram Trade Update Alerts (`TASK-20261214e`):**
+  - **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}` so exit/closure updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`, etc.) no longer display `Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, or `Estimated Trade PnL`. Discord (`alerts.py`) and Telegram `Active Option SL` ratchet updates remain unchanged.
+  - **Tests**: Updated `tests/unit/test_telegram_alerts.py` (`test_format_trade_update_omits_estimated_option_exit_and_pnl`, `test_format_trade_update_keeps_active_option_sl_on_ratchet`); `64 passed` in `tests/unit/test_telegram_alerts.py`, `ruff check` clean, full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
+
+- **Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`):**
+  - **Root cause**: Weekly `.github/workflows/ml_training.yml` ran `train_offline.py --promote --include-backups`, but `reports/backups/` is gitignored, leaving CI with only 88 post-reset Supabase trades (`2026-11-12`–`2026-12-11`), failing walk-forward CV (`evaluable_folds = 0`, `AUC = null`) and keeping `v11` active while Discord posted `v12` without promotion status.
+  - **Changes**:
+    - Uploaded `ml_collection_pre_2026-11-12.csv` and `trade_analytics_pre_2026-11-12_lossless.csv` (`ml-backups-2026-11-12.tar.gz`) as a private GitHub Release asset (`ml-backups-2026-11-12`).
+    - `.github/workflows/ml_training.yml`: Added `Restore archived pre-reset ML backups` step before training (`gh release download ml-backups-2026-11-12` into `reports/backups/2026-11-12`), and updated `Post weekly ML report to Discord` to display `Status: PROMOTED` / `NOT PROMOTED (active remains: <ver>)` plus `Gate reasons`.
+  - **Tests**: Added `test_ml_workflow_restores_backups_and_reports_promotion_status` in `tests/unit/test_task205_ml_workflow.py` (`4 passed`); YAML syntax validated; `ruff check` clean; full suite `python3 -m pytest tests/ -q` passed (`3,045 passed, 9 warnings, 59 subtests passed`).
+
+- **Skip Unrecoverable Post-Expiry and Incomplete Option Pins in Reference Recovery (`TASK-20261214c`):**
+  - **Root cause**: `execution/reference_recovery.py::run_reference_recovery` queued `fetch_option_minutes` (and `fetch_option_observation`) whenever `leg.get("option_price") is None` and `security_id` was non-empty, without checking `PriceFetcher._reference_contract` rules. Live production closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`25950 PE`, expiry `2026-12-08`, `EXIT` at `2026-12-09T03:38:00+00:00`) triggered `ValueError: Reference price requires a complete option pin` on every 60-second recovery pass, flooding Fly.io logs.
+  - **Changes** (`execution/reference_recovery.py`): Added `_valid_option_pin(contract, event_at)` delegating to `PriceFetcher._reference_contract` and gated both `option_requests` (checked at `event`) and `quote_requests` (checked at `now`), while leaving `EXIT` `spot_requests` unblocked when spot evidence is still needed.
+  - **Tests**: Added `test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery` (including same-row `EXIT.spot_price` recovery alongside a post-expiry pin) and `test_quote_requests_skipped_when_now_crosses_expiry_midnight` in `tests/unit/test_reference_recovery.py`; `ruff check` clean; targeted recovery/coverage suites passed (`49 passed`, 100% branch+line coverage on new helper/gates); full suite `python -m pytest tests/ -q` passed (`3,044 passed, 9 warnings, 59 subtests passed`).
+
 - **Promote Stop Loss to T1 on `T2_HIT` with ATR Override & Alert Updates (`TASK-20261214b`):**
   - **Changes**:
     - `atr_trailing.py` (`ratchet_option_stop`): Preserved `"T1_FLOOR"` in both v2 (`entry_premium_floor` set) and v1 (`entry_premium_floor is None`) branches so ATR trailing only activates (or re-activates) when `raw_line` rises strictly above the T1 floor.
