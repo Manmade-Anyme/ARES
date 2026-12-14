@@ -707,23 +707,53 @@ class TestAdditionalBranches:
         text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
         assert "🕒 <b>Time reference:</b> unavailable" in text
 
-    def test_format_trade_update_with_option_estimate(self):
+    def test_format_trade_update_omits_estimated_option_exit_and_pnl(self):
         trade = {
             "direction": "BULLISH",
             "entry_price": 24150.25,
             "stop_loss": 24150.25,
-            "state": "T1_HIT",
+            "state": "CLOSED",
             "market_context": {
                 "option_trailing": {
-                    "policy_version": "option_atr_v1",
-                    "original_option_entry": 112.5,
+                    "policy_version": "option_premium_protection_v2",
+                    "original_option_entry": 111.05,
+                    "phase": "CLOSED",
+                    "highest_milestone": 1,
+                    "exit": {"reference_exit_price": 101.30, "option_close": 101.30},
+                    "accounting": {"option_total_points": 7.3},
+                },
+                "options_sizing": {"lot_size": 65, "final_lots": 2, "lots": 2, "target_1": 138.0},
+            },
+        }
+        for update_type in ("SL_HIT", "STOPPED_OUT_AT_BE", "ATR_SL_HIT", "OPTION_SL_FLOOR_HIT"):
+            text = telegram_alerts.format_telegram_trade_update(
+                trade, 24080.10, update_type, now=datetime(2026, 11, 24, 10, 22, tzinfo=IST)
+            )
+            assert "Estimated Option Exit" not in text
+            assert "Option figures are model estimates" not in text
+            assert "Estimated Trade PnL" not in text
+            assert "Spot break-even does not guarantee option break-even" not in text
+
+    def test_format_trade_update_keeps_active_option_sl_on_ratchet(self):
+        trade = {
+            "direction": "BULLISH",
+            "entry_price": 24150.25,
+            "stop_loss": 24150.25,
+            "state": "POST_T1",
+            "market_context": {
+                "option_trailing": {
+                    "policy_version": "option_premium_protection_v2",
+                    "original_option_entry": 111.05,
+                    "locked_option_sl": 120.0,
                 },
                 "options_sizing": {"lot_size": 65, "target_1": 138.0},
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24080.10, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "<b>Estimated Option Exit</b>" in text
-        assert "Option figures are model estimates" in text
+        for update_type in ("ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"):
+            text = telegram_alerts.format_telegram_trade_update(
+                trade, 24180.0, update_type, now=datetime(2026, 11, 24, 10, 22, tzinfo=IST)
+            )
+            assert "<b>Active Option SL</b>: ₹ 120.00" in text
 
     @pytest.mark.asyncio
     async def test_send_raw_429_json_error(self):

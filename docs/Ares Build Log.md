@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Omit Estimated Option Exit & PnL Block from Telegram Alerts (`TASK-20261214e`)
+
+Telegram exit/closure trade updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`) previously appended `_option_lifecycle_estimate` (`Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, and `Estimated Trade PnL` with the break-even note).
+- **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate(...)` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}`, omitting estimated option exit/PnL lines from Telegram exit alerts while keeping `Active Option SL` updates on Telegram and preserving full `_option_lifecycle_estimate` output on Discord (`alerts.py`).
+- **Verification**: Replaced `test_format_trade_update_with_option_estimate` with `test_format_trade_update_omits_estimated_option_exit_and_pnl` and added `test_format_trade_update_keeps_active_option_sl_on_ratchet` in `tests/unit/test_telegram_alerts.py` (`64 passed`); `ruff check telegram_alerts.py tests/unit/test_telegram_alerts.py` clean; full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-14 · Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`)
 
 Offline training run `48983192759` (`2026-12-12`) trained candidate `v12` on only 88 post-reset trades (`2026-11-12..12-11`) because `reports/backups/2026-11-12/` is gitignored and unavailable on GitHub Actions runners. That produced `evaluable_folds = 0` (`AUC: null`), failed all 5 promotion gates, left `v11` active, and posted `ARES weekly ML report — v12` to Discord without showing `promoted: false` or `gate_reasons`.
