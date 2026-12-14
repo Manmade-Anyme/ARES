@@ -89,25 +89,38 @@ def test_promoted_model_commits_runtime_calibration_evidence():
     assert 'test -f reports/ml/calibration_validation_record.json' in content
 
 
-def test_ml_workflow_restores_backups_and_reports_promotion_status():
-    """Verify CI restores pre-reset backup CSVs and Discord reports promotion status."""
+def test_ml_workflow_uses_primary_supabase_only_and_reports_promotion_status():
+    """Verify CI trains on primary Supabase data only (no backups) and Discord reports promotion status."""
     with open(WORKFLOW_PATH, "r") as f:
         content = f.read()
 
-    assert "Restore archived pre-reset ML backups" in content
-    assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in content
-    assert "gh release download ml-backups-2026-11-12" in content
-    assert 'ml-backups-2026-11-12.tar.gz' in content
-    assert "reports/backups/2026-11-12" in content
-    assert content.index("Restore archived pre-reset ML backups") < content.index(
-        "Run offline ML model training"
-    )
+    assert "Restore archived pre-reset ML backups" not in content
+    assert "ml-backups-2026-11-12" not in content
+    assert "--include-backups" not in content
+    assert "python -m ml_signal.train_offline --promote" in content
 
     assert "active_production_version" in content
     assert "gate_reasons" in content
     assert "**PROMOTED**" in content
     assert "**NOT PROMOTED**" in content
     assert "(.auc_roc | isnan)" in content
+
+
+def test_walk_forward_default_min_train_samples_evaluates_post_reset_window():
+    """Verify default WalkForwardPurgedCV evaluates >= 4 folds on a 97-trade post-reset dataset."""
+    import pandas as pd
+    from ml_signal.validation import WalkForwardPurgedCV
+
+    cv = WalkForwardPurgedCV()
+    assert cv.min_train_samples == 30
+
+    timestamps = pd.date_range("2026-11-12 09:30:00+05:30", periods=97, freq="60min")
+    df = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=15),
+    })
+    splits = list(cv.split(df))
+    assert len(splits) >= 4
 
 
 def test_ml_workflow_discord_auc_jq_handles_nan_null_and_float():

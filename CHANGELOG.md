@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Train Offline ML on Post-Reset Supabase Trades Only (`TASK-20261214f`):**
+  - **Root cause**: Mixing pre-reset (`2026-08-03`–`2026-11-12`) backups with post-reset Supabase trades reflected older strategy regimes, while post-reset data (`97` closed trades from `2026-11-12` onward) produced `0` evaluable CV folds under `WalkForwardPurgedCV(..., min_train_samples=100)`.
+  - **Changes**:
+    - `.github/workflows/ml_training.yml`: Removed `Restore archived pre-reset ML backups` and dropped `--include-backups` so weekly training uses primary post-reset Supabase data only.
+    - `ml_signal/validation.py`: Lowered `WalkForwardPurgedCV.__init__` default `min_train_samples` from `100` to `30` (yielding 4+ evaluable folds on `97` trades while preserving all promotion gates including `Brier <= 0.23`).
+  - **Tests**: Updated `tests/unit/test_task205_ml_workflow.py` (`test_ml_workflow_uses_primary_supabase_only_and_reports_promotion_status`, `test_walk_forward_default_min_train_samples_evaluates_post_reset_window`); `67 passed` in targeted ML suites, YAML + `ruff check` clean, full suite `python3 -m pytest tests/ -q` passed (`3,048 passed, 9 warnings, 59 subtests passed`).
+
 - **Omit Estimated Option Exit & PnL Block from Telegram Trade Update Alerts (`TASK-20261214e`):**
   - **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}` so exit/closure updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`, etc.) no longer display `Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, or `Estimated Trade PnL`. Discord (`alerts.py`) and Telegram `Active Option SL` ratchet updates remain unchanged.
   - **Tests**: Updated `tests/unit/test_telegram_alerts.py` (`test_format_trade_update_omits_estimated_option_exit_and_pnl`, `test_format_trade_update_keeps_active_option_sl_on_ratchet`); `64 passed` in `tests/unit/test_telegram_alerts.py`, `ruff check` clean, full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
