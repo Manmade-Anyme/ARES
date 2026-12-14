@@ -79,7 +79,7 @@ class WalkForwardPurgedCV:
     def __init__(
         self,
         n_splits: int = 5,
-        min_train_samples: int = 100,
+        min_train_samples: int = 30,
         embargo_window: pd.Timedelta = pd.Timedelta(minutes=15),
     ):
         self.n_splits = n_splits
