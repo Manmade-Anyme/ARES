@@ -7,6 +7,12 @@ properly wires SUPABASE_URL and SUPABASE_KEY secrets, invokes train_offline,
 and configures artifact uploads, retention, auto-commit, and step summaries.
 """
 import os
+import re
+import shutil
+import subprocess
+
+import pytest
+import yaml
 
 WORKFLOW_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -101,4 +107,36 @@ def test_ml_workflow_restores_backups_and_reports_promotion_status():
     assert "gate_reasons" in content
     assert "**PROMOTED**" in content
     assert "**NOT PROMOTED**" in content
+    assert "(.auc_roc | isnan)" in content
+
+
+def test_ml_workflow_discord_auc_jq_handles_nan_null_and_float():
+    """Verify the Discord AUC jq filter formats NaN, null, and numeric values properly."""
+    if shutil.which("jq") is None:
+        pytest.skip("jq binary not installed")
+
+    with open(WORKFLOW_PATH, "r") as f:
+        workflow = yaml.safe_load(f)
+
+    discord_step = next(
+        s for s in workflow["jobs"]["train"]["steps"]
+        if s.get("name") == "Post weekly ML report to Discord"
+    )
+    match = re.search(r'AUC="\$\(jq -r \'([^\']+)\' "\$METRICS_PATH"\)"', discord_step["run"])
+    assert match is not None, "AUC jq filter not found in Discord report step"
+    jq_filter = match.group(1)
+
+    for raw_json, expected in [
+        ('{"auc_roc": NaN}', "n/a"),
+        ('{"auc_roc": null}', "n/a"),
+        ('{"auc_roc": 0.66}', "0.66"),
+    ]:
+        res = subprocess.run(
+            ["jq", "-r", jq_filter],
+            input=raw_json,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert res.stdout.strip() == expected
 

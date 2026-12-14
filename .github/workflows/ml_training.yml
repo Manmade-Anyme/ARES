@@ -96,7 +96,7 @@ jobs:
           PROMOTED="$(jq -r '.promoted // false' "$METRICS_PATH")"
           ACTIVE_VER="$(jq -r '.active_production_version // "unknown"' "$METRICS_PATH")"
           GATE_REASONS="$(jq -r 'if (.gate_reasons // [] | length) > 0 then (.gate_reasons | join("; ")) else "none" end' "$METRICS_PATH")"
-          AUC="$(jq -r 'if (.auc_roc == null or .auc_roc == "null") then "n/a" else (.auc_roc | tostring) end' "$METRICS_PATH")"
+          AUC="$(jq -r 'if (.auc_roc == null or .auc_roc == "null" or ((.auc_roc | type) == "number" and (.auc_roc | isnan))) then "n/a" else (.auc_roc | tostring) end' "$METRICS_PATH")"
           if [ "$PROMOTED" = "true" ]; then
             STATUS_LINE="Status: **PROMOTED** (active: ${VERSION})"
           else
