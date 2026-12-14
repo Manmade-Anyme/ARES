@@ -37,6 +37,8 @@ logger = logging.getLogger("system_one.consumer")
 # ---------------------------------------------------------------------------
 CONSUMER_ID = os.environ.get("JEV_CONSUMER_ID", "jev-primary")
 POLL_INTERVAL = float(os.environ.get("JEV_POLL_INTERVAL", "1.0"))
+IDLE_POLL_INTERVAL = float(os.environ.get("JEV_IDLE_POLL_INTERVAL", "5.0"))
+RECOVERY_INTERVAL_SEC = float(os.environ.get("JEV_RECOVERY_INTERVAL_SEC", "60.0"))
 LEASE_SECONDS = int(os.environ.get("JEV_LEASE_SECONDS", "30"))
 MAX_SIGNAL_AGE = int(os.environ.get("JEV_MAX_SIGNAL_AGE", "60"))
 
@@ -107,11 +109,13 @@ def _bootstrap_consumer_state(supabase: SupabaseClient) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Session check
 # ---------------------------------------------------------------------------
-def _is_trading_session() -> bool:
-    now = datetime.now(IST)
-    session_start = now.replace(hour=SESSION_START_HOUR, minute=SESSION_START_MINUTE, second=0, microsecond=0)
-    session_end = now.replace(hour=SESSION_END_HOUR, minute=SESSION_END_MINUTE, second=0, microsecond=0)
-    return session_start <= now < session_end
+def _is_trading_session(now: Optional[datetime] = None) -> bool:
+    current = now.astimezone(IST) if now is not None else datetime.now(IST)
+    if current.weekday() >= 5:
+        return False
+    session_start = current.replace(hour=SESSION_START_HOUR, minute=SESSION_START_MINUTE, second=0, microsecond=0)
+    session_end = current.replace(hour=SESSION_END_HOUR, minute=SESSION_END_MINUTE, second=0, microsecond=0)
+    return session_start <= current < session_end
 
 
 # ---------------------------------------------------------------------------
@@ -434,12 +438,14 @@ def process_signal(
     return "COMPLETED"
 
 
-def _recover_pending_alerts(supabase: SupabaseClient) -> None:
+def _recover_pending_alerts(supabase: SupabaseClient) -> bool:
     """Deliver one new pending or proven-rejected alert from its saved prediction."""
     # Database time excludes backoff/expired rows before the bounded batch.
     jobs = supabase.rpc("poll_jev_alert_jobs", {"p_consumer_id": CONSUMER_ID}).execute().data
     # One delivery per pass keeps shutdown/session checks between attempts.
-    for job in (jobs or [])[:1]:
+    if not jobs:
+        return False
+    for job in jobs[:1]:
         predictions = supabase.table("llm_predictions").select("*").eq(
             "id", job["prediction_id"]
         ).execute().data
@@ -463,6 +469,7 @@ def _recover_pending_alerts(supabase: SupabaseClient) -> None:
 
         _record_latency(supabase, job["signal_uuid"], job["prediction_id"], None,
                         (time.monotonic() - delivery_start) * 1000, alert_status == "SENT")
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -476,14 +483,15 @@ def _delivery_loop(stop: Event) -> None:
     """
     supabase = None
     while not stop.is_set():
-        delay = POLL_INTERVAL
+        delay = IDLE_POLL_INTERVAL
         try:
             if not _is_trading_session():
                 delay = 30
             else:
                 if supabase is None:
                     supabase = _create_supabase_client()
-                _recover_pending_alerts(supabase)
+                if _recover_pending_alerts(supabase):
+                    delay = POLL_INTERVAL
         except Exception as exc:
             logger.error("Delivery loop error: %s", exc)
         stop.wait(delay)
@@ -518,18 +526,24 @@ def run() -> None:
     delivery_thread.start()
     from .watch_consumer import start_watch_workers
     watch_threads = start_watch_workers(delivery_stop, _create_supabase_client)
+    last_recovery_at = -RECOVERY_INTERVAL_SEC
     try:
         while True:
+            had_work = False
             try:
                 if not _is_trading_session():
                     # Keep this Machine ready for the next session without DB/API polling.
                     time.sleep(30)
                     continue
 
-                _expire_stale_jobs(supabase)
+                now_mono = time.monotonic()
+                if now_mono - last_recovery_at >= RECOVERY_INTERVAL_SEC:
+                    _expire_stale_jobs(supabase)
+                    last_recovery_at = now_mono
 
                 # Poll for eligible signals; delivery never runs on this thread.
                 eligible = _poll_eligible_signals(supabase)
+                had_work = bool(eligible)
 
                 for snapshot in eligible:
                     try:
@@ -544,7 +558,7 @@ def run() -> None:
             except Exception as exc:
                 logger.error("Consumer loop error: %s", exc)
 
-            time.sleep(POLL_INTERVAL)
+            time.sleep(POLL_INTERVAL if had_work else IDLE_POLL_INTERVAL)
     finally:
         delivery_stop.set()
         # Do not wait for a webhook timeout at shutdown. Any interrupted SENDING
