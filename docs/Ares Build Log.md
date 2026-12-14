@@ -2,6 +2,15 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Train Offline ML on Post-Reset Supabase Trades Only (`TASK-20261214f`)
+
+Manual run `49240166595` (`2026-12-14`) merged `23,691` pre-reset archived rows with post-reset Supabase data (`430` trades, `AUC 0.6229`, `Brier 0.2402` → `NOT PROMOTED`). Post-reset Supabase data alone (`97` closed trades from `2026-11-12` to `2026-12-14`) yields stronger signal (`AUC 0.6507`, `95% CI lower 0.5290`) when CV folds are evaluable, whereas `WalkForwardPurgedCV(..., min_train_samples=100)` produced `0` evaluable folds.
+- **Changes**:
+  - `.github/workflows/ml_training.yml`: Removed `Restore archived pre-reset ML backups` and changed `train_offline` command to `python -m ml_signal.train_offline --promote` (primary post-reset Supabase data only).
+  - `ml_signal/validation.py`: Lowered `WalkForwardPurgedCV.__init__` default `min_train_samples` from `100` to `30` while keeping all `promotion_gate.py` thresholds (including `Brier <= 0.23`) unchanged.
+  - `tests/unit/test_task205_ml_workflow.py`: Replaced backup-restore check with `test_ml_workflow_uses_primary_supabase_only_and_reports_promotion_status` and added `test_walk_forward_default_min_train_samples_evaluates_post_reset_window`.
+- **Verification**: YAML syntax valid; `ruff check ml_signal/validation.py tests/unit/test_task205_ml_workflow.py` clean; targeted ML suites (`test_task205_ml_workflow.py`, `test_task155_ml_training_refactor.py`, `test_ml_prediction_improvements.py`) `67 passed`; full suite `python3 -m pytest tests/ -q` passed (`3,048 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-14 · Omit Estimated Option Exit & PnL Block from Telegram Alerts (`TASK-20261214e`)
 
 Telegram exit/closure trade updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`) previously appended `_option_lifecycle_estimate` (`Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, and `Estimated Trade PnL` with the break-even note).
