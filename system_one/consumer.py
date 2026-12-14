@@ -532,7 +532,9 @@ def run() -> None:
             had_work = False
             try:
                 if not _is_trading_session():
-                    # Keep this Machine ready for the next session without DB/API polling.
+                    # Keep this Machine ready for the next session without DB/API polling,
+                    # and ensure stale-job recovery runs immediately when session reopens.
+                    last_recovery_at = -RECOVERY_INTERVAL_SEC
                     time.sleep(30)
                     continue
 
