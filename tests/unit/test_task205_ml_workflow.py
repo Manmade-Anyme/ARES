@@ -81,3 +81,24 @@ def test_promoted_model_commits_runtime_calibration_evidence():
     assert 'git add reports/ml/calibration_validation_record.json' in content
     assert 'reports/ml/confidence_calibration_stratified_report.json' in content
     assert 'test -f reports/ml/calibration_validation_record.json' in content
+
+
+def test_ml_workflow_restores_backups_and_reports_promotion_status():
+    """Verify CI restores pre-reset backup CSVs and Discord reports promotion status."""
+    with open(WORKFLOW_PATH, "r") as f:
+        content = f.read()
+
+    assert "Restore archived pre-reset ML backups" in content
+    assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in content
+    assert "gh release download ml-backups-2026-11-12" in content
+    assert 'ml-backups-2026-11-12.tar.gz' in content
+    assert "reports/backups/2026-11-12" in content
+    assert content.index("Restore archived pre-reset ML backups") < content.index(
+        "Run offline ML model training"
+    )
+
+    assert "active_production_version" in content
+    assert "gate_reasons" in content
+    assert "**PROMOTED**" in content
+    assert "**NOT PROMOTED**" in content
+
