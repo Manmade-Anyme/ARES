@@ -4,6 +4,13 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`):**
+  - **Root cause**: Weekly `.github/workflows/ml_training.yml` ran `train_offline.py --promote --include-backups`, but `reports/backups/` is gitignored, leaving CI with only 88 post-reset Supabase trades (`2026-11-12`–`2026-12-11`), failing walk-forward CV (`evaluable_folds = 0`, `AUC = null`) and keeping `v11` active while Discord posted `v12` without promotion status.
+  - **Changes**:
+    - Uploaded `ml_collection_pre_2026-11-12.csv` and `trade_analytics_pre_2026-11-12_lossless.csv` (`ml-backups-2026-11-12.tar.gz`) as a private GitHub Release asset (`ml-backups-2026-11-12`).
+    - `.github/workflows/ml_training.yml`: Added `Restore archived pre-reset ML backups` step before training (`gh release download ml-backups-2026-11-12` into `reports/backups/2026-11-12`), and updated `Post weekly ML report to Discord` to display `Status: PROMOTED` / `NOT PROMOTED (active remains: <ver>)` plus `Gate reasons`.
+  - **Tests**: Added `test_ml_workflow_restores_backups_and_reports_promotion_status` in `tests/unit/test_task205_ml_workflow.py` (`4 passed`); YAML syntax validated; `ruff check` clean; full suite `python3 -m pytest tests/ -q` passed (`3,045 passed, 9 warnings, 59 subtests passed`).
+
 - **Skip Unrecoverable Post-Expiry and Incomplete Option Pins in Reference Recovery (`TASK-20261214c`):**
   - **Root cause**: `execution/reference_recovery.py::run_reference_recovery` queued `fetch_option_minutes` (and `fetch_option_observation`) whenever `leg.get("option_price") is None` and `security_id` was non-empty, without checking `PriceFetcher._reference_contract` rules. Live production closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`25950 PE`, expiry `2026-12-08`, `EXIT` at `2026-12-09T03:38:00+00:00`) triggered `ValueError: Reference price requires a complete option pin` on every 60-second recovery pass, flooding Fly.io logs.
   - **Changes** (`execution/reference_recovery.py`): Added `_valid_option_pin(contract, event_at)` delegating to `PriceFetcher._reference_contract` and gated both `option_requests` (checked at `event`) and `quote_requests` (checked at `now`), while leaving `EXIT` `spot_requests` unblocked when spot evidence is still needed.

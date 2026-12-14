@@ -2,6 +2,15 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-14 · Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`)
+
+Offline training run `48983192759` (`2026-12-12`) trained candidate `v12` on only 88 post-reset trades (`2026-11-12..12-11`) because `reports/backups/2026-11-12/` is gitignored and unavailable on GitHub Actions runners. That produced `evaluable_folds = 0` (`AUC: null`), failed all 5 promotion gates, left `v11` active, and posted `ARES weekly ML report — v12` to Discord without showing `promoted: false` or `gate_reasons`.
+- **Changes**:
+  - Packaged `ml_collection_pre_2026-11-12.csv` and `trade_analytics_pre_2026-11-12_lossless.csv` as `ml-backups-2026-11-12.tar.gz` under private GitHub Release `ml-backups-2026-11-12`.
+  - `.github/workflows/ml_training.yml`: Added `Restore archived pre-reset ML backups` (downloads via `GITHUB_TOKEN` and extracts to `reports/backups/2026-11-12` before `train_offline.py`), and updated `Post weekly ML report to Discord` to include `Status: **PROMOTED**` / `**NOT PROMOTED** (active remains: ...)` and `Gate reasons`.
+  - `tests/unit/test_task205_ml_workflow.py`: Added `test_ml_workflow_restores_backups_and_reports_promotion_status`.
+- **Verification**: YAML syntax valid; `ruff check tests/unit/test_task205_ml_workflow.py` clean; `tests/unit/test_task205_ml_workflow.py` (`4 passed`); full suite `python3 -m pytest tests/ -q` (`3,045 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-14 · Skip Post-Expiry & Incomplete Option Pins in Reference Recovery (`TASK-20261214c`)
 
 Fly.io production log inspection (`ares-xzy-gq`) showed `Option reference history unavailable` / `ValueError: Reference price requires a complete option pin` firing every 60 seconds during `run_reference_recovery` for closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`expiry=2026-12-08`, `EXIT=2026-12-09T03:38:00+00:00`, `event.date() > expiry_date`). While caught off the hot path, the recurring traceback flooded Fly's log buffer.
