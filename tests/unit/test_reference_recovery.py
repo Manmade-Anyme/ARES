@@ -368,3 +368,66 @@ async def test_premium_trigger_recovery_fetches_missing_spot_without_changing_tr
     for key, value in before.items():
         if key != 'spot_price':
             assert recovered[key] == value
+
+
+@pytest.mark.asyncio
+async def test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery(caplog):
+    pm = _make_pm()
+    post_expiry = closed_row("post-expiry")
+    post_expiry["option_trailing"]["contract"] = {
+        "security_id": "42761",
+        "exchange_segment": "NSE_FNO",
+        "expiry": "2026-12-08",
+        "strike": 25950,
+        "option_type": "PE",
+    }
+    post_expiry["option_trailing"]["accounting"] = {"legs": {
+        "T1": {"event_at": "2026-12-08T09:58:02+00:00", "spot_price": 25913.2, "option_price": 20.8},
+        "EXIT": {"event_at": "2026-12-09T03:38:00+00:00", "spot_price": 25938.2},
+    }}
+    post_totals = pm._reference_totals(post_expiry["active_trade"])
+    post_expiry.update(
+        pnl_points=post_totals["spot_total_points"],
+        option_pnl_points=post_totals["option_total_points"],
+    )
+
+    incomplete = closed_row("incomplete-pin")
+    incomplete["option_trailing"]["contract"] = {"security_id": "42762"}
+    incomplete["option_trailing"]["accounting"] = {"legs": {
+        "EXIT": {"event_at": "2026-12-08T09:58:02+00:00", "spot_price": 25900.0},
+    }}
+    inc_totals = pm._reference_totals(incomplete["active_trade"])
+    incomplete.update(
+        pnl_points=inc_totals["spot_total_points"],
+        option_pnl_points=inc_totals["option_total_points"],
+    )
+
+    spot_only = closed_row("spot-only")
+    spot_only["option_trailing"]["accounting"]["legs"]["T1"]["option_price"] = 150
+
+    real_validation = PriceFetcher.__new__(PriceFetcher)
+
+    async def strict_option_minutes(contract, event_at):
+        real_validation._reference_contract(contract, event_at)
+        return []
+
+    fetcher = SimpleNamespace(
+        fetch_option_minutes=AsyncMock(side_effect=strict_option_minutes),
+        fetch_option_observation=AsyncMock(side_effect=strict_option_minutes),
+        fetch_spot_minutes=AsyncMock(return_value=[bar(EXIT - timedelta(minutes=1), 22520)]),
+    )
+    logger = SimpleNamespace(
+        list_incomplete_option_accounting=Mock(return_value=[post_expiry, incomplete, spot_only]),
+        apply_option_accounting_correction=Mock(return_value={"success": True}),
+        sync_option_reference_ml_label=Mock(return_value={"success": True, "matched": 0}),
+    )
+
+    with caplog.at_level("WARNING", logger="execution.reference_recovery"):
+        result = await run_reference_recovery(pm, fetcher, logger)
+
+    assert result["corrected"] == 1
+    fetcher.fetch_option_minutes.assert_not_awaited()
+    fetcher.fetch_option_observation.assert_not_awaited()
+    fetcher.fetch_spot_minutes.assert_awaited_once()
+    assert not [rec for rec in caplog.records if "reference history unavailable" in rec.message]
+
