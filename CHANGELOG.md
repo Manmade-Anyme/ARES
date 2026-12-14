@@ -4,6 +4,10 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Omit Estimated Option Exit & PnL Block from Telegram Trade Update Alerts (`TASK-20261214e`):**
+  - **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}` so exit/closure updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`, etc.) no longer display `Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, or `Estimated Trade PnL`. Discord (`alerts.py`) and Telegram `Active Option SL` ratchet updates remain unchanged.
+  - **Tests**: Updated `tests/unit/test_telegram_alerts.py` (`test_format_trade_update_omits_estimated_option_exit_and_pnl`, `test_format_trade_update_keeps_active_option_sl_on_ratchet`); `64 passed` in `tests/unit/test_telegram_alerts.py`, `ruff check` clean, full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
+
 - **Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`):**
   - **Root cause**: Weekly `.github/workflows/ml_training.yml` ran `train_offline.py --promote --include-backups`, but `reports/backups/` is gitignored, leaving CI with only 88 post-reset Supabase trades (`2026-11-12`–`2026-12-11`), failing walk-forward CV (`evaluable_folds = 0`, `AUC = null`) and keeping `v11` active while Discord posted `v12` without promotion status.
   - **Changes**:
