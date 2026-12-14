@@ -275,7 +275,12 @@ def format_telegram_trade_update(
     event_time=None,
     now: Optional[datetime] = None,
 ) -> str:
-    """HTML trade lifecycle update mirroring `alerts.format_trade_update_payload`."""
+    """Compact HTML trade lifecycle update for Telegram.
+
+    Retains `Active Option SL` updates on ``ATR_ACTIVE``, ``ATR_SL_UPDATED``,
+    and ``OPTION_SL_RATCHETED`` while omitting estimated option exit and trade
+    PnL blocks on exit/closure alerts.
+    """
     is_bullish = trade.get("direction") == "BULLISH"
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
         icon = "🎯 🟢"

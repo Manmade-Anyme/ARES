@@ -749,10 +749,11 @@ class TestAdditionalBranches:
                 "options_sizing": {"lot_size": 65, "target_1": 138.0},
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(
-            trade, 24180.0, "OPTION_SL_RATCHETED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST)
-        )
-        assert "<b>Active Option SL</b>: ₹ 120.00" in text
+        for update_type in ("ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"):
+            text = telegram_alerts.format_telegram_trade_update(
+                trade, 24180.0, update_type, now=datetime(2026, 11, 24, 10, 22, tzinfo=IST)
+            )
+            assert "<b>Active Option SL</b>: ₹ 120.00" in text
 
     @pytest.mark.asyncio
     async def test_send_raw_429_json_error(self):
