@@ -25,7 +25,7 @@ logger = logging.getLogger("system_one.watch_consumer")
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 IST = timezone(timedelta(hours=5, minutes=30))
 WATCH_ACTIVE_POLL_SEC = float(os.environ.get("OI_WATCH_ACTIVE_POLL_SEC", "0.5"))
-WATCH_IDLE_POLL_SEC = float(os.environ.get("OI_WATCH_IDLE_POLL_SEC", "5.0"))
+WATCH_IDLE_POLL_SEC = float(os.environ.get("OI_WATCH_IDLE_POLL_SEC", "2.0"))
 WATCH_OFF_HOURS_POLL_SEC = float(os.environ.get("OI_WATCH_OFF_HOURS_POLL_SEC", "60.0"))
 
 
