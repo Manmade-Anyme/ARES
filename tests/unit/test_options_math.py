@@ -359,7 +359,7 @@ def test_invalid_scenario_inputs_are_rejected(days, iv_change):
 
 def test_expiry_day_iv_diagnostic_uses_fractional_calendar_time_and_is_non_blocking():
     signal = make_signal()
-    bracket = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
+    bracket = build_option_bracket(signal, [make_row(ce_vega=0.0)], 100000, TuningConfig())
     assert bracket.expected_move_iv == pytest.approx(24000 * .15 * ((5 + 40 / 60) / (365 * 24)) ** .5)
     assert bracket.expected_move_straddle == 250
     assert bracket.iv_feed_warning == 'IV_FEED_STALE'
@@ -368,11 +368,62 @@ def test_expiry_day_iv_diagnostic_uses_fractional_calendar_time_and_is_non_block
     assert option_sizing_context(signal)['iv_feed_warning'] == 'IV_FEED_STALE'
 
 
+def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
+    """Live 0DTE #736 and #738 match straddle move via vega-implied T; stale IV still warns."""
+    ist = timezone(timedelta(hours=5, minutes=30))
+    sig_736 = AresSignal(
+        SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25838.5,
+        25854.5, 25813.5, 25798.5, 'MEDIUM', [],
+        datetime(2026, 12, 15, 9, 57, tzinfo=ist), 25850, 'PE',
+    )
+    row_736 = make_row(
+        strike=25850, delta=0.51119, expiry_date='2026-12-15', underlying_spot=25838.5,
+        ce_ltp=67.80, pe_ltp=76.45, pe_bid=76.20, pe_ask=76.45,
+        pe_gamma=0.00216, pe_theta=-74.55872, pe_vega=3.69678, pe_iv=19.87256562672104,
+    )
+    bracket_736 = build_option_bracket(sig_736, [row_736], 54918.36, EXPIRY_CONFIG)
+    assert bracket_736.is_valid
+    assert bracket_736.lots == 2
+    assert bracket_736.catastrophic_opt_sl == 66.50
+    assert bracket_736.iv_feed_warning is None
+    assert bracket_736.expected_move_straddle == pytest.approx(180.3125)
+    assert abs(bracket_736.expected_move_iv - bracket_736.expected_move_straddle) / bracket_736.expected_move_straddle <= 0.10
+
+    sig_738 = AresSignal(
+        SetupType.EXHAUSTION_REVERSAL, Direction.BULLISH, 25857.4,
+        25839.4, 25881.4, 25902.4, 'MEDIUM', [],
+        datetime(2026, 12, 15, 10, 57, tzinfo=ist), 25850, 'CE',
+    )
+    row_738 = make_row(
+        strike=25850, delta=0.52119, expiry_date='2026-12-15', underlying_spot=25857.4,
+        ce_ltp=55.20, pe_ltp=56.20, ce_bid=55.00, ce_ask=55.30,
+        ce_gamma=0.00307, ce_theta=-64.17209, ce_vega=3.52664, ce_iv=14.68160429396613,
+    )
+    bracket_738 = build_option_bracket(sig_738, [row_738], 52804.29, EXPIRY_CONFIG)
+    assert bracket_738.is_valid
+    assert bracket_738.lots == 1
+    assert bracket_738.catastrophic_opt_sl == 44.25
+    assert bracket_738.iv_feed_warning is None
+    assert bracket_738.expected_move_straddle == pytest.approx(139.25)
+    assert abs(bracket_738.expected_move_iv - bracket_738.expected_move_straddle) / bracket_738.expected_move_straddle <= 0.10
+
+    # Stale/corrupted IV still emits IV_FEED_STALE even with valid vega.
+    stale_diag = _expected_move_diagnostics(sig_736, [{**row_736, 'pe_iv': 1.0}])
+    assert stale_diag['iv_feed_warning'] == 'IV_FEED_STALE'
+
+    # Invalid or boundary delta/vega falls back cleanly to fractional calendar time.
+    base_sig = make_signal()
+    cal_diag = _expected_move_diagnostics(base_sig, [make_row(ce_vega=None)])
+    for overrides in ({'ce_delta': 0.0}, {'ce_delta': 1.0}, {'ce_delta': None}, {'ce_vega': 0.0}):
+        fallback_diag = _expected_move_diagnostics(base_sig, [make_row(**overrides)])
+        assert fallback_diag['expected_move_iv'] == pytest.approx(cal_diag['expected_move_iv'])
+
+
 def test_diagnostic_timezone_conversion_preserves_same_instant():
     signal = make_signal()
-    naive = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
+    naive = build_option_bracket(signal, [make_row(ce_vega=0.0)], 100000, TuningConfig())
     signal.timestamp = signal.timestamp.replace(tzinfo=timezone(timedelta(hours=5, minutes=30))).astimezone(timezone.utc)
-    aware = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
+    aware = build_option_bracket(signal, [make_row(ce_vega=0.0)], 100000, TuningConfig())
     assert aware.expected_move_iv == naive.expected_move_iv
 
 
@@ -717,8 +768,8 @@ def test_high_premium_6dte_16pt_spot_sl_not_rejected_as_sl_too_tight(direction):
     )
     row = make_row(
         strike=25650, delta=0.50595, expiry_date='2026-12-08', underlying_spot=25612.30,
-        ce_ltp=198.60, ce_bid=198.65, ce_ask=198.85, ce_gamma=0.00081, ce_iv=14.70,
-        pe_ltp=198.60, pe_bid=198.65, pe_ask=198.85, pe_gamma=0.00081, pe_iv=14.70,
+        ce_ltp=198.60, ce_bid=198.65, ce_ask=198.85, ce_gamma=0.00081, ce_vega=13.2, ce_iv=14.70,
+        pe_ltp=198.60, pe_bid=198.65, pe_ask=198.85, pe_gamma=0.00081, pe_vega=13.2, pe_iv=14.70,
     )
     # 11.55pt SL drop (>= 8.0pt cap) must pass both with low capital (reference) and funded capital.
     ref_bracket = build_option_bracket(signal, [row], 149.38, TuningConfig())
@@ -739,7 +790,8 @@ def test_sl_too_tight_8pt_cap_boundary_on_high_premium():
     # drop = 0.50 * spot_sl_dist + 0.10 (spread) + 3.00 (noise) -> spot_sl_dist=9.8 => drop=8.00; 9.6 => 7.90
     row = make_row(
         strike=25650, delta=0.50, expiry_date='2026-12-08', underlying_spot=25650.0,
-        ce_ltp=200.0, ce_bid=199.90, ce_ask=200.0, ce_gamma=0.0, ce_iv=14.0,
+        ce_ltp=200.0, ce_bid=199.90, ce_ask=200.0, ce_gamma=0.0, ce_vega=13.2, ce_iv=14.0,
+        pe_ltp=200.0, pe_vega=13.2,
     )
     ok_sig = AresSignal(
         SetupType.OI_WALL_REJECTION, Direction.BULLISH, 25650.0,
@@ -757,7 +809,7 @@ def test_sl_too_tight_8pt_cap_boundary_on_high_premium():
 
 
 def test_expiry_option_sl_max_loss_pct_caps_0dte_drop_and_skips_stale_iv_surcharge():
-    """Live #702 scenario: EXPIRY_CONFIG drops stale-IV surcharge and caps SL drop at 25%."""
+    """Live #702 scenario: EXPIRY_CONFIG drops stale-IV surcharge and caps SL drop at 20%."""
     ist = timezone(timedelta(hours=5, minutes=30))
     signal = AresSignal(
         SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25991.65,
@@ -772,8 +824,8 @@ def test_expiry_option_sl_max_loss_pct_caps_0dte_drop_and_skips_stale_iv_surchar
     assert bracket.is_valid
     assert bracket.iv_feed_warning == 'IV_FEED_STALE'
     assert bracket.entry_limit == 41.0
-    # 25% of 41.00 = 10.25 -> SL capped at 30.75 (instead of 22.60 / 44.9% drop)
-    assert bracket.catastrophic_opt_sl == 30.75
+    # 20% of 41.00 = 8.20 -> SL capped at 32.80 (instead of 22.60 / 44.9% drop)
+    assert bracket.catastrophic_opt_sl == 32.80
     assert bracket.risk_loss_pts >= abs(-0.55742) * 16.0
 
     # Non-expiry profile still applies the +1.5 IV_FEED_STALE surcharge and has no % cap.
@@ -788,7 +840,7 @@ def test_expiry_option_sl_max_loss_pct_caps_0dte_drop_and_skips_stale_iv_surchar
 
 
 def test_expiry_profile_skips_stale_iv_surcharge_even_below_pct_cap():
-    """On EXPIRY_CONFIG when natural SL drop is under 25%, IV_FEED_STALE adds 0.0 pts."""
+    """On EXPIRY_CONFIG when natural SL drop is under 20%, IV_FEED_STALE adds 0.0 pts."""
     ist = timezone(timedelta(hours=5, minutes=30))
     signal = AresSignal(
         SetupType.OI_WALL_REJECTION, Direction.BULLISH, 26000.0,
@@ -802,8 +854,8 @@ def test_expiry_profile_skips_stale_iv_surcharge_even_below_pct_cap():
     bracket = build_option_bracket(signal, [row], 100000.0, EXPIRY_CONFIG)
     assert bracket.is_valid
     assert bracket.iv_feed_warning == 'IV_FEED_STALE'
-    # 0.50 * 16 + 1.0 (spread) + 2.0 (expiry noise, 0.0 stale IV) = 11.0 -> 89.0
-    assert bracket.catastrophic_opt_sl == 89.0
+    # 0.50 * 16 + 1.0 (spread) + 1.5 (expiry noise, 0.0 stale IV) = 10.5 -> 89.5
+    assert bracket.catastrophic_opt_sl == 89.5
 
 
 def test_expiry_sl_cap_respects_min_sl_floor_and_does_not_widen_tight_sl():
@@ -821,7 +873,7 @@ def test_expiry_sl_cap_respects_min_sl_floor_and_does_not_widen_tight_sl():
     bracket = build_option_bracket(signal, [low_prem_row], 100000.0, EXPIRY_CONFIG)
     assert bracket.is_valid
     assert bracket.entry_limit == 15.25
-    # 25% of 15.25 = 3.81 < 4.00 floor -> floored to 4.00 drop -> 11.25
+    # 20% of 15.25 = 3.05 < 4.00 floor -> floored to 4.00 drop -> 11.25
     assert bracket.catastrophic_opt_sl == 11.25
 
     # Tiny spot SL (4pt) on entry=100 must still fail SL_TOO_TIGHT, never widened by cap.

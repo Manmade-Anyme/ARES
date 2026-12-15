@@ -336,8 +336,9 @@ EXPIRY_CONFIG = TuningConfig(
     continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
 
-    # Option SL — tighter 0DTE noise buffer, no stale-IV surcharge, and 25% premium loss cap
-    option_sl_noise_buffer_pts=2.0,
+    # Option SL & sizing — tighter 0DTE noise buffer, 20% premium loss cap, and lower risk-per-trade
+    risk_per_trade_pct=2.5,
+    option_sl_noise_buffer_pts=1.5,
     option_sl_stale_iv_buffer_pts=0.0,
-    option_sl_max_loss_pct=0.25,
+    option_sl_max_loss_pct=0.20,
 )
