@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Unified Last-Point Real-Time IV & Option Responsiveness Gate (`TASK-20261215b`):**
+  - **Root cause (90-day empirical audit across `269` ARES trades, `2026-09-16`–`2026-12-15`)**: `85%+` of setups (`OI_WALL_REJECTION`, `TREND_CONTINUATION`, `EXHAUSTION_REVERSAL`, `TREND_EXPANSION_RECLAIM`) lacked falling-IV protection, and on `2026-12-15` (0DTE IV collapse `20.95% -> 12.86%`) spot moved favorably while options stalled or hit `OPTION_PREMIUM` stop-losses (`-59.30` opt pts across `6` trades). Across `105` post-reset live trades, `V2-CLEAN` + 1m flip guard blocks `13` losers vs `2` winners (`+80.4` opt pts saved; `4/6` blocked on `2026-12-15` saving `+38.55` opt pts), while allowing genuine 1m/3m IV rebounds (`60%` WR over 90 days) and strongly responsive options.
+  - **Changes**:
+    - `iv_option_gate.py`: Added `ContractHistoryTracker` (per-`(expiry, strike, CE/PE)` rolling ring buffer avoiding 50-pt ATM strike-switch skew artifacts) and `evaluate_iv_option_gate()` enforcing Pillar 1 (sustained 15m/vega bleed, deep session drop + active 1m drop, fake single-side skew flip, and genuine 1m/3m IV rebound override) and Pillar 2 (real-time option delta-capture & flat-spot bleed checks, plus `OPTION_RESPONSIVE_OVERRIDE`).
+    - `config_profiles.py`: Added `iv_option_gate_enabled = True` and threshold parameters to `TuningConfig`, with tighter 0DTE bleed thresholds (`iv_gate_vega_bleed_15m_pts = -2.0`, `iv_gate_flat_spot_bleed_pts = -2.5`) on `EXPIRY_CONFIG`.
+    - `engine.py` & `detectors/oi_wall_entry.py`: Fed `ContractHistoryTracker` on every tick and added the live hard-blocking gate as the final step after the R:R gate across all 7 setups. Vetoes suppress signals before emission (no Supabase trade/signal rows, no Discord/Telegram alerts, no cooldown consumed) and cancel delivered OI wall watches via `REJECTED_BY_IV_GATE`.
+    - `ml_signal/collector.py` & `main.py`: Recorded `iv_option_gate` outcome in `ml_collection.meta_features` on both passes and vetoes for zero-survivorship-bias auditing.
+  - **Tests**: Added `tests/unit/test_iv_option_gate.py` (`21 passed`, `97%` coverage on `iv_option_gate.py`) and updated `tests/unit/test_config_profiles.py`; `ruff check` clean; full suite `python3 -m pytest tests/ -q` passed (`3,070 passed, 9 warnings, 59 subtests passed`).
+
 - **Fix IV Diagnostic Clock Mismatch & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`):**
   - **Root cause (Supabase forensics across 99 live trades, `2026-11-12`–`2026-12-15`)**:
     1. **Dhan IV Clock Offset (`+5.65h`)**: Dhan's Black-Scholes `vega` reflects `T` to `~15:30–15:40 UTC` (`21:00–21:10 IST`) rather than `15:30 IST`. Using ARES's `15:40 IST` calendar clock in `_expected_move_diagnostics` produced `18/99` false `IV_FEED_STALE` warnings (`16/18` on 0DTE, including all 3 live trades on `2026-12-15`: `#736` `27.2%`, `#737` `33.9%`, `#738` `36.7%`).

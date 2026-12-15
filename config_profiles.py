@@ -195,6 +195,29 @@ class TuningConfig:
     # into observation-only alerts or suppressing them outright.
     min_rr_ratio: float = 1.0
 
+    # Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
+    # Evaluates same-strike IV velocity + 1m flip validation + real-time option
+    # delta-capture across all 7 setup types right before signal emission.
+    iv_option_gate_enabled: bool = True
+    iv_gate_sustained_15m_drop: float = -0.50
+    iv_gate_vega_bleed_15m_pts: float = -2.5
+    iv_gate_deep_session_drop_pct: float = -20.0
+    iv_gate_deep_session_1m_drop: float = -0.35
+    iv_gate_fake_flip_session_drop_pct: float = -15.0
+    iv_gate_fake_flip_15m_drop: float = -0.35
+    iv_gate_rebound_1m_override: float = 0.25
+    iv_gate_rebound_3m_override: float = 0.25
+    iv_gate_min_spot_move_pts: float = 6.0
+    iv_gate_min_delta_capture_ratio: float = 0.40
+    iv_gate_responsive_override_capture_ratio: float = 0.75
+    iv_gate_responsive_override_min_ltp_gain: float = 3.0
+    iv_gate_flat_spot_bleed_pts: float = -3.5
+    iv_gate_flat_spot_bleed_pct: float = -0.06
+    iv_gate_flat_spot_iv_drop_5m: float = -0.20
+    iv_gate_strike_band_pts: float = 300.0
+    iv_gate_history_maxlen: int = 45
+    iv_gate_sample_tolerance_seconds: int = 45
+
     # Cadence for tick-driven exit checks against the WebSocket feed between
     # the 60s REST poll cycles (TASK-173 audit item 18).
     tick_exit_check_interval_seconds: float = 2.0
@@ -341,4 +364,8 @@ EXPIRY_CONFIG = TuningConfig(
     option_sl_noise_buffer_pts=1.5,
     option_sl_stale_iv_buffer_pts=0.0,
     option_sl_max_loss_pct=0.20,
+
+    # IV & Option Responsiveness Gate — tighter 0DTE vega/premium bleed thresholds
+    iv_gate_vega_bleed_15m_pts=-2.0,
+    iv_gate_flat_spot_bleed_pts=-2.5,
 )
