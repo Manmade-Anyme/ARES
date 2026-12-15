@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-15 · Unified Last-Point Real-Time IV & Option Responsiveness Gate (`TASK-20261215b`)
+
+Live 0DTE trading on `2026-12-15` saw ATM IV fall sharply (`20.95% → 12.86%`) and all `6` generated trades hit `SL_HIT` (`-59.30` realized option pts), including `11:45` (`-12.15` opt at spot `-2.1`) and `11:55` (`-11.60` opt at spot `-8.8`) where spot moved favorably but premiums stalled under IV crush. A 90-day empirical audit (`2026-09-16`–`2026-12-15`, `269` ARES trades across `58` sessions) established:
+- **Same-strike tracking required:** Rolling ATM `iv_level` produces false `-1.3` IV drops whenever spot crosses a 50-pt strike boundary (`2026-12-14 11:55` `+22.75` opt win). Tracking `(expiry, strike, CE/PE)` removes strike-switch skew.
+- **90-day filter impact (`V2-CLEAN` + 1m flip guard):** In the live option era (`105` trades), blocks `13` losers vs `2` winners (`6.5:1` ratio, `+80.4` opt pts saved, `4/6` blocked on `2026-12-15` saving `+38.55` opt pts) while retaining `31/33` (`93.9%`) big spot winners (`>= +30` pts) over 90 days. Genuine 1m/3m IV flips (`60%` WR) pass via `IV_SUDDEN_REBOUND_OVERRIDE`, while fake single-side skew flips (`0%` opt WR) are vetoed.
+- **Changes**:
+  - `iv_option_gate.py`: Added `ContractHistoryTracker`, `IVOptionGateResult`, and `evaluate_iv_option_gate()` implementing Pillar 1 (sustained 15m/vega bleed, deep session drop + 1m crush, fake single-side flip via same-strike CE+PE average `d1_avg_iv`, sudden rebound override) and Pillar 2 (real-time option delta capture & flat-spot bleed checks, plus `OPTION_RESPONSIVE_OVERRIDE`).
+  - `config_profiles.py`: Added `iv_option_gate_enabled = True` and profile-tuned bleed defaults (`iv_gate_vega_bleed_15m_pts`, `iv_gate_flat_spot_bleed_pts`) to `TuningConfig` with tighter 0DTE overrides (`-2.0`, `-2.5`) on `EXPIRY_CONFIG`.
+  - `engine.py` & `detectors/oi_wall_entry.py`: Wired the live hard-blocking barrier right after R:R across all 7 setups; vetoes do not consume cooldown, roll back `IV_GATED_BREAKOUT` / `TREND_EXPANSION_*` daily detector locks, and cancel delivered OI wall watches via `REJECTED_BY_IV_GATE`.
+  - `ml_signal/collector.py` & `main.py`: Persisted `iv_option_gate` telemetry into `ml_collection.meta_features` on passes and vetoes.
+- **Verification**: `tests/unit/test_iv_option_gate.py` (`27 passed`, `97%` coverage on `iv_option_gate.py`), `tests/unit/test_config_profiles.py` (`48 passed` combined), `ruff check` clean, and `python3 -m pytest tests/ -q` (`3076 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-15 · Fix IV Diagnostic Clock & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`)
 
 Live expiry trading on `2026-12-15` (`#736`, `#737`, `#738`) surfaced recurring `⚠️ IV Diagnostic: IV_FEED_STALE` alerts and early exits before the displayed `option_sl` floor. Supabase forensics across all `99` post-reset trades (`2026-11-12`–`2026-12-15`) established:
