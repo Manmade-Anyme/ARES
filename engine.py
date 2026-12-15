@@ -135,6 +135,18 @@ class AresEngine:
         if decision.status in ("CONSUMED", "EXPIRED"):
             self.oi_wall_detector.release_terminal_wall(decision.wall_key)
 
+    def _release_suppressed_detector_quota(self, signal: AresSignal) -> None:
+        """Roll back daily detector trade counters when an engine gate vetoes emission."""
+        if signal.setup_type == SetupType.IV_GATED_BREAKOUT:
+            self.iv_breakout_detector.fired_today = False
+        elif signal.setup_type in (
+            SetupType.TREND_EXPANSION_RECLAIM,
+            SetupType.TREND_EXPANSION_BREAKOUT,
+        ):
+            self.trend_expansion_detector._trades_today = max(
+                0, self.trend_expansion_detector._trades_today - 1
+            )
+
     def _sync_oi_wall_interaction(self, decision: OIWallEntryDecision) -> None:
         """Keep detector priority informed of confirmed filter interaction state."""
         if decision.status in ("INTERACTED", "RETEST_READY", "QUALIFIED"):
@@ -208,8 +220,6 @@ class AresEngine:
                 spot=atm.spot_price if atm else candle.close,
                 full_chain=full_chain,
                 atm=atm,
-                strike_band_pts=getattr(settings, "iv_gate_strike_band_pts", 300.0),
-                maxlen=getattr(settings, "iv_gate_history_maxlen", 45),
             )
 
         # 2. Cooldown state measured against candle time so historical replays
@@ -430,6 +440,7 @@ class AresEngine:
                     ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_RR")
                     self._release_terminal_oi_wall(ack)
                     self._latest_oi_wall_context = ack.telemetry.to_dict()
+                self._release_suppressed_detector_quota(signal)
                 signal = None
 
         # 6a. Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
@@ -451,6 +462,7 @@ class AresEngine:
                     ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_IV_GATE")
                     self._release_terminal_oi_wall(ack)
                     self._latest_oi_wall_context = ack.telemetry.to_dict()
+                self._release_suppressed_detector_quota(signal)
                 signal = None
             else:
                 signal.market_context["iv_option_gate"] = gate_res.to_dict()

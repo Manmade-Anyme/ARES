@@ -195,6 +195,7 @@ class TestConfigProfilesIVGate:
         assert NON_EXPIRY_CONFIG.iv_gate_flat_spot_bleed_pts == -3.5
         assert EXPIRY_CONFIG.iv_gate_flat_spot_bleed_pts == -2.5
         assert not hasattr(TuningConfig(), "iv_option_gate_shadow_only")
+        assert not hasattr(TuningConfig(), "iv_gate_sustained_15m_drop")
 
 
 class TestPillar1IVVelocityAndFlips:
@@ -702,8 +703,155 @@ class TestEngineAndCollectorIntegration:
         assert tracker.sample_ago((EXPIRY_STR, 25900, "CE"), BASE_TS + timedelta(minutes=7), 1) is not None
         assert tracker.sample_ago(("", 29999, "CE"), BASE_TS + timedelta(minutes=7), 1) is None
 
-        # Empty-expiry lookup resolves when only dated expiry buffer exists
+        # Empty-expiry lookup resolves to nearest expiry deterministically
         dated_only = ContractHistoryTracker()
         dated_only.observe(BASE_TS, 25900.0, [_chain_row(25900, 25900.0)], atm=None)
         dated_only.observe(BASE_TS + timedelta(minutes=1), 25900.0, [_chain_row(25900, 25900.0)], atm=None)
         assert dated_only.sample_ago(("", 25900, "CE"), BASE_TS + timedelta(minutes=1), 1) is not None
+
+    def test_iv_gate_veto_rolls_back_iv_breakout_and_trend_expansion_daily_locks(self):
+        """Vetoed IV_GATED_BREAKOUT / TREND_EXPANSION_* must NOT burn daily detector locks."""
+        engine = AresEngine()
+        steps = []
+        for i in range(16):
+            iv = 17.0 - i * 0.08
+            steps.append({"spot": 25900.0, "ce_iv": iv, "pe_iv": iv, "ce_ltp": 90.0, "pe_ltp": 90.0})
+        _, _, ts = _feed_series(engine.iv_option_tracker, steps, start_ts=BASE_TS)
+
+        tick_ts = ts + timedelta(minutes=1)
+        crushed_chain = [_chain_row(25900, 25900.0, ce_iv=15.6, pe_iv=15.6, ce_ltp=88.0, pe_ltp=88.0)]
+        crushed_atm = _make_atm(25900.0, ce_iv=15.6, pe_iv=15.6, ce_ltp=88.0, pe_ltp=88.0)
+
+        engine.oi_wall_detector.update = MagicMock(return_value=None)
+        engine.oi_wall_filter.update = MagicMock(
+            return_value=OIWallEntryDecision(
+                status="NO_WALL", wall_key=None, decision_id=None, bias=None,
+                telemetry=_make_telemetry(None, "NO_WALL", "NO_WALL"),
+                trigger_price=None, retest_timestamp=None, rejection_reason=None, reference_price=None,
+            )
+        )
+        engine.breakout_detector.update = MagicMock(return_value=None)
+        engine.continuation_detector.update = MagicMock(return_value=None)
+
+        # 1. IV_GATED_BREAKOUT fired_today=True gets rolled back to False on IV-gate veto
+        iv_sig = _make_signal(Direction.BULLISH, SetupType.IV_GATED_BREAKOUT, spot=25900.0, ts=tick_ts)
+
+        def _fire_iv_bo(**_kwargs):
+            engine.iv_breakout_detector.fired_today = True
+            return iv_sig
+
+        engine.iv_breakout_detector.update = MagicMock(side_effect=_fire_iv_bo)
+        candle1 = OHLCVCandle(timestamp=tick_ts, open=25899.0, high=25902.0, low=25898.0, close=25900.0, volume=1000, vwap=25900.0)
+        with patch.object(settings, "iv_option_gate_enabled", True), patch.object(settings, "iv_breakout_enabled", True):
+            assert engine.tick(candle1, crushed_chain, crushed_atm, levels=[]) is None
+        assert engine.iv_breakout_detector.fired_today is False
+
+        # 2. TREND_EXPANSION_BREAKOUT _trades_today=1 gets rolled back to 0 on IV-gate veto
+        tick_ts2 = tick_ts + timedelta(minutes=1)
+        crushed_chain2 = [_chain_row(25900, 25900.0, ce_iv=15.4, pe_iv=15.4, ce_ltp=87.0, pe_ltp=87.0)]
+        crushed_atm2 = _make_atm(25900.0, ce_iv=15.4, pe_iv=15.4, ce_ltp=87.0, pe_ltp=87.0)
+        te_sig = _make_signal(Direction.BULLISH, SetupType.TREND_EXPANSION_BREAKOUT, spot=25900.0, ts=tick_ts2)
+
+        def _fire_te(**_kwargs):
+            engine.trend_expansion_detector._trades_today += 1
+            return te_sig
+
+        engine.iv_breakout_detector.update = MagicMock(return_value=None)
+        engine.trend_expansion_detector.update = MagicMock(side_effect=_fire_te)
+        candle2 = OHLCVCandle(timestamp=tick_ts2, open=25899.0, high=25902.0, low=25898.0, close=25900.0, volume=1000, vwap=25900.0)
+        with patch.object(settings, "iv_option_gate_enabled", True), patch.object(settings, "trend_expansion_enabled", True):
+            assert engine.tick(candle2, crushed_chain2, crushed_atm2, levels=[]) is None
+        assert engine.trend_expansion_detector._trades_today == 0
+
+    def test_same_strike_d1_avg_iv_immune_to_atm_strike_switch(self):
+        """Crossing 25875 makes ATM switch 25900 -> 25850; same-strike CE+PE avg confirms real rebound."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25885.0, "ce_iv": 20.0, "pe_iv": 20.0}]
+        for i in range(1, 15):
+            steps.append({
+                "spot": 25880.0,
+                "per_strike": {
+                    25900: {"ce_iv": 16.0, "pe_iv": 16.0, "pe_ltp": 95.0},
+                    25850: {"ce_iv": 13.0, "pe_iv": 13.0, "pe_ltp": 70.0},
+                },
+            })
+        # On final tick, spot drops to 25873 (ATM flips 25900 -> 25850), so rolling ATM avg falls 16.0 -> 13.5,
+        # YET on exact contract 25850 both CE (13.0 -> 13.4) and PE (13.0 -> 13.6) rose!
+        steps.append({
+            "spot": 25873.0,
+            "per_strike": {
+                25900: {"ce_iv": 16.0, "pe_iv": 16.0, "pe_ltp": 98.0},
+                25850: {"ce_iv": 13.4, "pe_iv": 13.6, "pe_ltp": 74.0},
+            },
+        })
+        chain, atm, ts = _feed_series(tracker, steps, strikes=(25850, 25900))
+        sig = _make_signal(Direction.BEARISH, SetupType.OI_WALL_REJECTION, spot=25873.0, ts=ts)
+        res = evaluate_iv_option_gate(sig, chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "IV_SUDDEN_REBOUND_OVERRIDE"
+        assert res.metrics["d1_avg_iv"] == pytest.approx(0.5)
+
+    def test_rebound_override_summary_formats_floats_and_none_cleanly(self):
+        """Summary strings must round floats cleanly and print N/A instead of None."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "ce_ltp": 110.0}]
+        for _ in range(14):
+            steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "ce_ltp": 65.0})
+        steps.append({"spot": 25902.0, "ce_iv": 15.35, "pe_iv": 15.35, "ce_ltp": 67.0})
+        chain, atm, ts = _feed_series(tracker, steps)
+        sig = _make_signal(Direction.BULLISH, spot=25902.0, ts=ts)
+        res = evaluate_iv_option_gate(sig, chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.reason_code == "IV_SUDDEN_REBOUND_OVERRIDE"
+        assert "0.349999" not in res.summary
+        assert "None" not in res.summary
+        assert "d1=+0.35" in res.summary
+
+        # When 3m snapshot is absent (only 0m, 1m, 2m exist), d3 prints N/A cleanly
+        t2 = ContractHistoryTracker()
+        short_steps = [
+            {"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "ce_ltp": 100.0},
+            {"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "ce_ltp": 70.0},
+            {"spot": 25902.0, "ce_iv": 15.40, "pe_iv": 15.40, "ce_ltp": 72.0},
+        ]
+        c2, a2, ts2 = _feed_series(t2, short_steps)
+        res2 = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25902.0, ts=ts2), c2, a2, t2, EXPIRY_CONFIG)
+        assert res2.reason_code == "IV_SUDDEN_REBOUND_OVERRIDE"
+        assert "d3=N/A" in res2.summary
+        assert "None" not in res2.summary
+
+    def test_multi_expiry_chain_uses_nearest_expiry_for_avg_iv_and_fallback_lookup(self):
+        """Multi-expiry full_chain never blends monthly IV into session ATM avg or fallback lookup."""
+        tracker = ContractHistoryTracker()
+        far_exp = "2026-12-29"
+        for i in range(2):
+            ts = BASE_TS + timedelta(minutes=i)
+            chain = [
+                _chain_row(25900, 25900.0, ce_iv=14.0, pe_iv=14.0, expiry=EXPIRY_STR),
+                _chain_row(25900, 25900.0, ce_iv=28.0, pe_iv=28.0, expiry=far_exp),
+            ]
+            tracker.observe(ts, 25900.0, chain, atm=None)
+        assert tracker.latest_atm_avg_iv() == pytest.approx(14.0)
+        snap = tracker.sample_ago(("", 25900, "CE"), BASE_TS + timedelta(minutes=1), 1)
+        assert snap is not None
+        assert snap.iv == pytest.approx(14.0)
+
+    def test_engine_observes_iv_tracker_during_opening_filter_and_cooldown(self):
+        """iv_option_tracker continues recording during pre-09:30 and cooldown early returns."""
+        engine = AresEngine()
+        early_ts = datetime(2026, 12, 15, 9, 20, tzinfo=IST)
+        c_early = OHLCVCandle(timestamp=early_ts, open=25900.0, high=25905.0, low=25895.0, close=25900.0, volume=1000, vwap=25900.0)
+        chain = [_chain_row(25900, 25900.0, ce_iv=18.0, pe_iv=18.0)]
+        atm = _make_atm(25900.0, ce_iv=18.0, pe_iv=18.0)
+
+        assert engine.tick(c_early, chain, atm, levels=[]) is None
+        assert engine.iv_option_tracker.latest_snapshot((EXPIRY_STR, 25900, "CE")) is not None
+
+        # During active cooldown
+        cd_ts = BASE_TS + timedelta(minutes=1)
+        engine.last_signal_time = BASE_TS
+        c_cd = OHLCVCandle(timestamp=cd_ts, open=25900.0, high=25905.0, low=25895.0, close=25900.0, volume=1000, vwap=25900.0)
+        chain_cd = [_chain_row(25900, 25900.0, ce_iv=17.5, pe_iv=17.5)]
+        atm_cd = _make_atm(25900.0, ce_iv=17.5, pe_iv=17.5)
+        assert engine.tick(c_cd, chain_cd, atm_cd, levels=[]) is None
+        latest = engine.iv_option_tracker.latest_snapshot((EXPIRY_STR, 25900, "CE"))
+        assert latest is not None and latest.iv == pytest.approx(17.5)
