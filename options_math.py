@@ -4,6 +4,7 @@ import math
 from dataclasses import asdict, replace
 from datetime import date, datetime, time, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP, ROUND_FLOOR
+from statistics import NormalDist
 from typing import Any, Iterable, Optional, Tuple
 
 from config import settings
@@ -13,6 +14,7 @@ from models import AresSignal, OptionGreeks, OptionOrderBracket
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CAPITAL_SIZING_REJECTIONS = frozenset({'NO_AVAILABLE_CAPITAL', 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'})
+_STANDARD_NORMAL = NormalDist()
 
 
 def _finite(value: Any) -> bool:
@@ -217,8 +219,20 @@ def _straddle_expected_move(full_chain: list, spot: float, expiry: str) -> Optio
     return expected if math.isfinite(expected) else None
 
 
+def _vega_implied_sqrt_t(spot: float, vega: Any, delta: Any) -> Optional[float]:
+    """Derive sqrt(T) from ATM Black-Scholes vega and delta to match broker clock."""
+    if not (_finite(spot) and spot > 0 and _finite(vega) and vega > 0
+            and _finite(delta) and 0.01 < abs(delta) < 0.99):
+        return None
+    pdf = _STANDARD_NORMAL.pdf(_STANDARD_NORMAL.inv_cdf(abs(delta)))
+    if pdf <= 0:
+        return None
+    sqrt_t = (vega * 100.0) / (spot * pdf)
+    return sqrt_t if _finite(sqrt_t) and sqrt_t > 0 else None
+
+
 def _expected_move_diagnostics(signal: AresSignal, full_chain: list) -> dict:
-    """Diagnostic only: IV uses calendar time to the expiry close, never a pricing fallback."""
+    """Diagnostic only: derives sqrt(T) from ATM vega/delta, falling back to calendar time."""
     if not isinstance(full_chain, list):
         return {}
     timestamp = signal.timestamp
@@ -240,8 +254,13 @@ def _expected_move_diagnostics(signal: AresSignal, full_chain: list) -> dict:
     seconds = (datetime.combine(expiry, time(15, 40), tzinfo=IST) - timestamp).total_seconds()
     side = 'ce' if signal.direction.value == 'BULLISH' else 'pe'
     iv = atm.get(f'{side}_iv')
-    iv_move = (spot * (iv / 100) * math.sqrt(seconds / (365 * 86400))
-               if _finite(iv) and iv > 0 and seconds > 0 else None)
+    if _finite(iv) and iv > 0 and seconds > 0:
+        sqrt_t = _vega_implied_sqrt_t(spot, atm.get(f'{side}_vega'), atm.get(f'{side}_delta'))
+        if sqrt_t is None:
+            sqrt_t = math.sqrt(seconds / (365 * 86400))
+        iv_move = spot * (iv / 100) * sqrt_t
+    else:
+        iv_move = None
     if iv_move is not None and not _finite(iv_move):
         iv_move = None
     warning = ('IV_FEED_STALE' if straddle and iv_move is not None

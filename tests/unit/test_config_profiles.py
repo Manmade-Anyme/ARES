@@ -65,13 +65,17 @@ class TestTuningConfig:
         assert EXPIRY_CONFIG.continuation_resume_volume_ratio == 1.2
         assert EXPIRY_CONFIG.continuation_pullback_max_candles == 8
         assert EXPIRY_CONFIG.level_scan_range == 400.0
-        assert EXPIRY_CONFIG.option_sl_noise_buffer_pts == 2.0
+        assert EXPIRY_CONFIG.option_sl_noise_buffer_pts == 1.5
         assert EXPIRY_CONFIG.option_sl_stale_iv_buffer_pts == 0.0
-        assert EXPIRY_CONFIG.option_sl_max_loss_pct == 0.25
+        assert EXPIRY_CONFIG.option_sl_max_loss_pct == 0.20
+        assert EXPIRY_CONFIG.risk_per_trade_pct == 2.5
         assert NON_EXPIRY_CONFIG.option_sl_noise_buffer_pts == 3.0
         assert NON_EXPIRY_CONFIG.option_sl_stale_iv_buffer_pts == 1.5
         assert NON_EXPIRY_CONFIG.option_sl_max_loss_pct is None
-        assert EXPIRY_CONFIG.per_type_levels["EXHAUSTION_REVERSAL"].stop_pts == 18.0
+        assert NON_EXPIRY_CONFIG.risk_per_trade_pct == 4.0
+        for setup_key in ("EXHAUSTION_REVERSAL", "TREND_CONTINUATION", "OI_WALL_REJECTION",
+                          "FAILED_BREAKOUT", "IV_GATED_BREAKOUT"):
+            assert EXPIRY_CONFIG.per_type_levels[setup_key].stop_pts == 14.0
         assert EXPIRY_CONFIG.exhaustion_min_extension_pts == 30.0
         assert EXPIRY_CONFIG.exhaustion_min_wick_ratio == 0.30
         assert EXPIRY_CONFIG.exhaustion_min_score == 2
@@ -145,6 +149,8 @@ class TestTuningConfig:
             "continuation_regime_min_candles",
             "continuation_pullback_vwap_pts",
             "continuation_pullback_max_candles",
+            "per_type_levels",
+            "risk_per_trade_pct",
             "option_sl_noise_buffer_pts",
             "option_sl_stale_iv_buffer_pts",
             "option_sl_max_loss_pct",

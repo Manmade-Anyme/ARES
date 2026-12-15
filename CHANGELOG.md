@@ -4,6 +4,16 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Fix IV Diagnostic Clock Mismatch & Tighten Expiry SL/Risk Controls (`TASK-20261215a`):**
+  - **Root cause (Supabase forensics across 99 live trades, `2026-11-12`–`2026-12-15`)**:
+    1. **Dhan IV Clock Offset (`+5.65h`)**: Dhan's Black-Scholes `vega` reflects `T` to `~15:30–15:40 UTC` (`21:00–21:10 IST`) rather than `15:30 IST`. Using ARES's `15:40 IST` calendar clock in `_expected_move_diagnostics` produced `18/99` false `IV_FEED_STALE` warnings (`16/18` on 0DTE, including all 3 live trades on `2026-12-15`: `#736` `27.2%`, `#737` `33.9%`, `#738` `36.7%`).
+    2. **Dual-Layer SL Clarity & 0DTE Loss Control**: On `2026-12-15` (`#736`, `#737`, `#738`), Layer 1 (`SPOT_INDEX`) triggered before Layer 2 (`catastrophic_opt_sl`), saving `2.80–4.85 pts` per trade, while Discord's `🛑 Stop Loss` field omitted the Spot SL reference. Pre-T1 MAE audit across all 18 historical 0DTE trades (`2026-11-17`–`2026-12-15`) showed `9/10` winners had pre-T1 Spot MAE `<= 12.5 pts` and Option MAE `<= 8.3%`, whereas `16/18 pt` Spot SL + `25%` option cap allowed unnecessary drawdown on losing expiry trades.
+  - **Changes**:
+    - `options_math.py`: Added `_vega_implied_sqrt_t` (`NormalDist` inverse CDF on ATM `vega` + `delta`) in `_expected_move_diagnostics` with fallback to fractional calendar time to `15:40 IST` when `vega`/`delta` is missing or out of `(0.01, 0.99)`. Reduces historical false `IV_FEED_STALE` warnings from `18/99` to `1/99` (`#704` at `15:15`) and drops `#736`/`#737`/`#738` divergence to `2.2%`/`5.2%`/`6.7%` while still catching genuinely stale IV.
+    - `config_profiles.py`: Added `_PER_TYPE_LEVELS_EXPIRY` (`14.0 pt` Spot SL across all 5 setups; T1/T2fb unchanged) and updated `EXPIRY_CONFIG` (`risk_per_trade_pct = 2.5`, `option_sl_noise_buffer_pts = 1.5`, `option_sl_stale_iv_buffer_pts = 0.0`, `option_sl_max_loss_pct = 0.20`); `NON_EXPIRY_CONFIG` remains unchanged.
+    - `alerts.py`: Updated Discord `_option_bracket_fields` `"🛑 Stop Loss"` label to `₹ <floor> (Floor | Spot: <synthetic_spot_sl>)` so both SL layers are visible in Discord.
+  - **Tests**: Updated `tests/unit/test_options_math.py`, `tests/unit/test_config_profiles.py`, `tests/unit/test_per_type_levels.py`, `tests/unit/test_task20261201_production_forensics.py`, `tests/unit/test_options_alert_reporting.py`, and `tests/unit/test_task073_entry_regressions.py` (added live `#736`/`#738` replay, stale-IV check, and boundary fallbacks). `ruff check` clean on changed files (`364 passed` in targeted suites); full suite `python3 -m pytest tests/ -q` passed (`3,049 passed, 9 warnings, 59 subtests passed`).
+
 - **Train Offline ML on Post-Reset Supabase Trades Only (`TASK-20261214f`):**
   - **Root cause**: Mixing pre-reset (`2026-08-03`–`2026-11-12`) backups with post-reset Supabase trades reflected older strategy regimes, while post-reset data (`97` closed trades from `2026-11-12` onward) produced `0` evaluable CV folds under `WalkForwardPurgedCV(..., min_train_samples=100)`.
   - **Changes**:

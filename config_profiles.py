@@ -73,6 +73,15 @@ _PER_TYPE_LEVELS_DEFAULT = {
     "IV_GATED_BREAKOUT":   SetupLevels(18.0, 30.0, 70.0),
 }
 
+# Tighter expiry-day spot stops (TASK-20261215a) from 0DTE pre-T1 MAE audit.
+_PER_TYPE_LEVELS_EXPIRY = {
+    "EXHAUSTION_REVERSAL": SetupLevels(14.0, 24.0, 45.0),
+    "TREND_CONTINUATION":  SetupLevels(14.0, 22.0, 55.0),
+    "OI_WALL_REJECTION":   SetupLevels(14.0, 25.0, 40.0),
+    "FAILED_BREAKOUT":     SetupLevels(14.0, 22.0, 55.0),
+    "IV_GATED_BREAKOUT":   SetupLevels(14.0, 30.0, 70.0),
+}
+
 
 @dataclass
 class TuningConfig:
@@ -336,8 +345,10 @@ EXPIRY_CONFIG = TuningConfig(
     continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
 
-    # Option SL — tighter 0DTE noise buffer, no stale-IV surcharge, and 25% premium loss cap
-    option_sl_noise_buffer_pts=2.0,
+    # Per-setup levels & sizing — tighter 0DTE spot SL, lower risk-per-trade, and 20% premium loss cap
+    per_type_levels=dict(_PER_TYPE_LEVELS_EXPIRY),
+    risk_per_trade_pct=2.5,
+    option_sl_noise_buffer_pts=1.5,
     option_sl_stale_iv_buffer_pts=0.0,
-    option_sl_max_loss_pct=0.25,
+    option_sl_max_loss_pct=0.20,
 )
