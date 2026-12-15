@@ -373,7 +373,7 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
     ist = timezone(timedelta(hours=5, minutes=30))
     sig_736 = AresSignal(
         SetupType.OI_WALL_REJECTION, Direction.BEARISH, 25838.5,
-        25852.5, 25813.5, 25798.5, 'MEDIUM', [],
+        25854.5, 25813.5, 25798.5, 'MEDIUM', [],
         datetime(2026, 12, 15, 9, 57, tzinfo=ist), 25850, 'PE',
     )
     row_736 = make_row(
@@ -389,7 +389,7 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
 
     sig_738 = AresSignal(
         SetupType.EXHAUSTION_REVERSAL, Direction.BULLISH, 25857.4,
-        25843.4, 25881.4, 25902.4, 'MEDIUM', [],
+        25839.4, 25881.4, 25902.4, 'MEDIUM', [],
         datetime(2026, 12, 15, 10, 57, tzinfo=ist), 25850, 'CE',
     )
     row_738 = make_row(

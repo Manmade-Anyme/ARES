@@ -14,7 +14,7 @@ from datetime import datetime
 import pytest
 
 from models import AresSignal, SetupType, Direction, ResistanceLevel
-from config_profiles import TuningConfig, SetupLevels, _PER_TYPE_LEVELS_DEFAULT, _PER_TYPE_LEVELS_EXPIRY
+from config_profiles import TuningConfig, SetupLevels, _PER_TYPE_LEVELS_DEFAULT
 from engine import apply_per_type_levels
 
 
@@ -171,18 +171,12 @@ def test_default_table_matches_approved_values():
 
 def test_both_profiles_carry_all_setup_types():
     from config_profiles import NON_EXPIRY_CONFIG, EXPIRY_CONFIG
-    assert set(NON_EXPIRY_CONFIG.per_type_levels) == set(APPROVED)
-    for key, (sl, t1, t2) in APPROVED.items():
-        lv = NON_EXPIRY_CONFIG.per_type_levels[key]
-        assert isinstance(lv, SetupLevels)
-        assert (lv.stop_pts, lv.target_1_pts, lv.target_2_fallback_pts) == (sl, t1, t2)
-
-    assert set(EXPIRY_CONFIG.per_type_levels) == set(APPROVED)
-    for key, (_sl, t1, t2) in APPROVED.items():
-        lv = EXPIRY_CONFIG.per_type_levels[key]
-        assert isinstance(lv, SetupLevels)
-        assert lv == _PER_TYPE_LEVELS_EXPIRY[key]
-        assert (lv.stop_pts, lv.target_1_pts, lv.target_2_fallback_pts) == (14.0, t1, t2)
+    for profile in (NON_EXPIRY_CONFIG, EXPIRY_CONFIG):
+        assert set(profile.per_type_levels) == set(APPROVED)
+        for key, (sl, t1, t2) in APPROVED.items():
+            lv = profile.per_type_levels[key]
+            assert isinstance(lv, SetupLevels)
+            assert (lv.stop_pts, lv.target_1_pts, lv.target_2_fallback_pts) == (sl, t1, t2)
 
 
 # ── TASK-20261207b: Minimum T1→T2 structural clearance ─────────────────────────
