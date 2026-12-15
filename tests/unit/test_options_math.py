@@ -383,6 +383,8 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
     )
     bracket_736 = build_option_bracket(sig_736, [row_736], 54918.36, EXPIRY_CONFIG)
     assert bracket_736.is_valid
+    assert bracket_736.lots == 2
+    assert bracket_736.catastrophic_opt_sl == 66.50
     assert bracket_736.iv_feed_warning is None
     assert bracket_736.expected_move_straddle == pytest.approx(180.3125)
     assert abs(bracket_736.expected_move_iv - bracket_736.expected_move_straddle) / bracket_736.expected_move_straddle <= 0.10
@@ -399,6 +401,8 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
     )
     bracket_738 = build_option_bracket(sig_738, [row_738], 52804.29, EXPIRY_CONFIG)
     assert bracket_738.is_valid
+    assert bracket_738.lots == 1
+    assert bracket_738.catastrophic_opt_sl == 44.25
     assert bracket_738.iv_feed_warning is None
     assert bracket_738.expected_move_straddle == pytest.approx(139.25)
     assert abs(bracket_738.expected_move_iv - bracket_738.expected_move_straddle) / bracket_738.expected_move_straddle <= 0.10
@@ -417,9 +421,9 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
 
 def test_diagnostic_timezone_conversion_preserves_same_instant():
     signal = make_signal()
-    naive = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
+    naive = build_option_bracket(signal, [make_row(ce_vega=0.0)], 100000, TuningConfig())
     signal.timestamp = signal.timestamp.replace(tzinfo=timezone(timedelta(hours=5, minutes=30))).astimezone(timezone.utc)
-    aware = build_option_bracket(signal, [make_row()], 100000, TuningConfig())
+    aware = build_option_bracket(signal, [make_row(ce_vega=0.0)], 100000, TuningConfig())
     assert aware.expected_move_iv == naive.expected_move_iv
 
 

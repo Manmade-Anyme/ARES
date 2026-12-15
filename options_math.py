@@ -225,8 +225,6 @@ def _vega_implied_sqrt_t(spot: float, vega: Any, delta: Any) -> Optional[float]:
             and _finite(delta) and 0.01 < abs(delta) < 0.99):
         return None
     pdf = _STANDARD_NORMAL.pdf(_STANDARD_NORMAL.inv_cdf(abs(delta)))
-    if pdf <= 0:
-        return None
     sqrt_t = (vega * 100.0) / (spot * pdf)
     return sqrt_t if _finite(sqrt_t) and sqrt_t > 0 else None
 
