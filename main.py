@@ -1763,6 +1763,7 @@ async def run(shutdown_started=None):
                         getattr(signal, "trade_binding_status", "UNRESOLVED")
                         if signal else "NOT_APPLICABLE"
                     ),
+                    iv_gate_result=engine.latest_iv_gate_result,
                 )
 
                 # Update active trades with new spot price. Candle high/low enable

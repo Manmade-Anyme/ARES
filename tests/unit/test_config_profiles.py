@@ -151,6 +151,8 @@ class TestTuningConfig:
             "option_sl_noise_buffer_pts",
             "option_sl_stale_iv_buffer_pts",
             "option_sl_max_loss_pct",
+            "iv_gate_vega_bleed_15m_pts",
+            "iv_gate_flat_spot_bleed_pts",
         }
         base = TuningConfig()
         actual_divergences = {
