@@ -11,7 +11,7 @@ All notable changes to the ARES trading system will be documented in this file.
     - `config_profiles.py`: Added `iv_option_gate_enabled = True` and profile-tuned bleed parameters (`iv_gate_vega_bleed_15m_pts`, `iv_gate_flat_spot_bleed_pts`) to `TuningConfig`, with tighter 0DTE defaults (`-2.0`, `-2.5`) on `EXPIRY_CONFIG`.
     - `engine.py` & `detectors/oi_wall_entry.py`: Fed `ContractHistoryTracker` on every tick and added the live hard-blocking gate as the final step after the R:R gate across all 7 setups. Vetoes suppress signals before emission (no Supabase trade/signal rows, no Discord/Telegram alerts, no cooldown consumed), roll back `IV_GATED_BREAKOUT` / `TREND_EXPANSION_*` daily detector locks, and cancel delivered OI wall watches via `REJECTED_BY_IV_GATE`.
     - `ml_signal/collector.py` & `main.py`: Recorded `iv_option_gate` outcome in `ml_collection.meta_features` on both passes and vetoes for zero-survivorship-bias auditing.
-  - **Tests**: Added `tests/unit/test_iv_option_gate.py` (`26 passed`, `96%` coverage on `iv_option_gate.py`) and updated `tests/unit/test_config_profiles.py` (`47 passed` combined); `ruff check` clean; full suite `python3 -m pytest tests/ -q` passed (`3,075 passed, 9 warnings, 59 subtests passed`).
+  - **Tests**: Added `tests/unit/test_iv_option_gate.py` (`27 passed`, `97%` coverage on `iv_option_gate.py`) and updated `tests/unit/test_config_profiles.py` (`48 passed` combined); `ruff check` clean; full suite `python3 -m pytest tests/ -q` passed (`3,076 passed, 9 warnings, 59 subtests passed`).
 
 - **Fix IV Diagnostic Clock Mismatch & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`):**
   - **Root cause (Supabase forensics across 99 live trades, `2026-11-12`–`2026-12-15`)**:

@@ -13,6 +13,7 @@ from engine import AresEngine
 from iv_option_gate import (
     ContractHistoryTracker,
     IVOptionGateResult,
+    _same_strike_pair_ivs,
     evaluate_iv_option_gate,
 )
 from ml_signal.collector import MLCollector
@@ -855,3 +856,32 @@ class TestEngineAndCollectorIntegration:
         assert engine.tick(c_cd, chain_cd, atm_cd, levels=[]) is None
         latest = engine.iv_option_tracker.latest_snapshot((EXPIRY_STR, 25900, "CE"))
         assert latest is not None and latest.iv == pytest.approx(17.5)
+
+    def test_same_strike_pair_ignores_stale_opposite_side_snapshot_on_missing_quote(self):
+        """Missing PE quote on flip tick must not recycle t-1m PE snapshot as current IV."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0}]
+        for _ in range(15):
+            steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "ce_ltp": 80.0, "pe_ltp": 80.0})
+        _, _, prev_ts = _feed_series(tracker, steps, strikes=(25900,))
+
+        ts = prev_ts + timedelta(minutes=1)
+        chain_missing_pe = [_chain_row(25900, 25900.0, ce_iv=15.4, ce_ltp=82.0, pe_iv=0.0, pe_ltp=0.0)]
+        atm_falling = _make_atm(25900.0, strike=25950, ce_iv=14.6, pe_iv=14.6, ce_ltp=78.0, pe_ltp=78.0)
+        tracker.observe(ts, 25900.0, chain_missing_pe, atm=atm_falling)
+
+        ce_pair, pe_pair = _same_strike_pair_ivs(EXPIRY_STR, 25900, ts, chain_missing_pe, atm_falling, tracker)
+        assert ce_pair == pytest.approx(15.4)
+        assert pe_pair is None  # t-1m snapshot was NOT recycled as current tick
+
+        sig = _make_signal(Direction.BULLISH, spot=25900.0, ts=ts)
+        res = evaluate_iv_option_gate(sig, chain_missing_pe, atm_falling, tracker, EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.reason_code == "FAKE_SINGLE_SIDE_IV_FLIP"
+        assert res.metrics["d1_avg_iv"] < 0.0
+
+        # Current-tick same-timestamp fallback via ATM observe() still resolves cleanly.
+        t_atm = ContractHistoryTracker()
+        ts_now = BASE_TS + timedelta(minutes=5)
+        t_atm.observe(ts_now, 25900.0, [], atm=_make_atm(25900.0, ce_iv=15.2, pe_iv=15.8))
+        assert _same_strike_pair_ivs("", 25900, ts_now, [], None, t_atm) == pytest.approx((15.2, 15.8))

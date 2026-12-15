@@ -12,7 +12,7 @@ Live 0DTE trading on `2026-12-15` saw ATM IV fall sharply (`20.95% → 12.86%`) 
   - `config_profiles.py`: Added `iv_option_gate_enabled = True` and profile-tuned bleed defaults (`iv_gate_vega_bleed_15m_pts`, `iv_gate_flat_spot_bleed_pts`) to `TuningConfig` with tighter 0DTE overrides (`-2.0`, `-2.5`) on `EXPIRY_CONFIG`.
   - `engine.py` & `detectors/oi_wall_entry.py`: Wired the live hard-blocking barrier right after R:R across all 7 setups; vetoes do not consume cooldown, roll back `IV_GATED_BREAKOUT` / `TREND_EXPANSION_*` daily detector locks, and cancel delivered OI wall watches via `REJECTED_BY_IV_GATE`.
   - `ml_signal/collector.py` & `main.py`: Persisted `iv_option_gate` telemetry into `ml_collection.meta_features` on passes and vetoes.
-- **Verification**: `tests/unit/test_iv_option_gate.py` (`26 passed`, `96%` coverage on `iv_option_gate.py`), `tests/unit/test_config_profiles.py` (`47 passed` combined), `ruff check` clean, and `python3 -m pytest tests/ -q` (`3075 passed, 9 warnings, 59 subtests passed`).
+- **Verification**: `tests/unit/test_iv_option_gate.py` (`27 passed`, `97%` coverage on `iv_option_gate.py`), `tests/unit/test_config_profiles.py` (`48 passed` combined), `ruff check` clean, and `python3 -m pytest tests/ -q` (`3076 passed, 9 warnings, 59 subtests passed`).
 
 ## 2026-12-15 · Fix IV Diagnostic Clock & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`)
 

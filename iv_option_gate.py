@@ -88,6 +88,34 @@ def _closest_prior(
     return best_entry
 
 
+def _make_snapshot(
+    ts: datetime,
+    raw_spot: Any,
+    raw_ltp: Any,
+    raw_iv: Any,
+    raw_delta: Any,
+    raw_vega: Any,
+) -> Optional[ContractSnapshot]:
+    """Build a normalized ContractSnapshot or return None when required fields are invalid."""
+    spot = _safe_pos_float(raw_spot)
+    ltp = _safe_pos_float(raw_ltp)
+    iv = _safe_pos_float(raw_iv)
+    if spot is None or ltp is None or iv is None:
+        return None
+    delta = _safe_float(raw_delta)
+    vega = _safe_float(raw_vega)
+    if vega is not None and vega < 0.0:
+        vega = None
+    return ContractSnapshot(
+        timestamp=ts,
+        spot=spot,
+        ltp=ltp,
+        iv=iv,
+        delta=delta,
+        vega=vega,
+    )
+
+
 @dataclass(frozen=True)
 class ContractSnapshot:
     """Point-in-time option contract quote and Greeks for a single strike/side."""
@@ -201,22 +229,16 @@ class ContractHistoryTracker:
                 atm_candidates.append((expiry, abs(strike - row_spot), ce_iv, pe_iv))
 
             for side_lower, side_upper in (("ce", "CE"), ("pe", "PE")):
-                iv = _safe_pos_float(row.get(f"{side_lower}_iv"))
-                ltp = _safe_pos_float(row.get(f"{side_lower}_ltp"))
-                if iv is None or ltp is None or row_spot is None:
-                    continue
-                delta = _safe_float(row.get(f"{side_lower}_delta"))
-                vega = _safe_float(row.get(f"{side_lower}_vega"))
-                if vega is not None and vega < 0.0:
-                    vega = None
-                snap = ContractSnapshot(
-                    timestamp=ts,
-                    spot=row_spot,
-                    ltp=ltp,
-                    iv=iv,
-                    delta=delta,
-                    vega=vega,
+                snap = _make_snapshot(
+                    ts,
+                    row_spot,
+                    row.get(f"{side_lower}_ltp"),
+                    row.get(f"{side_lower}_iv"),
+                    row.get(f"{side_lower}_delta"),
+                    row.get(f"{side_lower}_vega"),
                 )
+                if snap is None:
+                    continue
                 self._append_contract_snapshot((expiry, strike, side_upper), snap, maxlen)
                 observed_any_from_chain = True
 
@@ -228,17 +250,18 @@ class ContractHistoryTracker:
                 if opt_row is None:
                     continue
                 k_val = _safe_pos_float(getattr(opt_row, "strike", None))
-                iv = _safe_pos_float(getattr(opt_row, "iv", None))
-                ltp = _safe_pos_float(getattr(opt_row, "ltp", None))
-                if k_val is None or iv is None or ltp is None:
+                if k_val is None:
                     continue
-                delta = _safe_float(getattr(opt_row, "delta", None))
-                vega = _safe_float(getattr(opt_row, "vega", None))
-                if vega is not None and vega < 0.0:
-                    vega = None
-                snap = ContractSnapshot(
-                    timestamp=ts, spot=spot_val, ltp=ltp, iv=iv, delta=delta, vega=vega,
+                snap = _make_snapshot(
+                    ts,
+                    spot_val,
+                    getattr(opt_row, "ltp", None),
+                    getattr(opt_row, "iv", None),
+                    getattr(opt_row, "delta", None),
+                    getattr(opt_row, "vega", None),
                 )
+                if snap is None:
+                    continue
                 self._append_contract_snapshot(("", int(k_val), side_upper), snap, maxlen)
 
         avg_iv = _combine_ce_pe_iv(atm_ce_iv, atm_pe_iv)
@@ -372,11 +395,12 @@ def _combine_ce_pe_iv(ce_iv: Optional[float], pe_iv: Optional[float]) -> Optiona
 def _same_strike_pair_ivs(
     expiry: str,
     strike: int,
+    ts: datetime,
     full_chain: Optional[Sequence[dict[str, Any]]],
     atm: Any,
     tracker: ContractHistoryTracker,
 ) -> tuple[Optional[float], Optional[float]]:
-    """Read current CE and PE IV for the exact `(expiry, strike)` contract pair."""
+    """Read current-tick CE and PE IV for the exact `(expiry, strike)` contract pair."""
     ce_iv: Optional[float] = None
     pe_iv: Optional[float] = None
     for row in full_chain or ():
@@ -408,10 +432,10 @@ def _same_strike_pair_ivs(
 
     if ce_iv is None:
         snap = tracker.latest_snapshot((expiry, strike, "CE"))
-        ce_iv = snap.iv if snap is not None else None
+        ce_iv = snap.iv if (snap is not None and snap.timestamp == ts) else None
     if pe_iv is None:
         snap = tracker.latest_snapshot((expiry, strike, "PE"))
-        pe_iv = snap.iv if snap is not None else None
+        pe_iv = snap.iv if (snap is not None and snap.timestamp == ts) else None
     return ce_iv, pe_iv
 
 
@@ -623,7 +647,7 @@ def evaluate_iv_option_gate(
     session_drop_pct = tracker.session_drop_pct(current_avg_iv)
 
     # Prefer same-strike CE+PE average 1m delta so 50-pt ATM switches never fake a skew drop.
-    pair_ce_now, pair_pe_now = _same_strike_pair_ivs(expiry, strike, full_chain, atm, tracker)
+    pair_ce_now, pair_pe_now = _same_strike_pair_ivs(expiry, strike, ts, full_chain, atm, tracker)
     pair_ce_1m = tracker.sample_ago((expiry, strike, "CE"), ts, 1)
     pair_pe_1m = tracker.sample_ago((expiry, strike, "PE"), ts, 1)
     if (
@@ -688,10 +712,7 @@ def evaluate_iv_option_gate(
             (session_drop_pct is not None and session_drop_pct <= FAKE_FLIP_SESSION_DROP_PCT)
             or (tr15_iv is not None and tr15_iv <= FAKE_FLIP_15M_DROP)
         )
-        and d1_iv is not None
-        and d1_iv > 0.0
-        and d1_avg_iv is not None
-        and d1_avg_iv <= 0.0
+        and fake_skew_bar
     )
     iv_crushing = (not iv_rebounding) and (
         sustained_bleed or deep_session_crush or fake_single_side_flip
