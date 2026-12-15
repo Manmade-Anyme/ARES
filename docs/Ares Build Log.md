@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-15 · Fix IV Diagnostic Clock & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`)
+
+Live expiry trading on `2026-12-15` (`#736`, `#737`, `#738`) surfaced recurring `⚠️ IV Diagnostic: IV_FEED_STALE` alerts and early exits before the displayed `option_sl` floor. Supabase forensics across all `99` post-reset trades (`2026-11-12`–`2026-12-15`) established:
+- **Dhan IV Clock (`+5.65h` offset)**: Back-solving `sqrt(T)` from Dhan's ATM Black-Scholes `vega` and `delta` revealed Dhan consistently uses `~15:30–15:40 UTC` (`21:00–21:10 IST`) rather than `15:30 IST`, causing `18/99` false `IV_FEED_STALE` flags (`16/18` on 0DTE, including `#736` `27.2%`, `#737` `33.9%`, `#738` `36.7%`). Deriving `sqrt(T)` from ATM `vega`/`delta` drops false flags to `1/99` (`#704` at `15:15`) and brings today's 3 trades to `2.2%`, `5.2%`, and `6.7%`.
+- **Dual-Layer SL & 0DTE Option Floor**: On `#736` (`-5.75` vs `-10.40` floor), `#737` (`-8.05` vs `-10.85`), and `#738` (`-6.75` vs `-11.60`), Layer 1 (`SPOT_INDEX`) exited earlier and saved `~₹2,200`, while Discord only displayed the Layer 2 floor price. Spot SL (`16/18 pts`) stays unchanged; tightening the 0DTE option-premium SL floor and risk-per-trade caps option-floor bleed without touching spot stops.
+- **Changes**:
+  - `options_math.py`: Added `_vega_implied_sqrt_t` (`statistics.NormalDist`) inside `_expected_move_diagnostics` with calendar-time fallback when `vega`/`delta` is missing or outside `(0.01, 0.99)`.
+  - `config_profiles.py`: Tightened `EXPIRY_CONFIG` (`risk_per_trade_pct=2.5`, `option_sl_noise_buffer_pts=1.5`, `option_sl_stale_iv_buffer_pts=0.0`, `option_sl_max_loss_pct=0.20`), keeping Spot `per_type_levels` (`16/18 pts`) and `NON_EXPIRY_CONFIG` unchanged.
+  - `alerts.py`: Updated Discord `🛑 Stop Loss` embed field to `₹ <floor> (Floor | Spot: <synthetic_spot_sl>)`.
+- **Verification**: Updated and expanded unit tests across `tests/unit/test_options_math.py`, `tests/unit/test_config_profiles.py`, `tests/unit/test_task20261201_production_forensics.py`, and `tests/unit/test_options_alert_reporting.py`. `ruff check` clean on changed files; targeted and full suites (`python3 -m pytest tests/ -q`) passed.
+
 ## 2026-12-14 · Train Offline ML on Post-Reset Supabase Trades Only (`TASK-20261214f`)
 
 Manual run `49240166595` (`2026-12-14`) merged `23,691` pre-reset archived rows with post-reset Supabase data (`430` trades, `AUC 0.6229`, `Brier 0.2402` → `NOT PROMOTED`). Post-reset Supabase data alone (`97` closed trades from `2026-11-12` to `2026-12-14`) yields stronger signal (`AUC 0.6507`, `95% CI lower 0.5290`) when CV folds are evaluable, whereas `WalkForwardPurgedCV(..., min_train_samples=100)` produced `0` evaluable folds.

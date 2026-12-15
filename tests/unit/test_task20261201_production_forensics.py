@@ -658,8 +658,8 @@ def test_build_option_bracket_removes_gamma_sl_tightening_and_applies_noise_buff
 
     bracket_exp = build_option_bracket(sig, [row], 100000.0, EXPIRY_CONFIG)
     assert bracket_exp.is_valid
-    # drop = 0.50 * 16 + 1.0 + 2.0 (expiry noise buffer) = 11.0 -> SL = 89.0
-    assert bracket_exp.catastrophic_opt_sl == pytest.approx(89.0)
+    # drop = 0.50 * 16 + 1.0 + 1.5 (expiry noise buffer) = 10.5 -> SL = 89.5
+    assert bracket_exp.catastrophic_opt_sl == pytest.approx(89.5)
 
 
 def test_build_option_bracket_adds_stale_iv_buffer_and_enforces_sl_too_tight():

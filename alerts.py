@@ -86,7 +86,7 @@ def _option_bracket_fields(signal, *, for_discord=False):
         {"name": "📊 Option Greeks", "value": f"Δ {_number(greeks.delta, '+.3f')} | Γ {_number(greeks.gamma, '.4f')} | Θ {_number(greeks.theta, '.1f')}/day | Vega {_number(greeks.vega)} | IV {_number(greeks.iv, '.1f')}%", "inline": False},
         {"name": "🎯 Target 1", "value": f"₹ {_number(bracket.target_1)} (Spot: {_number(signal.target_1)})", "inline": True},
         {"name": "🎯 Target 2", "value": f"₹ {_number(bracket.target_2)} (Reference | Spot: {_number(signal.target_2)})", "inline": True},
-        {"name": "🛑 Stop Loss", "value": f"₹ {_number(bracket.catastrophic_opt_sl)}" if for_discord else f"Layer 1 (Synthetic Invalidation): Spot {_number(bracket.synthetic_spot_sl)}\nLayer 2 (Broker Emergency Floor): ₹ {_number(bracket.catastrophic_opt_sl)}", "inline": False},
+        {"name": "🛑 Stop Loss", "value": f"₹ {_number(bracket.catastrophic_opt_sl)} (Floor | Spot: {_number(bracket.synthetic_spot_sl)})" if for_discord else f"Layer 1 (Synthetic Invalidation): Spot {_number(bracket.synthetic_spot_sl)}\nLayer 2 (Broker Emergency Floor): ₹ {_number(bracket.catastrophic_opt_sl)}", "inline": False},
         {"name": "📐 Sizing", "value": f"{bracket.lots} Lots ({bracket.lots * lot_size} qty)", "inline": True},
         {"name": "💰 Risk Budget", "value": f"₹{_number(risk, '.0f')} ({_number(risk_pct, '.1f')}% of ₹{_number(capital, '.0f')} | Uncapped Suggestion: {_number(uncapped, '.0f')} lots)", "inline": False},
     ]
