@@ -6,9 +6,9 @@ A chronological log of session updates, technical decisions, and validation step
 
 Telegram already shows the message timestamp on every alert, making the explicit `🕒 Time:` line redundant across signal and trade-update messages.
 - **Changes** (`telegram_alerts.py`):
-  - Removed `🕒 <b>Time:</b> ...` from `format_telegram_signal` and `format_telegram_trade_update` (`T1_HIT`/`T2_HIT`/`T2_REACHED` and general updates) and removed the unused `_lifecycle_event_time` import.
-  - Kept optional `now` parameters for backward signature compatibility and retained `T2_TOUCHED` `🕒 Time reference:` (historical milestone touch basis). Discord (`alerts.py`) unchanged.
-- **Verification**: Updated `tests/unit/test_telegram_alerts.py`; `ruff check` clean, targeted suites `119 passed` (`telegram_alerts.py` `0` missed statements, `99%` branch coverage), `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and `python3 -m pytest tests/ -q` passed (`3,076 passed, 9 warnings, 59 subtests passed`).
+  - Removed `🕒 <b>Time:</b> ...`, unused `now` parameters, and the unused `_lifecycle_event_time` import from `format_telegram_signal` and `format_telegram_trade_update` (`T1_HIT`/`T2_HIT`/`T2_REACHED` and general updates).
+  - Kept `T2_TOUCHED` `🕒 Time reference:` (historical milestone touch basis). Discord (`alerts.py`) unchanged.
+- **Verification**: Updated `tests/unit/test_telegram_alerts.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; `ruff check` clean, targeted suites `119 passed` (`telegram_alerts.py` `0` missed statements, `99%` branch coverage), `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and `python3 -m pytest tests/ -q` passed (`3,076 passed, 9 warnings, 59 subtests passed`).
 
 ## 2026-12-15 · Unified Last-Point Real-Time IV & Option Responsiveness Gate (`TASK-20261215b`)
 

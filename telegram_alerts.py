@@ -234,9 +234,8 @@ def _format_telegram_option_lines(signal) -> list[str]:
     ]
 
 
-def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) -> str:
+def format_telegram_signal(signal, spot: float) -> str:
     """Compact HTML signal alert for Telegram (omits timestamp since Telegram shows message time)."""
-    del now  # Kept for signature compatibility with existing callers/tests.
     is_bullish = signal.direction.value == "BULLISH"
     emoji = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
 
@@ -264,7 +263,6 @@ def format_telegram_trade_update(
     spot: Optional[float],
     update_type: str,
     event_time=None,
-    now: Optional[datetime] = None,
 ) -> str:
     """Compact HTML trade lifecycle update for Telegram.
 
@@ -272,7 +270,6 @@ def format_telegram_trade_update(
     and ``OPTION_SL_RATCHETED`` while omitting estimated option exit and trade
     PnL blocks on exit/closure alerts and omitting message timestamps.
     """
-    del now  # Kept for signature compatibility with existing callers/tests.
     is_bullish = trade.get("direction") == "BULLISH"
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
         icon = "🎯 🟢"
