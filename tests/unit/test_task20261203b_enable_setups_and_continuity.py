@@ -319,7 +319,7 @@ async def test_exact_signal_entry_replaces_entry_zone_everywhere(capsys):
     text_msg = alerts.format_signal(sig, spot=25586.20)
     assert "✅ Entry : **25586.20** (Spot Ref)" in text_msg
 
-    tg_msg = telegram_alerts.format_telegram_signal(sig, spot=25586.20, now=t0)
+    tg_msg = telegram_alerts.format_telegram_signal(sig, spot=25586.20)
     assert "✅ <b>Entry:</b> <b>25586.20</b>" in tg_msg
 
     mock_client = AsyncMock()
