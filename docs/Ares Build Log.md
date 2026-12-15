@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-16 · Remove Redundant Timestamp from Telegram Alerts (`TASK-20261216`)
+
+Telegram already shows the message timestamp on every alert, making the explicit `🕒 Time:` line redundant across signal and trade-update messages.
+- **Changes** (`telegram_alerts.py`):
+  - Removed `🕒 <b>Time:</b> ...` from `format_telegram_signal` and `format_telegram_trade_update` (`T1_HIT`/`T2_HIT`/`T2_REACHED` and general updates) and removed the unused `_lifecycle_event_time` import.
+  - Kept optional `now` parameters for backward signature compatibility and retained `T2_TOUCHED` `🕒 Time reference:` (historical milestone touch basis). Discord (`alerts.py`) unchanged.
+- **Verification**: Updated `tests/unit/test_telegram_alerts.py`; `ruff check` clean, targeted suites `119 passed` (`telegram_alerts.py` `0` missed statements, `99%` branch coverage), `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and `python3 -m pytest tests/ -q` passed (`3,076 passed, 9 warnings, 59 subtests passed`).
+
 ## 2026-12-15 · Unified Last-Point Real-Time IV & Option Responsiveness Gate (`TASK-20261215b`)
 
 Live 0DTE trading on `2026-12-15` saw ATM IV fall sharply (`20.95% → 12.86%`) and all `6` generated trades hit `SL_HIT` (`-59.30` realized option pts), including `11:45` (`-12.15` opt at spot `-2.1`) and `11:55` (`-11.60` opt at spot `-8.8`) where spot moved favorably but premiums stalled under IV crush. A 90-day empirical audit (`2026-09-16`–`2026-12-15`, `269` ARES trades across `58` sessions) established:

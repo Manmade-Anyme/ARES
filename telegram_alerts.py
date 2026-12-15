@@ -32,7 +32,6 @@ from config import settings
 from alerts import (
     _number,
     trade_update_action_text,
-    _lifecycle_event_time,
     _option_lifecycle_estimate,
     _prepare_option_lifecycle_inputs,
     is_telegram_configured,
@@ -236,17 +235,10 @@ def _format_telegram_option_lines(signal) -> list[str]:
 
 
 def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) -> str:
-    """Compact HTML signal alert for Telegram."""
+    """Compact HTML signal alert for Telegram (omits timestamp since Telegram shows message time)."""
+    del now  # Kept for signature compatibility with existing callers/tests.
     is_bullish = signal.direction.value == "BULLISH"
     emoji = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
-    when = (now or datetime.now(IST)).strftime("%d-%b-%Y %H:%M:%S")
-    time_str = f"{when} IST"
-    option_context = (getattr(signal, "market_context", None) or {}).get("option_trailing") or {}
-    if option_context.get("policy_version") in {"option_atr_v1", "option_premium_protection_v2"}:
-        signal_time = getattr(signal, "timestamp", None)
-        if isinstance(signal_time, datetime) and signal_time.tzinfo is None:
-            signal_time = signal_time.replace(tzinfo=IST)
-        time_str = _lifecycle_event_time(signal_time)
 
     sl_val = getattr(signal, "stop_loss", 0.0)
     is_num_sl = isinstance(sl_val, (int, float)) and not isinstance(sl_val, bool)
@@ -256,7 +248,6 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     lines = [
         f"{emoji} <b>#{sig_id} SIGNAL DETECTED</b>",
         (
-            f"🕒 <b>Time:</b> {_esc(time_str)} "
             f"📍 <b>Spot:</b> <b>{_esc(_number(spot))}</b> "
             f"⚡ <b>Trade:</b> <b>{_esc(signal.strike_to_trade)} {_esc(signal.option_type)}</b>"
         ),
@@ -279,8 +270,9 @@ def format_telegram_trade_update(
 
     Retains `Active Option SL` updates on ``ATR_ACTIVE``, ``ATR_SL_UPDATED``,
     and ``OPTION_SL_RATCHETED`` while omitting estimated option exit and trade
-    PnL blocks on exit/closure alerts.
+    PnL blocks on exit/closure alerts and omitting message timestamps.
     """
+    del now  # Kept for signature compatibility with existing callers/tests.
     is_bullish = trade.get("direction") == "BULLISH"
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
         icon = "🎯 🟢"
@@ -290,11 +282,6 @@ def format_telegram_trade_update(
         icon = "⚠️"
     else:
         icon = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
-
-    if event_time is not None:
-        display_time = _lifecycle_event_time(event_time)
-    else:
-        display_time = (now or datetime.now(IST)).strftime("%d-%b-%Y %H:%M:%S IST")
 
     action_text = trade_update_action_text(update_type, trade)
 
@@ -314,7 +301,6 @@ def format_telegram_trade_update(
             trigger_line = "🎯 <b>Trigger Source:</b> Spot Index Touch"
         lines = [
             f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
-            f"🕒 <b>Time:</b> {_esc(display_time)}",
             f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
             f"⚡ <b>Action:</b> <b>{_esc(action_text)}</b>",
             f"✅ <b>Entry:</b> <b>{_esc(entry_val)}</b>",
@@ -354,7 +340,6 @@ def format_telegram_trade_update(
     lines = [
         f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
         "",
-        f"🕒 <b>Time:</b> {_esc(display_time)}",
         f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
         f"⚡ <b>Action:</b> <b>{_esc(action_text)}</b>",
         f"✅ <b>Entry:</b> <b>{_esc(entry_val)}</b>",

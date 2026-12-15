@@ -120,7 +120,7 @@ class TestFormatters:
         text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
         assert text == (
             "🚨 🐂 🟢 <b>#1140 SIGNAL DETECTED</b>\n"
-            "🕒 <b>Time:</b> 24-Nov-2026 10:15:00 IST 📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
+            "📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
             "✅ <b>Entry:</b> <b>24150.25</b>\n"
             "🛑 <b>SL:</b> <b>24120.00</b>\n"
             "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>\n"
@@ -128,6 +128,8 @@ class TestFormatters:
             "🛑 <b>Option SL:</b> <b>₹ 89.00</b>\n"
             "🎯 <b>Option Target:</b> <b>T1=₹ 138.00 | T2=₹ 162.00</b>"
         )
+        assert "Time:" not in text
+        assert "IST" not in text
 
     def test_format_signal_option_bracket_zero_lots_and_distinct_ltp(self):
         from dataclasses import replace
@@ -209,6 +211,8 @@ class TestFormatters:
         }
         text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
         assert "🎯 🟢 <b>#1140 TRADE UPDATE:</b>" in text
+        assert "Time:" not in text
+        assert "IST" not in text
         assert "Target 1 Reached" in text
         assert "⭐ <b>Status:</b> <b>T1_HIT</b>" in text
         assert "🎯 <b>Trigger Source:</b> Spot Index Touch" in text
@@ -225,6 +229,8 @@ class TestFormatters:
         }
         text = telegram_alerts.format_telegram_trade_update(trade, 24025.0, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
         assert "💥 🛑 <b>#1140 TRADE UPDATE:</b>" in text
+        assert "Time:" not in text
+        assert "IST" not in text
         assert "FAILED_BREAKOUT" not in text
         assert "(BEARISH)" not in text
         assert "Stop Loss Hit. Trade Closed." in text
@@ -649,10 +655,12 @@ class TestAdditionalBranches:
         assert "⚠️" in text
         assert "Database persistence failure" in text
 
-    def test_format_trade_update_event_time(self):
+    def test_format_trade_update_omits_time_even_with_event_time(self):
         trade = {"direction": "BULLISH", "entry_price": 24150.25, "stop_loss": 24150.25, "state": "T1_HIT"}
         text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", event_time="2026-11-24T05:00:00+00:00")
-        assert "24-Nov-2026 10:30:00 IST" in text
+        assert "Time:" not in text
+        assert "24-Nov-2026 10:30:00 IST" not in text
+        assert "📍 <b>Spot:</b> <b>24186.10</b>" in text
 
     def test_format_trade_update_atr_sl_updated(self):
         trade = {
@@ -847,19 +855,22 @@ class TestConfigGating:
         partial_amp = telegram_alerts._truncate_html("hello &amp; world", max_len=12, tail="...")
         assert "&" not in partial_amp
 
-    def test_format_signal_option_policy_uses_signal_timestamp(self):
+    def test_format_signal_option_policy_omits_time(self):
         naive_ts = datetime(2026, 11, 25, 9, 45, 12)
         sig = make_signal(timestamp=naive_ts)
         sig.market_context = {"option_trailing": {"policy_version": "option_premium_protection_v2"}}
         text = telegram_alerts.format_telegram_signal(sig, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
-        assert "25-Nov-2026 09:45:12 IST" in text
+        assert "Time:" not in text
+        assert "09:45:12" not in text
         assert "14:00:00" not in text
 
         aware_ts = datetime(2026, 11, 25, 4, 20, 0, tzinfo=timezone.utc)
         sig_aware = make_signal(timestamp=aware_ts)
         sig_aware.market_context = {"option_trailing": {"policy_version": "option_atr_v1"}}
         text_aware = telegram_alerts.format_telegram_signal(sig_aware, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
-        assert "25-Nov-2026 09:50:00 IST" in text_aware
+        assert "Time:" not in text_aware
+        assert "09:50:00" not in text_aware
+        assert "14:00:00" not in text_aware
 
     @pytest.mark.asyncio
     async def test_outbox_channel_independence_retries_only_failed_channel(self):
