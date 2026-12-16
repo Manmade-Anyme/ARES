@@ -136,7 +136,7 @@ class AresEngine:
             self.oi_wall_detector.release_terminal_wall(decision.wall_key)
 
     def _release_suppressed_detector_quota(self, signal: AresSignal) -> None:
-        """Roll back daily detector trade counters when an engine gate vetoes emission."""
+        """Release detector daily quotas or directional leg locks when an engine gate vetoes emission."""
         if signal.setup_type == SetupType.IV_GATED_BREAKOUT:
             self.iv_breakout_detector.fired_today = False
         elif signal.setup_type in (
@@ -146,6 +146,8 @@ class AresEngine:
             self.trend_expansion_detector._trades_today = max(
                 0, self.trend_expansion_detector._trades_today - 1
             )
+        elif signal.setup_type == SetupType.TREND_CONTINUATION:
+            self.continuation_detector.release_leg_lock(signal.direction)
 
     def _sync_oi_wall_interaction(self, decision: OIWallEntryDecision) -> None:
         """Keep detector priority informed of confirmed filter interaction state."""
