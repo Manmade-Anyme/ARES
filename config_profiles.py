@@ -220,11 +220,9 @@ class TuningConfig:
     # off-switch (independent of the removed observation gate, TASK-182).
     continuation_enabled: bool = True
     continuation_regime_min_candles: int = 15
-    continuation_pullback_vwap_pts: float = 10.0
     continuation_pullback_max_candles: int = 10
     continuation_resume_volume_ratio: float = 1.2
     continuation_min_score: int = 2
-    continuation_max_vwap_extension_pts: float = 55.0
 
     # IV-Gated Dynamic Breakout Detector
     iv_breakout_enabled: bool = True
@@ -340,7 +338,6 @@ EXPIRY_CONFIG = TuningConfig(
 
     # Trend Continuation — faster candles on expiry
     continuation_regime_min_candles=10,
-    continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
 
     # Option SL & sizing — tighter 0DTE noise buffer, 20% premium loss cap, and lower risk-per-trade

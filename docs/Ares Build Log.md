@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-16 · Refactor `TrendContinuationDetector` to Pure `EMA9/15` + 1-Bar Resumption (`TASK-20261216`)
+
+Audited all `25` valid closed `TREND_CONTINUATION` trades in Supabase (`-3.02` spot pts, `-35.32` option accounting pts, `-119.40` option ref) and backtested `9,041` Dhan 1m candles (`25` sessions, `2026-11-11`–`2026-12-16`). Legacy `VWAP + PDH/PDL` gating, the `55 pt` VWAP extension cap, opposing OI-wall `room_to_run` rejections, and 2-bar resumption blocked directional trends and entered late (`-59.0` to `-154.8` backtest spot pts), while pure `EMA9/15` + `EMA15` pullback + 1-bar `EMA9` resumption improved backtest performance to `136` trades, `54.4%` WR, `+615.2` staged pts (`PF 1.55`), positive in both split halves (`H1 +455.7` / `H2 +159.5`) and resilient up to `4 pt` friction.
+- **Changes**:
+  - `detectors/continuation.py`: Replaced `VWAP + PDH/PDL` regime rules with pure `EMA9/15` alignment (`prev_ema9 is not None`, `ema9 > ema15` & `close > ema15` / symmetric bear), replaced PDH/PDL abort with `EMA9/15` cross abort, removed `near_level` VWAP-band pullback arming (arming strictly on stacked `EMA15` touch), removed `ContinuationState.resume_pending` 2-bar delay in favor of 1-bar close past `EMA9`, and removed the `55 pt` VWAP extension cap and `room_to_run` hard gate (4-factor score now uses `ema_aligned`, `regime_confirmed`, `resume_volume`, `vwap_aligned`).
+  - `tests/unit/test_continuation.py` & `tests/unit/test_task20261203b_enable_setups_and_continuity.py`: Updated continuation state-machine and engine cooldown/preemption/warmup continuity tests for 1-bar EMA seeding and 1-bar resumption.
+- **Verification**: Targeted suites (`test_continuation.py`, `test_task177_trend_continuation.py`, `test_config_profiles.py`, `test_task20261203b_enable_setups_and_continuity.py`) `57 passed`; full suite `python -m pytest tests/ -q` passed (`3,066 passed, 9 warnings, 48 subtests passed`).
+
 ## 2026-12-16 · Remove Redundant Timestamp from Telegram Alerts (`TASK-20261216`)
 
 Telegram already shows the message timestamp on every alert, making the explicit `🕒 Time:` line redundant across signal and trade-update messages.
