@@ -2,6 +2,16 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-16 · 5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`)
+
+Audited live low-IV/choppy continuation sensitivity across `26` Dhan 1m sessions (`2026-11-09`–`2026-12-16`) and `30` closed Supabase `TREND_CONTINUATION` trades. Reverting to legacy VWAP (`-122.9` to `-171.4` net spot over 25d) and 1m/5m EMA slope angles (`+462 -> +74` due to late entries) degraded edge, whereas layering five hard trend-quality filters on top of the 1m `EMA9/15` core lifted `26d` replay from `168` trades (`6.5/day`, `+126.3` net, `H2 -90.2`) to `45` trades (`1.7/day`, `76%` WR, `+460.0` net, `H1 +280 / H2 +180`) and blocked `21/30` Supabase trades (`-20.1` spot / `-53.2` option) while preserving `9/30` (`+60.2` spot / `+4.2` option).
+- **Changes**:
+  - `config_profiles.py`: Added `continuation_min_session_efficiency` (`0.35`), `continuation_chop_er_window` (`30`), `continuation_min_chop_er` (`0.15`), `continuation_require_vwap_alignment` (`True`), `continuation_require_5m_ema_alignment` (`True`), `continuation_one_trade_per_leg` (`True`), and `continuation_latest_entry_ist` (`"14:15"`) to `TuningConfig`.
+  - `detectors/continuation.py`: Maintained session `O/H/L`, rolling close buffer (`30`-bar window with partial-session warmup `< 30`), IST 5m bar aggregation (`minute // 5`) + `5m EMA9/15`, and per-direction 1m leg locks across both `update()` and `observe()`; enforced all 5 gates before `_build_signal()` (dropping pullback only on block so the same leg can retry once conditions clear), exposed `release_leg_lock()`, and logged gate telemetry into `signal.market_context`.
+  - `engine.py`: Wired `SetupType.TREND_CONTINUATION` into `_release_suppressed_detector_quota` so R:R/IV-gate vetoes release the directional leg lock.
+  - `directives/TASK-20261216b_continuation-5-gate-filter.md` & `directives/adr/TASK-20261216b_continuation-5-gate-filter.md`: Recorded Design-First PM Directive & Architect ADR decisions.
+- **Verification**: `tests/unit/test_continuation.py` & `tests/unit/test_task20261203b_enable_setups_and_continuity.py` (`36 passed`; `92%` branch/stmt coverage on `detectors/continuation.py`), `ruff check` clean, `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and full suite `python3 -m pytest tests/ -q` (`3,073 passed, 9 warnings, 48 subtests passed`).
+
 ## 2026-12-16 · Refactor `TrendContinuationDetector` to Pure `EMA9/15` + 1-Bar Resumption (`TASK-20261216`)
 
 Audited all `25` valid closed `TREND_CONTINUATION` trades in Supabase (`-3.02` spot pts, `-35.32` option accounting pts, `-119.40` option ref) and backtested `9,041` Dhan 1m candles (`25` sessions, `2026-11-11`–`2026-12-16`). Legacy `VWAP + PDH/PDL` gating, the `55 pt` VWAP extension cap, opposing OI-wall `room_to_run` rejections, and 2-bar resumption blocked directional trends and entered late (`-59.0` to `-154.8` backtest spot pts), while pure `EMA9/15` + `EMA15` pullback + 1-bar `EMA9` resumption improved backtest performance to `136` trades, `54.4%` WR, `+615.2` staged pts (`PF 1.55`), positive in both split halves (`H1 +455.7` / `H2 +159.5`) and resilient up to `4 pt` friction.

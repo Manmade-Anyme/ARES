@@ -223,6 +223,13 @@ class TuningConfig:
     continuation_pullback_max_candles: int = 10
     continuation_resume_volume_ratio: float = 1.2
     continuation_min_score: int = 2
+    continuation_min_session_efficiency: float = 0.35
+    continuation_chop_er_window: int = 30
+    continuation_min_chop_er: float = 0.15
+    continuation_require_vwap_alignment: bool = True
+    continuation_require_5m_ema_alignment: bool = True
+    continuation_one_trade_per_leg: bool = True
+    continuation_latest_entry_ist: str = "14:15"
 
     # IV-Gated Dynamic Breakout Detector
     iv_breakout_enabled: bool = True

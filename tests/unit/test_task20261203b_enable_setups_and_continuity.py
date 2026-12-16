@@ -430,6 +430,29 @@ def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0930
         settings.apply_profile(NON_EXPIRY_CONFIG)
 
 
+def test_continuation_leg_lock_rolls_back_on_rr_rejection():
+    """Engine R:R suppression must release continuation leg lock via quota rollback."""
+    settings.apply_profile(replace(NON_EXPIRY_CONFIG, min_rr_ratio=99.0))
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        t0 = datetime(2026, 12, 3, 9, 15, tzinfo=IST)
+        engine.tick(_candle(t0, close=24109.5, vwap=24100.0), [], _atm(24109.5), 0.0, [])
+        for m in range(1, 16):
+            px = 24110.0 + m * 0.5
+            engine.tick(_candle(t0 + timedelta(minutes=m), close=px, vwap=24100.0), [], _atm(px), 0.0, [])
+        ema15 = engine.continuation_detector._ema15
+        pb = _candle(t0 + timedelta(minutes=16), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+        assert engine.tick(pb, [], _atm(pb.close), 0.0, []) is None
+        ema9 = engine.continuation_detector._ema9
+        confirm = _candle(t0 + timedelta(minutes=17), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+        out = engine.tick(confirm, [], _atm(confirm.close), 0.0, [])
+        assert out is None
+        assert engine.continuation_detector._leg_traded_bull is False
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
 @pytest.mark.asyncio
 async def test_alert_and_console_formatters_survive_non_numeric_trigger_price(capsys):
     """Discord and console formatters render 'unavailable' instead of crashing on None/NaN trigger_price."""

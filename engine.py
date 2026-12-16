@@ -146,6 +146,8 @@ class AresEngine:
             self.trend_expansion_detector._trades_today = max(
                 0, self.trend_expansion_detector._trades_today - 1
             )
+        elif signal.setup_type == SetupType.TREND_CONTINUATION:
+            self.continuation_detector.release_leg_lock(signal.direction)
 
     def _sync_oi_wall_interaction(self, decision: OIWallEntryDecision) -> None:
         """Keep detector priority informed of confirmed filter interaction state."""

@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, List
+from typing import Any, Dict, List, Optional
 
 from models import OHLCVCandle, ResistanceLevel, AresSignal, SetupType, Direction, confidence_from_score
 from config import settings
+from oi_watch_context import normalize_ist_timestamp, parse_ist_time
 
 
 @dataclass
@@ -25,20 +26,147 @@ class TrendContinuationDetector:
     one trend-aligned entry in the ARES suite (TASK-177, refactored TASK-20261216).
 
     Every other detector fades the move (failed breakout, OI wall rejection,
-    exhaustion reversal). This detector tracks an intraday EMA9/EMA15 trend
-    regime (no VWAP or PDH/PDL dependency, no 55-pt VWAP extension cap, and
-    no opposing OI-wall room-to-run block), waits for a pullback to touch the
-    15 EMA while EMAs remain stacked, and enters on a single confirmation
-    candle closing back past the 9 EMA in the trend direction.
+    exhaustion reversal). This detector tracks an intraday 1m EMA9/EMA15 trend
+    regime (no PDH/PDL dependency, no 55-pt VWAP extension cap, and no opposing
+    OI-wall room-to-run block), waits for a pullback to touch the 15 EMA while
+    EMAs remain stacked, enters on a single confirmation candle closing back
+    past the 9 EMA, and enforces five quality gates (session directional
+    efficiency, local 30-bar non-chop ER, hard VWAP alignment, completed 5m
+    EMA9/15 stack, one trade per 1m EMA9/15 leg, and late-session IST cutoff).
     """
 
     def __init__(self, calibration_policy=None):
         """Initialize the detector with no active regime candidate."""
-        self.state: Optional[ContinuationState] = None
         self.calibration_policy = calibration_policy
+        self._reset_session_state(None)
+
+    def _reset_session_state(self, session_date) -> None:
+        """Clear intraday EMAs, regime state, 5m bars, and leg locks for a session."""
+        self.state: Optional[ContinuationState] = None
         self._ema9: Optional[float] = None
         self._ema15: Optional[float] = None
-        self._session_date = None
+        self._session_date = session_date
+        self._session_open: Optional[float] = None
+        self._session_high: Optional[float] = None
+        self._session_low: Optional[float] = None
+        self._recent_closes: List[float] = []
+        self._5m_bucket_key: Optional[tuple[int, int, int, int, int]] = None
+        self._5m_bucket_close: Optional[float] = None
+        self._ema9_5m: Optional[float] = None
+        self._ema15_5m: Optional[float] = None
+        self._leg_traded_bull: bool = False
+        self._leg_traded_bear: bool = False
+
+    def release_leg_lock(self, direction: Direction) -> None:
+        """Release directional leg lock when downstream engine gates veto a signal."""
+        if direction == Direction.BULLISH:
+            self._leg_traded_bull = False
+        elif direction == Direction.BEARISH:
+            self._leg_traded_bear = False
+
+    @staticmethod
+    def _step_ema9_15(
+        price: float,
+        ema9: Optional[float],
+        ema15: Optional[float],
+    ) -> tuple[float, float]:
+        """Advance EMA9 and EMA15 by one completed bar close."""
+        next_ema9 = price if ema9 is None else (2.0 / 10.0) * price + (8.0 / 10.0) * ema9
+        next_ema15 = price if ema15 is None else (2.0 / 16.0) * price + (14.0 / 16.0) * ema15
+        return next_ema9, next_ema15
+
+    def _update_5m_ema(self, candle: OHLCVCandle) -> None:
+        """Aggregate 1m candles into 5m buckets and update 5m EMA9/15 on bar close."""
+        if not isinstance(candle.timestamp, datetime):
+            return
+        ts_ist = normalize_ist_timestamp(candle.timestamp)
+        bucket_key = (ts_ist.year, ts_ist.month, ts_ist.day, ts_ist.hour, ts_ist.minute // 5)
+        if (
+            self._5m_bucket_key is not None
+            and bucket_key != self._5m_bucket_key
+            and self._5m_bucket_close is not None
+        ):
+            self._ema9_5m, self._ema15_5m = self._step_ema9_15(
+                self._5m_bucket_close, self._ema9_5m, self._ema15_5m
+            )
+        self._5m_bucket_key = bucket_key
+        self._5m_bucket_close = float(candle.close)
+        if ts_ist.minute % 5 == 4:
+            self._ema9_5m, self._ema15_5m = self._step_ema9_15(
+                self._5m_bucket_close, self._ema9_5m, self._ema15_5m
+            )
+            self._5m_bucket_close = None
+
+    def _session_efficiency(self, close: float) -> float:
+        """Compute |close - session_open| / (session_high - session_low)."""
+        if self._session_open is None or self._session_high is None or self._session_low is None:
+            return 0.0
+        session_range = self._session_high - self._session_low
+        if session_range <= 0:
+            return 0.0
+        return abs(close - self._session_open) / session_range
+
+    def _chop_efficiency_ratio(self) -> float:
+        """Compute Kaufman-style efficiency ratio over up to N recent 1m closes."""
+        window = max(2, int(getattr(settings, "continuation_chop_er_window", 30)))
+        closes = self._recent_closes[-window:]
+        if len(closes) < 2:
+            return 0.0
+        path = sum(abs(closes[idx] - closes[idx - 1]) for idx in range(1, len(closes)))
+        if path <= 0:
+            return 0.0
+        return abs(closes[-1] - closes[0]) / path
+
+    def _passes_entry_gates(
+        self,
+        candle: OHLCVCandle,
+        direction: Direction,
+    ) -> Optional[Dict[str, Any]]:
+        """Evaluate the five trend-quality entry gates before emitting a signal."""
+        bull = direction == Direction.BULLISH
+
+        # Gate 5b: Block late-session chop at or after configured IST cutoff.
+        cutoff = parse_ist_time(getattr(settings, "continuation_latest_entry_ist", "14:15"))
+        if isinstance(candle.timestamp, datetime) and cutoff is not None:
+            if normalize_ist_timestamp(candle.timestamp).time() >= cutoff:
+                return None
+
+        # Gate 5a: Allow at most one signal per directional 1m EMA9/15 leg.
+        if getattr(settings, "continuation_one_trade_per_leg", True):
+            if self._leg_traded_bull if bull else self._leg_traded_bear:
+                return None
+
+        # Gate 3: Hard trend-side VWAP alignment on confirmation candle.
+        vwap_aligned = (
+            candle.vwap > 0
+            and (candle.close > candle.vwap if bull else candle.close < candle.vwap)
+        )
+        if getattr(settings, "continuation_require_vwap_alignment", True) and not vwap_aligned:
+            return None
+
+        # Gate 1: Intraday session directional efficiency threshold.
+        day_eff = self._session_efficiency(candle.close)
+        if day_eff < float(getattr(settings, "continuation_min_session_efficiency", 0.35)):
+            return None
+
+        # Gate 2: Local non-chop efficiency ratio over recent 1m closes.
+        chop_er = self._chop_efficiency_ratio()
+        if chop_er < float(getattr(settings, "continuation_min_chop_er", 0.15)):
+            return None
+
+        # Gate 4: Completed 5m EMA9/15 alignment in trade direction.
+        if getattr(settings, "continuation_require_5m_ema_alignment", True):
+            if self._ema9_5m is None or self._ema15_5m is None:
+                return None
+            if not (self._ema9_5m > self._ema15_5m if bull else self._ema9_5m < self._ema15_5m):
+                return None
+
+        return {
+            "session_efficiency": round(day_eff, 4),
+            "chop_er": round(chop_er, 4),
+            "ema9_5m": round(self._ema9_5m, 2) if self._ema9_5m is not None else None,
+            "ema15_5m": round(self._ema15_5m, 2) if self._ema15_5m is not None else None,
+        }
 
     def observe(
         self,
@@ -91,16 +219,34 @@ class TrendContinuationDetector:
         allow_signal: bool,
     ) -> Optional[AresSignal]:
         if isinstance(candle.timestamp, datetime):
-            candle_date = candle.timestamp.date()
+            candle_date = normalize_ist_timestamp(candle.timestamp).date()
             if self._session_date is not None and candle_date != self._session_date:
-                self._ema9 = None
-                self._ema15 = None
-                self.state = None
-            self._session_date = candle_date
+                self._reset_session_state(candle_date)
+            else:
+                self._session_date = candle_date
+
+        if self._session_open is None:
+            self._session_open = float(candle.open)
+            self._session_high = float(candle.high)
+            self._session_low = float(candle.low)
+        else:
+            self._session_high = max(self._session_high, float(candle.high))
+            self._session_low = min(self._session_low, float(candle.low))
+
+        window = max(2, int(getattr(settings, "continuation_chop_er_window", 30)))
+        self._recent_closes.append(float(candle.close))
+        max_keep = max(120, window)
+        if len(self._recent_closes) > max_keep:
+            del self._recent_closes[:-max_keep]
+
+        self._update_5m_ema(candle)
 
         prev_ema9, prev_ema15 = self._ema9, self._ema15
-        self._ema9 = candle.close if self._ema9 is None else (2.0 / 10.0) * candle.close + (8.0 / 10.0) * self._ema9
-        self._ema15 = candle.close if self._ema15 is None else (2.0 / 16.0) * candle.close + (14.0 / 16.0) * self._ema15
+        self._ema9, self._ema15 = self._step_ema9_15(float(candle.close), self._ema9, self._ema15)
+        if self._ema9 <= self._ema15:
+            self._leg_traded_bull = False
+        if self._ema9 >= self._ema15:
+            self._leg_traded_bear = False
 
         is_uptrend = prev_ema9 is not None and self._ema9 > self._ema15 and candle.close > self._ema15
         is_downtrend = prev_ema9 is not None and self._ema9 < self._ema15 and candle.close < self._ema15
@@ -168,13 +314,28 @@ class TrendContinuationDetector:
         if not resumed:
             return None
 
-        if not allow_signal:
-            # Keep armed trend regime alive; only drop the suppressed pullback attempt.
+        gate_telemetry = (
+            self._passes_entry_gates(candle=candle, direction=state.direction)
+            if allow_signal
+            else None
+        )
+        if gate_telemetry is None:
+            # Keep armed trend leg alive; drop only the blocked/suppressed pullback attempt.
             state.in_pullback = False
             state.pullback_candles = 0
             return None
 
-        signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume)
+        signal = self._build_signal(
+            candle=candle,
+            state=state,
+            avg_volume=avg_volume,
+            gate_telemetry=gate_telemetry,
+        )
+        if signal is not None:
+            if state.direction == Direction.BULLISH:
+                self._leg_traded_bull = True
+            else:
+                self._leg_traded_bear = True
         self.state = None  # Reset after resolving, win or under-score
         return signal
 
@@ -183,6 +344,7 @@ class TrendContinuationDetector:
         candle: OHLCVCandle,
         state: ContinuationState,
         avg_volume: float,
+        gate_telemetry: Optional[Dict[str, Any]] = None,
     ) -> Optional[AresSignal]:
         """
         Scores the 1-bar EMA9 resumption candidate on 4 conditions and, if it
@@ -247,6 +409,9 @@ class TrendContinuationDetector:
             timestamp=candle.timestamp,
             strike_to_trade=strike_to_trade,
             option_type=option_type,
-            market_context={"recommended_exit_policy": "BOOK_FULL_AT_T1_SINGLE_LOT"},
+            market_context={
+                "recommended_exit_policy": "BOOK_FULL_AT_T1_SINGLE_LOT",
+                **(gate_telemetry or {}),
+            },
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal
