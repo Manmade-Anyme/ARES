@@ -145,7 +145,6 @@ class TestTuningConfig:
             "exhaustion_iv_spike_threshold",
             "level_scan_range",
             "continuation_regime_min_candles",
-            "continuation_pullback_vwap_pts",
             "continuation_pullback_max_candles",
             "risk_per_trade_pct",
             "option_sl_noise_buffer_pts",
