@@ -51,9 +51,6 @@ class TrendContinuationDetector:
         self._step(
             candle=candle,
             avg_volume=0.0,
-            levels=levels or [],
-            pdh=pdh,
-            pdl=pdl,
             allow_signal=False,
         )
 
@@ -66,17 +63,16 @@ class TrendContinuationDetector:
         pdl: Optional[float] = None,
     ) -> Optional[AresSignal]:
         """
-        Evaluate the latest candle against the regime/pullback/resumption
+        Evaluate the latest candle against the EMA9/15 regime/pullback/resumption
         state machine.
 
         Args:
             candle: The latest closed 1-minute OHLCV candle.
             avg_volume: A rolling average volume, for the resumption-volume
                 scored condition.
-            levels: Current key structural support/resistance levels.
-            pdh: Previous day high. Required for the regime rule; the
-                detector no-ops without it (mirrors engine Filter E).
-            pdl: Previous day low. Required for the regime rule.
+            levels: Accepted for caller compatibility (unused by EMA9/15 logic).
+            pdh: Accepted for caller compatibility (unused by EMA9/15 logic).
+            pdl: Accepted for caller compatibility (unused by EMA9/15 logic).
 
         Returns:
             An AresSignal if a trend-continuation setup resolves, otherwise None.
@@ -84,9 +80,6 @@ class TrendContinuationDetector:
         return self._step(
             candle=candle,
             avg_volume=avg_volume,
-            levels=levels,
-            pdh=pdh,
-            pdl=pdl,
             allow_signal=True,
         )
 
@@ -94,9 +87,6 @@ class TrendContinuationDetector:
         self,
         candle: OHLCVCandle,
         avg_volume: float,
-        levels: List[ResistanceLevel],
-        pdh: Optional[float],
-        pdl: Optional[float],
         *,
         allow_signal: bool,
     ) -> Optional[AresSignal]:
@@ -131,12 +121,8 @@ class TrendContinuationDetector:
             aligned = is_uptrend if bull else is_downtrend
             opposite = is_downtrend if bull else is_uptrend
             if opposite:
-                if is_uptrend:
-                    self.state = ContinuationState(direction=Direction.BULLISH, regime_candles=1)
-                elif is_downtrend:
-                    self.state = ContinuationState(direction=Direction.BEARISH, regime_candles=1)
-                else:
-                    self.state = None
+                next_dir = Direction.BULLISH if is_uptrend else Direction.BEARISH
+                self.state = ContinuationState(direction=next_dir, regime_candles=1)
                 return None
             if aligned:
                 state.regime_candles += 1
