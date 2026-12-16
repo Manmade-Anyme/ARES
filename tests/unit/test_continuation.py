@@ -106,7 +106,6 @@ class TestContinuationStateMachine(unittest.TestCase):
         result = self.det.update(pullback, avg_volume=100000, levels=[])
         self.assertIsNone(result)
         self.assertTrue(self.det.state.in_pullback)
-        self.assertEqual(self.det.state.pullback_extreme, pb_low)
 
         # Single bullish candle closing back above EMA9 confirms immediately.
         resume_close = self.det._ema9 + 6.0
@@ -154,7 +153,7 @@ class TestContinuationStateMachine(unittest.TestCase):
                           high=pb_high, low=self.det._ema9 - 2.0, minute=n + 1)
         result = self.det.update(pullback, avg_volume=100000, levels=[])
         self.assertIsNone(result)
-        self.assertEqual(self.det.state.pullback_extreme, pb_high)
+        self.assertTrue(self.det.state.in_pullback)
 
         resume_close = self.det._ema9 - 6.0
         levels = [ResistanceLevel(price=resume_close - 5.0, source="oi_wall_pe", strength=2)]

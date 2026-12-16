@@ -372,7 +372,6 @@ def test_suppressed_continuation_confirm_preserves_armed_regime_in_cooldown():
         assert state.regime_candles == 16
         assert state.in_pullback is False
         assert state.pullback_candles == 0
-        assert state.pullback_extreme is None
 
         # Once cooldown clears (10m after 10:14 -> 10:24), next pullback fires immediately without re-arming 15 bars
         t_clear = base_ts + timedelta(minutes=24)
@@ -416,7 +415,6 @@ def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0930
         assert state is not None
         assert state.armed is True
         assert state.in_pullback is False
-        assert state.pullback_extreme is None
 
         # First pullback at 09:30 fires immediately on 1-bar resume without spending another 10 bars
         t_open = datetime(2026, 12, 8, 9, 30, tzinfo=IST)

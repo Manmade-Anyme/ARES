@@ -15,10 +15,8 @@ class ContinuationState:
     direction: Direction
     regime_candles: int = 0
     armed: bool = False
-    swing_extreme: Optional[float] = None
     in_pullback: bool = False
     pullback_candles: int = 0
-    pullback_extreme: Optional[float] = None
 
 
 class TrendContinuationDetector:
@@ -144,7 +142,6 @@ class TrendContinuationDetector:
                 state.regime_candles += 1
                 if state.regime_candles >= settings.continuation_regime_min_candles:
                     state.armed = True
-                    state.swing_extreme = candle.high if bull else candle.low
             return None
 
         # Once armed, abort only when EMA9 crosses EMA15 against the trend.
@@ -157,10 +154,6 @@ class TrendContinuationDetector:
             aligned = is_uptrend if bull else is_downtrend
             if aligned:
                 state.regime_candles += 1
-                if bull:
-                    state.swing_extreme = max(state.swing_extreme, candle.high)
-                else:
-                    state.swing_extreme = min(state.swing_extreme, candle.low)
 
             ema_stacked = (
                 prev_ema9 is not None
@@ -173,15 +166,10 @@ class TrendContinuationDetector:
             if ema_pullback:
                 state.in_pullback = True
                 state.pullback_candles = 1
-                state.pullback_extreme = candle.low if bull else candle.high
             return None
 
-        # In pullback: track its depth, and watch for 1-bar resumption or timeout.
+        # In pullback: track duration, and watch for 1-bar resumption or timeout.
         state.pullback_candles += 1
-        if bull:
-            state.pullback_extreme = min(state.pullback_extreme, candle.low)
-        else:
-            state.pullback_extreme = max(state.pullback_extreme, candle.high)
 
         if state.pullback_candles > settings.continuation_pullback_max_candles:
             self.state = None
@@ -198,10 +186,9 @@ class TrendContinuationDetector:
             # Keep armed trend regime alive; only drop the suppressed pullback attempt.
             state.in_pullback = False
             state.pullback_candles = 0
-            state.pullback_extreme = None
             return None
 
-        signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume, levels=levels)
+        signal = self._build_signal(candle=candle, state=state, avg_volume=avg_volume)
         self.state = None  # Reset after resolving, win or under-score
         return signal
 
@@ -210,7 +197,6 @@ class TrendContinuationDetector:
         candle: OHLCVCandle,
         state: ContinuationState,
         avg_volume: float,
-        levels: List[ResistanceLevel],
     ) -> Optional[AresSignal]:
         """
         Scores the 1-bar EMA9 resumption candidate on 4 conditions and, if it
