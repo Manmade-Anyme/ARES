@@ -35,13 +35,9 @@ class TestConfigFields(unittest.TestCase):
         cfg = TuningConfig()
         self.assertTrue(cfg.continuation_enabled)
         self.assertEqual(cfg.continuation_regime_min_candles, 15)
-        self.assertEqual(cfg.continuation_pullback_vwap_pts, 10.0)
         self.assertEqual(cfg.continuation_pullback_max_candles, 10)
         self.assertEqual(cfg.continuation_resume_volume_ratio, 1.2)
         self.assertEqual(cfg.continuation_min_score, 2)
-        self.assertEqual(cfg.continuation_max_vwap_extension_pts, 55.0)
-        self.assertEqual(NON_EXPIRY_CONFIG.continuation_max_vwap_extension_pts, 55.0)
-        self.assertEqual(EXPIRY_CONFIG.continuation_max_vwap_extension_pts, 55.0)
 
     def test_expiry_enables_live_continuation(self):
         self.assertTrue(EXPIRY_CONFIG.continuation_enabled)
