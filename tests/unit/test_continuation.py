@@ -30,6 +30,18 @@ def candle(close, vwap=24100.0, open_=None, high=None, low=None, volume=100000, 
     )
 
 
+def _feed_regime(det, n_aligned, close=24110.0, vwap=24100.0, start=0, seed=True, step=0.5):
+    """Seed EMAs if requested, then feed n_aligned trending bars."""
+    minute = start
+    if seed:
+        det.update(candle(close - step, vwap, minute=minute), avg_volume=100000, levels=[])
+        minute += 1
+    sig = None
+    for i in range(n_aligned):
+        sig = det.update(candle(close + i * step, vwap, minute=minute + i), avg_volume=100000, levels=[])
+    return sig
+
+
 class TestConfigFields(unittest.TestCase):
     def test_defaults_present(self):
         cfg = TuningConfig()
@@ -38,6 +50,13 @@ class TestConfigFields(unittest.TestCase):
         self.assertEqual(cfg.continuation_pullback_max_candles, 10)
         self.assertEqual(cfg.continuation_resume_volume_ratio, 1.2)
         self.assertEqual(cfg.continuation_min_score, 2)
+        self.assertAlmostEqual(cfg.continuation_min_session_efficiency, 0.35)
+        self.assertEqual(cfg.continuation_chop_er_window, 30)
+        self.assertAlmostEqual(cfg.continuation_min_chop_er, 0.15)
+        self.assertTrue(cfg.continuation_require_vwap_alignment)
+        self.assertTrue(cfg.continuation_require_5m_ema_alignment)
+        self.assertTrue(cfg.continuation_one_trade_per_leg)
+        self.assertEqual(cfg.continuation_latest_entry_ist, "14:15")
 
     def test_expiry_enables_live_continuation(self):
         self.assertTrue(EXPIRY_CONFIG.continuation_enabled)
@@ -53,19 +72,7 @@ class TestContinuationStateMachine(unittest.TestCase):
         settings.apply_profile(NON_EXPIRY_CONFIG)
 
     def _run_regime(self, n_aligned, close=24110.0, vwap=24100.0, start=0, seed=True, step=0.5):
-        """Seed EMAs if requested, then feed n_aligned rising/falling bars."""
-        minute = start
-        if seed:
-            self.det.update(candle(close - step, vwap, minute=minute), avg_volume=100000, levels=[])
-            minute += 1
-        sig = None
-        for i in range(n_aligned):
-            sig = self.det.update(
-                candle(close + i * step, vwap, minute=minute + i),
-                avg_volume=100000,
-                levels=[],
-            )
-        return sig
+        return _feed_regime(self.det, n_aligned, close=close, vwap=vwap, start=start, seed=seed, step=step)
 
     def test_works_without_pdh_pdl(self):
         """EMA9/15 continuation does not require pdh/pdl."""
@@ -116,6 +123,13 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.assertEqual(signal.trigger_price, resume_close)
         self.assertEqual(signal.stop_loss, 0.0)
         self.assertEqual(signal.market_context.get("recommended_exit_policy"), "BOOK_FULL_AT_T1_SINGLE_LOT")
+        self.assertEqual(signal.market_context.get("entry_time_ist"), "09:32")
+        self.assertTrue(signal.market_context.get("one_trade_per_leg"))
+        self.assertTrue(signal.market_context.get("vwap_aligned"))
+        self.assertIn("session_efficiency", signal.market_context)
+        self.assertIn("chop_er", signal.market_context)
+        self.assertIn("ema9_5m", signal.market_context)
+        self.assertIn("ema15_5m", signal.market_context)
         self.assertIsNone(self.det.state)
 
     def test_resumption_requires_close_past_ema9(self):
@@ -208,13 +222,13 @@ class TestContinuationStateMachine(unittest.TestCase):
     def test_low_score_resumption_suppressed(self):
         settings.apply_profile(dataclasses.replace(NON_EXPIRY_CONFIG, continuation_min_score=4))
         n = settings.continuation_regime_min_candles
-        # Trade below VWAP with weak resumption volume -> score = 2 < 4.
-        self._run_regime(n, close=24090.0, vwap=24150.0)
-        pullback = candle(self.det._ema15 + 0.5, 24150.0, open_=self.det._ema9 + 1.0,
+        # VWAP-aligned with weak resumption volume -> score = 3 < 4.
+        self._run_regime(n, close=24110.0, vwap=24100.0)
+        pullback = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
                           low=self.det._ema15 - 1.0, minute=n + 1)
         self.det.update(pullback, avg_volume=100000, levels=[])
 
-        resume = candle(self.det._ema9 + 5.0, 24150.0, open_=self.det._ema15, volume=50000, minute=n + 2)
+        resume = candle(self.det._ema9 + 5.0, 24100.0, open_=self.det._ema15, volume=50000, minute=n + 2)
         signal = self.det.update(resume, avg_volume=100000, levels=[])
         self.assertIsNone(signal)
         self.assertIsNone(self.det.state)
@@ -260,8 +274,8 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.assertIsNotNone(signal)
         self.assertGreater(abs(signal.trigger_price - 24100.0), 55.0)
 
-    def test_allows_counter_vwap_afternoon_recovery(self):
-        """Bullish EMA9/15 continuation fires even when price is still below stale VWAP."""
+    def test_hard_vwap_blocks_counter_vwap_and_allows_when_disabled(self):
+        """Hard VWAP gate blocks counter-VWAP resumption while keeping candidate armed."""
         n = settings.continuation_regime_min_candles
         self._run_regime(n, close=24020.0, vwap=24120.0)
         pullback = candle(self.det._ema15 + 0.5, 24120.0, open_=self.det._ema9 + 1.0,
@@ -269,7 +283,20 @@ class TestContinuationStateMachine(unittest.TestCase):
         self.det.update(pullback, avg_volume=100000, levels=[])
 
         resume = candle(self.det._ema9 + 6.0, 24120.0, open_=self.det._ema15, volume=150000, minute=n + 2)
-        signal = self.det.update(resume, avg_volume=100000, levels=[])
+        blocked = self.det.update(resume, avg_volume=100000, levels=[])
+        self.assertIsNone(blocked)
+        self.assertIsNotNone(self.det.state)
+        self.assertTrue(self.det.state.armed)
+        self.assertFalse(self.det.state.in_pullback)
+        self.assertFalse(self.det._leg_traded_bull)
+
+        # If VWAP requirement is disabled, a subsequent resumption on the same leg succeeds.
+        settings.apply_profile(dataclasses.replace(NON_EXPIRY_CONFIG, continuation_require_vwap_alignment=False))
+        pullback2 = candle(self.det._ema15 + 0.5, 24120.0, open_=self.det._ema9 + 1.0,
+                           low=self.det._ema15 - 1.0, minute=n + 3)
+        self.det.update(pullback2, avg_volume=100000, levels=[])
+        resume2 = candle(self.det._ema9 + 6.0, 24120.0, open_=self.det._ema15, volume=150000, minute=n + 4)
+        signal = self.det.update(resume2, avg_volume=100000, levels=[])
         self.assertIsNotNone(signal)
         self.assertEqual(signal.direction, Direction.BULLISH)
 
@@ -305,3 +332,296 @@ class TestContinuationStateMachine(unittest.TestCase):
         c_next_2 = OHLCVCandle(timestamp=next_day + timedelta(minutes=1), open=24202.0, high=24208.0, low=24201.0, close=24206.0, volume=1000, vwap=24190.0)
         self.det.update(c_next_2, avg_volume=100000, levels=[])
         self.assertEqual(self.det.state.regime_candles, 1)
+
+
+class TestContinuationFiveGates(unittest.TestCase):
+
+    def setUp(self):
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+        self.det = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+
+    def tearDown(self):
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+    def _run_regime(self, n_aligned, close=24110.0, vwap=24100.0, start=0, seed=True, step=0.5):
+        return _feed_regime(self.det, n_aligned, close=close, vwap=vwap, start=start, seed=seed, step=step)
+
+    def test_gate1_session_efficiency_blocks_then_allows_retry_on_same_leg(self):
+        n = settings.continuation_regime_min_candles
+        # Wide early session excursion lowers day_eff < 0.35 while 5m/ER/EMA9>15 remain clean.
+        self.det.update(candle(24100.0, 24090.0, open_=24100.0, high=24260.0, low=24080.0, minute=0),
+                        avg_volume=100000, levels=[])
+        self._run_regime(n, close=24110.0, vwap=24090.0, start=1, seed=False, step=0.5)
+        pullback = candle(self.det._ema15 + 0.5, 24090.0, open_=self.det._ema9 + 1.0,
+                          low=self.det._ema15 - 1.0, minute=n + 1)
+        self.det.update(pullback, avg_volume=100000, levels=[])
+
+        resume_low_eff = candle(self.det._ema9 + 6.0, 24090.0, open_=self.det._ema15, volume=150000, minute=n + 2)
+        self.assertIsNone(self.det.update(resume_low_eff, avg_volume=100000, levels=[]))
+        # Decision A3: drops pullback only, keeps armed and leg unlocked.
+        self.assertIsNotNone(self.det.state)
+        self.assertTrue(self.det.state.armed)
+        self.assertFalse(self.det.state.in_pullback)
+        self.assertFalse(self.det._leg_traded_bull)
+
+        # Climb toward 24200 so resumed close above 24180 pushes day_eff >= 0.35 (|24180 - 24100| / 180 = 0.44).
+        m = n + 3
+        for px in [24140.0, 24165.0, 24185.0, 24195.0, 24200.0]:
+            self.det.update(candle(px, 24090.0, minute=m), avg_volume=100000, levels=[])
+            m += 1
+        pb2 = candle(self.det._ema15 + 0.5, 24090.0, open_=self.det._ema9 + 1.0,
+                     low=self.det._ema15 - 1.0, minute=m)
+        self.det.update(pb2, avg_volume=100000, levels=[])
+        resume_ok = candle(max(self.det._ema9 + 6.0, 24180.0), 24090.0, open_=self.det._ema15, volume=150000, minute=m + 1)
+        sig = self.det.update(resume_ok, avg_volume=100000, levels=[])
+        self.assertIsNotNone(sig)
+        self.assertGreaterEqual(sig.market_context["session_efficiency"], 0.35)
+
+    def test_gate2_local_chop_er_blocks_sawtooth_and_allows_partial_morning_warmup(self):
+        # First confirm partial-window morning warmup (< 30 bars) passes when clean (from 09:15..09:32).
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n)
+        pb = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                    low=self.det._ema15 - 1.0, minute=n + 1)
+        self.det.update(pb, avg_volume=100000, levels=[])
+        res = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=n + 2)
+        sig = self.det.update(res, avg_volume=100000, levels=[])
+        self.assertIsNotNone(sig)
+        self.assertGreaterEqual(sig.market_context["chop_er"], 0.15)
+
+        # Fresh session with aggressive sawtooth chop over 30 bars -> high path, low net (< 0.15 ER).
+        det2 = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+        day2 = datetime(2026, 7, 8, 9, 15)
+        closes = [24100.0] + [24100.0 + (12.0 if i % 2 == 0 else -11.5) for i in range(1, 20)]
+        for i, cpx in enumerate(closes):
+            c = OHLCVCandle(
+                timestamp=day2 + timedelta(minutes=i),
+                open=cpx - 1.0, high=cpx + 2.0, low=cpx - 2.0, close=cpx,
+                volume=100000, vwap=24080.0,
+            )
+            det2.update(c, avg_volume=100000, levels=[])
+        # Build clean upward regime while sawtooth bars remain in ER30 window (keep ER30 < 0.15).
+        m = len(closes)
+        for j in range(n + 1):
+            cpx = 24120.0 + j * 0.2
+            det2.update(OHLCVCandle(
+                timestamp=day2 + timedelta(minutes=m + j),
+                open=cpx - 0.1, high=cpx + 0.5, low=cpx - 0.5, close=cpx,
+                volume=100000, vwap=24080.0,
+            ), avg_volume=100000, levels=[])
+        m += n + 1
+        pb2 = OHLCVCandle(
+            timestamp=day2 + timedelta(minutes=m),
+            open=det2._ema9 + 0.5, high=det2._ema9 + 1.0, low=det2._ema15 - 1.0,
+            close=det2._ema15 + 0.5, volume=100000, vwap=24080.0,
+        )
+        det2.update(pb2, avg_volume=100000, levels=[])
+        res2 = OHLCVCandle(
+            timestamp=day2 + timedelta(minutes=m + 1),
+            open=det2._ema15, high=det2._ema9 + 7.0, low=det2._ema15 - 0.5,
+            close=det2._ema9 + 6.0, volume=150000, vwap=24080.0,
+        )
+        self.assertIsNotNone(det2.state)
+        self.assertIsNone(det2.update(res2, avg_volume=100000, levels=[]))
+
+    def test_gate4_5m_ema_alignment_blocks_counter_5m_and_handles_missing_bar_bucket_close(self):
+        # Disable Gate 1 & 2 to isolate Gate 4 (5m EMA alignment).
+        settings.apply_profile(dataclasses.replace(
+            NON_EXPIRY_CONFIG,
+            continuation_min_session_efficiency=0.0,
+            continuation_min_chop_er=0.0,
+        ))
+        # 09:15..09:29 (3 completed 5m bars falling: 24250 -> 24198 -> 24140; skip :04 to test rollover close).
+        for m, px in [(0, 24250.0), (5, 24200.0), (9, 24198.0), (14, 24140.0)]:
+            self.det.update(candle(px, 24050.0, minute=m), avg_volume=100000, levels=[])
+        self.assertLess(self.det._ema9_5m, self.det._ema15_5m)
+
+        # Feed bullish 1m bars staying near 24145..24150 until 1m regime arms while 5m remains bearish.
+        m = 15
+        while not (self.det.state and self.det.state.direction == Direction.BULLISH and self.det.state.armed):
+            px = 24146.0 + (m - 15) * 0.25
+            self.det.update(candle(px, 24100.0, minute=m), avg_volume=100000, levels=[])
+            m += 1
+        self.assertLess(self.det._ema9_5m, self.det._ema15_5m)
+
+        pb = candle(self.det._ema15 + 0.2, 24100.0, open_=self.det._ema9 + 0.3,
+                    low=self.det._ema15 - 0.5, minute=m)
+        self.det.update(pb, avg_volume=100000, levels=[])
+        self.assertTrue(self.det.state.in_pullback)
+        res = candle(self.det._ema9 + 2.0, 24100.0, open_=self.det._ema15, volume=150000, minute=m + 1)
+        self.assertIsNone(self.det.update(res, avg_volume=100000, levels=[]))
+        # Gate 4 dropped pullback while preserving armed bull candidate.
+        self.assertTrue(self.det.state.armed)
+        self.assertFalse(self.det.state.in_pullback)
+        # Bearish lock release helper is idempotent and clears bear lock cleanly.
+        self.det._leg_traded_bear = True
+        self.det.release_leg_lock(Direction.BEARISH)
+        self.assertFalse(self.det._leg_traded_bear)
+
+    def test_gate5_one_trade_per_leg_blocks_second_entry_until_ema_cross_or_rollback(self):
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n)
+        pb1 = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                     low=self.det._ema15 - 1.0, minute=n + 1)
+        self.det.update(pb1, avg_volume=100000, levels=[])
+        res1 = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=n + 2)
+        sig1 = self.det.update(res1, avg_volume=100000, levels=[])
+        self.assertIsNotNone(sig1)
+        self.assertTrue(self.det._leg_traded_bull)
+
+        # Continue upward on the SAME bull EMA9/15 leg without crossing -> rebuild 15 regime bars + pullback.
+        m = n + 3
+        self._run_regime(n, close=res1.close + 1.0, vwap=24100.0, start=m, seed=False, step=0.5)
+        m += n
+        pb2 = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                     low=self.det._ema15 - 1.0, minute=m)
+        self.det.update(pb2, avg_volume=100000, levels=[])
+        res2 = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=m + 1)
+        # Blocked by one-trade-per-leg lock.
+        self.assertIsNone(self.det.update(res2, avg_volume=100000, levels=[]))
+
+        # Rollback releases the lock cleanly for the next pullback.
+        self.det.release_leg_lock(Direction.BULLISH)
+        self.assertFalse(self.det._leg_traded_bull)
+        pb3 = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                     low=self.det._ema15 - 1.0, minute=m + 2)
+        self.det.update(pb3, avg_volume=100000, levels=[])
+        res3 = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=m + 3)
+        self.assertIsNotNone(self.det.update(res3, avg_volume=100000, levels=[]))
+
+    def test_gate5_ist_cutoff_blocks_at_1415_and_allows_1414(self):
+        n = settings.continuation_regime_min_candles
+        # Start at 13:57 so resumption hits 14:14 IST (minute 299 from 09:15 = 14:14).
+        start_min = 282
+        self._run_regime(n, start=start_min)
+        pb_min = start_min + 1 + n  # 14:13
+        pb = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                    low=self.det._ema15 - 1.0, minute=pb_min)
+        self.det.update(pb, avg_volume=100000, levels=[])
+        res_1414 = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=pb_min + 1)
+        self.assertEqual(res_1414.timestamp.strftime("%H:%M"), "14:14")
+        self.assertIsNotNone(self.det.update(res_1414, avg_volume=100000, levels=[]))
+
+        # New session where resumption hits 14:15 IST -> blocked.
+        det2 = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+        base = datetime(2026, 7, 8, 9, 15)
+        det2.update(OHLCVCandle(timestamp=base + timedelta(minutes=283), open=24109.5, high=24110.0, low=24109.0, close=24109.5, volume=100000, vwap=24100.0), avg_volume=100000, levels=[])
+        for i in range(n):
+            cpx = 24110.0 + i * 0.5
+            det2.update(OHLCVCandle(timestamp=base + timedelta(minutes=284 + i), open=cpx, high=cpx + 0.5, low=cpx - 0.5, close=cpx, volume=100000, vwap=24100.0), avg_volume=100000, levels=[])
+        pb2 = OHLCVCandle(timestamp=base + timedelta(minutes=284 + n), open=det2._ema9 + 1.0, high=det2._ema9 + 2.0, low=det2._ema15 - 1.0, close=det2._ema15 + 0.5, volume=100000, vwap=24100.0)
+        det2.update(pb2, avg_volume=100000, levels=[])
+        res_1415 = OHLCVCandle(timestamp=base + timedelta(minutes=285 + n), open=det2._ema15, high=det2._ema9 + 7.0, low=det2._ema15 - 0.5, close=det2._ema9 + 6.0, volume=150000, vwap=24100.0)
+        self.assertEqual(res_1415.timestamp.strftime("%H:%M"), "14:15")
+        self.assertIsNone(det2.update(res_1415, avg_volume=100000, levels=[]))
+
+    def test_observe_updates_5m_session_and_resets_leg_lock_without_emitting(self):
+        n = settings.continuation_regime_min_candles
+        self._run_regime(n)
+        pb = candle(self.det._ema15 + 0.5, 24100.0, open_=self.det._ema9 + 1.0,
+                    low=self.det._ema15 - 1.0, minute=n + 1)
+        self.det.update(pb, avg_volume=100000, levels=[])
+        res = candle(self.det._ema9 + 6.0, 24100.0, open_=self.det._ema15, volume=150000, minute=n + 2)
+        self.assertIsNotNone(self.det.update(res, avg_volume=100000, levels=[]))
+        self.assertTrue(self.det._leg_traded_bull)
+
+        # Suppressed bear bars via observe() flip 1m EMA9 <= EMA15 and reset bull leg lock.
+        self.det.observe(candle(24040.0, 24100.0, minute=n + 3))
+        self.det.observe(candle(24030.0, 24100.0, minute=n + 4))
+        self.assertLess(self.det._ema9, self.det._ema15)
+        self.assertFalse(self.det._leg_traded_bull)
+        self.assertFalse(self.det._leg_traded_bear)
+        self.assertIsNotNone(self.det._ema9_5m)
+
+    def test_gate4_blocks_when_fewer_than_two_completed_5m_bars(self):
+        settings.apply_profile(dataclasses.replace(
+            NON_EXPIRY_CONFIG,
+            continuation_regime_min_candles=3,
+            continuation_min_session_efficiency=0.0,
+            continuation_min_chop_er=0.0,
+        ))
+        # m=0..2 (09:15..09:17) -> 0 completed 5m bars (_ema9_5m is None).
+        for m, px in [(0, 24100.0), (1, 24102.0), (2, 24104.0)]:
+            self.det.update(candle(px, 24090.0, minute=m), avg_volume=100000, levels=[])
+        # m=3 pullback (still 0 completed 5m bars), m=3..4 wait: put pb at m=2 after min=2?
+        # Arm at m=3 (09:18): still before 09:19 first 5m close.
+        self.det.update(candle(24106.0, 24090.0, minute=3), avg_volume=100000, levels=[])
+        pb0 = candle(self.det._ema15 + 0.1, 24090.0, open_=self.det._ema9 + 0.2,
+                     low=self.det._ema15 - 0.5, minute=4)  # 09:19 closes 1st 5m bar (ema9_5m == ema15_5m)
+        self.det.update(pb0, avg_volume=100000, levels=[])
+        self.assertEqual(self.det._ema9_5m, self.det._ema15_5m)
+        res_1bar = candle(self.det._ema9 + 4.0, 24090.0, open_=self.det._ema15, volume=150000, minute=5)
+        # Only 1 completed 5m bar -> _ema9_5m == _ema15_5m -> blocked, armed preserved.
+        self.assertIsNone(self.det.update(res_1bar, avg_volume=100000, levels=[]))
+        self.assertTrue(self.det.state.armed)
+        self.assertFalse(self.det.state.in_pullback)
+
+        # Non-datetime / pre-5m-close guard (_ema9_5m is None) explicitly blocks Gate 4.
+        det_zero = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+        det_zero.update(candle(24100.0, 24090.0, minute=0), avg_volume=100000, levels=[])
+        det_zero._session_open = 24090.0
+        det_zero._session_high = 24120.0
+        det_zero._session_low = 24090.0
+        det_zero._recent_closes = [24090.0, 24105.0, 24115.0]
+        self.assertIsNone(det_zero._ema9_5m)
+        self.assertIsNone(
+            det_zero._passes_entry_gates(
+                candle(24115.0, 24090.0, minute=3),
+                Direction.BULLISH,
+                ts_ist=None,
+                window=30,
+            )
+        )
+
+        # Continue first detector past 2nd 5m close (m=9 = 09:24) above bar-1 close -> passes.
+        for px, mm in [(24120.0, 6), (24125.0, 7), (24130.0, 8), (24135.0, 9)]:
+            self.det.update(candle(px, 24090.0, minute=mm), avg_volume=100000, levels=[])
+        self.assertGreater(self.det._ema9_5m, self.det._ema15_5m)
+        pb2 = candle(self.det._ema15 + 0.1, 24090.0, open_=self.det._ema9 + 0.2,
+                     low=self.det._ema15 - 0.5, minute=10)
+        self.det.update(pb2, avg_volume=100000, levels=[])
+        res_2bars = candle(self.det._ema9 + 4.0, 24090.0, open_=self.det._ema15, volume=150000, minute=11)
+        self.assertIsNotNone(self.det.update(res_2bars, avg_volume=100000, levels=[]))
+
+    def test_zero_range_flat_chop_buffer_cap_and_gate_toggles(self):
+        # Zero session range and zero chop path return 0.0 safely and buffer caps at 120.
+        self.assertEqual(self.det._session_efficiency(24100.0), 0.0)
+        self.assertEqual(self.det._chop_efficiency_ratio(30), 0.0)
+        flat = OHLCVCandle(
+            timestamp=datetime(2026, 7, 7, 9, 15),
+            open=24100.0, high=24100.0, low=24100.0, close=24100.0,
+            volume=100000, vwap=24090.0,
+        )
+        self.det.update(flat, avg_volume=100000, levels=[])
+        self.assertEqual(self.det._session_efficiency(24100.0), 0.0)
+        for m in range(1, 130):
+            self.det.update(candle(24100.0, 24090.0, minute=m), avg_volume=100000, levels=[])
+        self.assertEqual(self.det._chop_efficiency_ratio(30), 0.0)
+        self.assertEqual(len(self.det._recent_closes), 120)
+
+        # Disabled 5m & per-leg toggles emit repeatedly on same leg with one_trade_per_leg=False.
+        det2 = TrendContinuationDetector(calibration_policy=DEFAULT_DETECTOR_CALIBRATION_POLICY)
+        settings.apply_profile(dataclasses.replace(
+            NON_EXPIRY_CONFIG,
+            continuation_regime_min_candles=3,
+            continuation_min_session_efficiency=0.0,
+            continuation_min_chop_er=0.0,
+            continuation_require_5m_ema_alignment=False,
+            continuation_one_trade_per_leg=False,
+        ))
+        _feed_regime(det2, 3, close=24110.0, vwap=24100.0, step=1.0)
+        det2.update(candle(det2._ema15 + 0.1, 24100.0, open_=det2._ema9 + 0.2,
+                           low=det2._ema15 - 0.5, minute=4), avg_volume=100000, levels=[])
+        sig1 = det2.update(candle(det2._ema9 + 4.0, 24100.0, open_=det2._ema15,
+                                  volume=150000, minute=5), avg_volume=100000, levels=[])
+        self.assertIsNotNone(sig1)
+        self.assertFalse(sig1.market_context["one_trade_per_leg"])
+
+        _feed_regime(det2, 3, close=sig1.trigger_price + 1.0, vwap=24100.0, start=6, seed=False, step=1.0)
+        det2.update(candle(det2._ema15 + 0.1, 24100.0, open_=det2._ema9 + 0.2,
+                           low=det2._ema15 - 0.5, minute=9), avg_volume=100000, levels=[])
+        sig2 = det2.update(candle(det2._ema9 + 4.0, 24100.0, open_=det2._ema15,
+                                  volume=150000, minute=10), avg_volume=100000, levels=[])
+        self.assertIsNotNone(sig2)
+        self.assertFalse(sig2.market_context["one_trade_per_leg"])
+
