@@ -46,7 +46,7 @@ Keep `continuation_enabled`, `continuation_regime_min_candles`, `continuation_pu
 - `_session_open: Optional[float] = None`
 - `_session_high: Optional[float] = None`
 - `_session_low: Optional[float] = None`
-- `_recent_closes: deque[float] = deque(maxlen=120)`
+- `_recent_closes: List[float] = []` (trimmed to last `max(120, continuation_chop_er_window)` session closes)
 - `_5m_bucket_key: Optional[tuple[int, int, int, int, int]] = None`
 - `_5m_bucket_close: Optional[float] = None`
 - `_ema9_5m: Optional[float] = None`
@@ -80,8 +80,8 @@ Called only when `allow_signal=True` and `state.in_pullback` transitions to 1-ba
 | Gate | Check | Telemetry key (`signal.market_context`) |
 | :--- | :--- | :--- |
 | **5b. Time cutoff** | If `cutoff = parse_ist_time(settings.continuation_latest_entry_ist)` is set and `ts_ist.time() >= cutoff`: block | `"entry_time_ist"` |
-| **5a. Leg lock** | If `settings.continuation_one_trade_per_leg` and (`_leg_traded_bull` if bull else `_leg_traded_bear`): block | `"one_trade_per_leg": True` |
-| **3. Hard VWAP** | If `settings.continuation_require_vwap_alignment` and not (`candle.vwap > 0` and `(candle.close > candle.vwap if bull else candle.close < candle.vwap)`): block | `"vwap_aligned"` (existing) |
+| **5a. Leg lock** | If `settings.continuation_one_trade_per_leg` and (`_leg_traded_bull` if bull else `_leg_traded_bear`): block | `"one_trade_per_leg"` |
+| **3. Hard VWAP** | If `settings.continuation_require_vwap_alignment` and not (`candle.vwap > 0` and `(candle.close > candle.vwap if bull else candle.close < candle.vwap)`): block | `"vwap_aligned"` |
 | **1. Session efficiency** | `rng = (_session_high - _session_low) if (_session_high is not None and _session_low is not None) else 0.0`; `day_eff = abs(candle.close - _session_open) / rng if (rng > 0 and _session_open is not None) else 0.0`; require `day_eff >= settings.continuation_min_session_efficiency` | `"session_efficiency"` |
 | **2. Local chop ER** | `window = max(2, int(settings.continuation_chop_er_window))`; `closes = list(self._recent_closes)[-window:]`; if `len(closes) < 2`: block (`0.0`); else `path = sum(abs(closes[k] - closes[k-1]) for k in range(1, len(closes)))`; `er = abs(closes[-1] - closes[0]) / path if path > 0 else 0.0`; require `er >= settings.continuation_min_chop_er` | `"chop_er"` |
 | **4. 5m EMA9/15 stack** | If `settings.continuation_require_5m_ema_alignment`: require `_ema9_5m is not None and _ema15_5m is not None` and (`_ema9_5m > _ema15_5m` if bull else `_ema9_5m < _ema15_5m`) | `"ema9_5m"`, `"ema15_5m"` |
@@ -89,7 +89,7 @@ Called only when `allow_signal=True` and `state.in_pullback` transitions to 1-ba
 #### D. Blocked Resumption vs Emitted Signal State Transitions
 - If **any** of Gates 1–5 blocks the resumption candle:
   - Drop pullback only: `state.in_pullback = False`, `state.pullback_candles = 0`.
-  - Keep `state.armed = True` and keep leg lock unchanged (`False`) per approved Directive Decision A3.
+  - Keep `state.armed = True` and keep leg lock unchanged (`False`) per approved Directive Decision 3 (Option A).
   - Return `None`.
 - If Gates 1–5 pass, call `_build_signal(...)`:
   - If `score < settings.continuation_min_score`: `self.state = None`, return `None` (preserves existing score-suppression state contract).

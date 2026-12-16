@@ -30,9 +30,10 @@ class TrendContinuationDetector:
     regime (no PDH/PDL dependency, no 55-pt VWAP extension cap, and no opposing
     OI-wall room-to-run block), waits for a pullback to touch the 15 EMA while
     EMAs remain stacked, enters on a single confirmation candle closing back
-    past the 9 EMA, and enforces five quality gates (session directional
-    efficiency, local 30-bar non-chop ER, hard VWAP alignment, completed 5m
-    EMA9/15 stack, one trade per 1m EMA9/15 leg, and late-session IST cutoff).
+    past the 9 EMA, and enforces five quality gates: (1) session directional
+    efficiency, (2) local 30-bar non-chop ER, (3) hard VWAP alignment, (4)
+    completed 5m EMA9/15 stack, and (5) one trade per 1m EMA9/15 leg +
+    late-session IST cutoff.
     """
 
     def __init__(self, calibration_policy=None):
@@ -75,11 +76,10 @@ class TrendContinuationDetector:
         next_ema15 = price if ema15 is None else (2.0 / 16.0) * price + (14.0 / 16.0) * ema15
         return next_ema9, next_ema15
 
-    def _update_5m_ema(self, candle: OHLCVCandle) -> None:
+    def _update_5m_ema(self, close: float, ts_ist: Optional[datetime]) -> None:
         """Aggregate 1m candles into 5m buckets and update 5m EMA9/15 on bar close."""
-        if not isinstance(candle.timestamp, datetime):
+        if ts_ist is None:
             return
-        ts_ist = normalize_ist_timestamp(candle.timestamp)
         bucket_key = (ts_ist.year, ts_ist.month, ts_ist.day, ts_ist.hour, ts_ist.minute // 5)
         if (
             self._5m_bucket_key is not None
@@ -90,7 +90,7 @@ class TrendContinuationDetector:
                 self._5m_bucket_close, self._ema9_5m, self._ema15_5m
             )
         self._5m_bucket_key = bucket_key
-        self._5m_bucket_close = float(candle.close)
+        self._5m_bucket_close = close
         if ts_ist.minute % 5 == 4:
             self._ema9_5m, self._ema15_5m = self._step_ema9_15(
                 self._5m_bucket_close, self._ema9_5m, self._ema15_5m
@@ -106,10 +106,9 @@ class TrendContinuationDetector:
             return 0.0
         return abs(close - self._session_open) / session_range
 
-    def _chop_efficiency_ratio(self) -> float:
+    def _chop_efficiency_ratio(self, window: int) -> float:
         """Compute Kaufman-style efficiency ratio over up to N recent 1m closes."""
-        window = max(2, int(getattr(settings, "continuation_chop_er_window", 30)))
-        closes = self._recent_closes[-window:]
+        closes = self._recent_closes[-max(2, window):]
         if len(closes) < 2:
             return 0.0
         path = sum(abs(closes[idx] - closes[idx - 1]) for idx in range(1, len(closes)))
@@ -121,20 +120,22 @@ class TrendContinuationDetector:
         self,
         candle: OHLCVCandle,
         direction: Direction,
+        *,
+        ts_ist: Optional[datetime],
+        window: int,
     ) -> Optional[Dict[str, Any]]:
         """Evaluate the five trend-quality entry gates before emitting a signal."""
         bull = direction == Direction.BULLISH
 
         # Gate 5b: Block late-session chop at or after configured IST cutoff.
         cutoff = parse_ist_time(getattr(settings, "continuation_latest_entry_ist", "14:15"))
-        if isinstance(candle.timestamp, datetime) and cutoff is not None:
-            if normalize_ist_timestamp(candle.timestamp).time() >= cutoff:
-                return None
+        if ts_ist is not None and cutoff is not None and ts_ist.time() >= cutoff:
+            return None
 
         # Gate 5a: Allow at most one signal per directional 1m EMA9/15 leg.
-        if getattr(settings, "continuation_one_trade_per_leg", True):
-            if self._leg_traded_bull if bull else self._leg_traded_bear:
-                return None
+        one_trade_per_leg = bool(getattr(settings, "continuation_one_trade_per_leg", True))
+        if one_trade_per_leg and (self._leg_traded_bull if bull else self._leg_traded_bear):
+            return None
 
         # Gate 3: Hard trend-side VWAP alignment on confirmation candle.
         vwap_aligned = (
@@ -150,7 +151,7 @@ class TrendContinuationDetector:
             return None
 
         # Gate 2: Local non-chop efficiency ratio over recent 1m closes.
-        chop_er = self._chop_efficiency_ratio()
+        chop_er = self._chop_efficiency_ratio(window)
         if chop_er < float(getattr(settings, "continuation_min_chop_er", 0.15)):
             return None
 
@@ -162,6 +163,9 @@ class TrendContinuationDetector:
                 return None
 
         return {
+            "entry_time_ist": ts_ist.strftime("%H:%M") if ts_ist is not None else None,
+            "one_trade_per_leg": one_trade_per_leg,
+            "vwap_aligned": vwap_aligned,
             "session_efficiency": round(day_eff, 4),
             "chop_er": round(chop_er, 4),
             "ema9_5m": round(self._ema9_5m, 2) if self._ema9_5m is not None else None,
@@ -218,8 +222,9 @@ class TrendContinuationDetector:
         *,
         allow_signal: bool,
     ) -> Optional[AresSignal]:
-        if isinstance(candle.timestamp, datetime):
-            candle_date = normalize_ist_timestamp(candle.timestamp).date()
+        ts_ist = normalize_ist_timestamp(candle.timestamp) if isinstance(candle.timestamp, datetime) else None
+        if ts_ist is not None:
+            candle_date = ts_ist.date()
             if self._session_date is not None and candle_date != self._session_date:
                 self._reset_session_state(candle_date)
             else:
@@ -239,7 +244,7 @@ class TrendContinuationDetector:
         if len(self._recent_closes) > max_keep:
             del self._recent_closes[:-max_keep]
 
-        self._update_5m_ema(candle)
+        self._update_5m_ema(float(candle.close), ts_ist)
 
         prev_ema9, prev_ema15 = self._ema9, self._ema15
         self._ema9, self._ema15 = self._step_ema9_15(float(candle.close), self._ema9, self._ema15)
@@ -315,7 +320,12 @@ class TrendContinuationDetector:
             return None
 
         gate_telemetry = (
-            self._passes_entry_gates(candle=candle, direction=state.direction)
+            self._passes_entry_gates(
+                candle=candle,
+                direction=state.direction,
+                ts_ist=ts_ist,
+                window=window,
+            )
             if allow_signal
             else None
         )
@@ -344,7 +354,7 @@ class TrendContinuationDetector:
         candle: OHLCVCandle,
         state: ContinuationState,
         avg_volume: float,
-        gate_telemetry: Optional[Dict[str, Any]] = None,
+        gate_telemetry: Dict[str, Any],
     ) -> Optional[AresSignal]:
         """
         Scores the 1-bar EMA9 resumption candidate on 4 conditions and, if it
@@ -363,12 +373,10 @@ class TrendContinuationDetector:
         regime_confirmed = state.regime_candles >= settings.continuation_regime_min_candles
         # 3. Resumption volume: this candle confirms with above-average participation.
         resume_volume = avg_volume > 0 and candle.volume >= settings.continuation_resume_volume_ratio * avg_volume
-        # 4. VWAP alignment (informational score factor, not a hard gate).
-        vwap_aligned = (
-            candle.vwap > 0
-            and (candle.close > candle.vwap if bull else candle.close < candle.vwap)
-        )
+        # 4. VWAP alignment (enforced by Gate 3 when enabled; scored for confidence).
+        vwap_aligned = bool(gate_telemetry["vwap_aligned"])
 
+        # shortcut: ema_aligned, regime_confirmed, and default Gate 3 make score >= 3; keep continuation_min_score=2 for toggle/test compat
         score = sum([ema_aligned, regime_confirmed, resume_volume, vwap_aligned])
         if score < settings.continuation_min_score:
             return None
@@ -411,7 +419,7 @@ class TrendContinuationDetector:
             option_type=option_type,
             market_context={
                 "recommended_exit_policy": "BOOK_FULL_AT_T1_SINGLE_LOT",
-                **(gate_telemetry or {}),
+                **gate_telemetry,
             },
         )
         return self.calibration_policy.apply_to_signal(signal) if self.calibration_policy else signal

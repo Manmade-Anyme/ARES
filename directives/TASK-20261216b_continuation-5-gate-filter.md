@@ -42,7 +42,7 @@ All 5 gates are configurable via `TuningConfig` (`config_profiles.py`) and enfor
    - Maintain a rolling session buffer of recent 1m closes up to `continuation_chop_er_window` (`30` bars), reset on new session date.
    - Formula: `er = abs(closes[-1] - closes[0]) / sum(abs(closes[k] - closes[k - 1]))`.
    - Block if `sum_abs_moves <= 0` or `er < continuation_min_chop_er` (`0.15`).
-   - *Warmup policy (confirm below):* Compute over available session closes once regime bars are met even when `len(closes) < 30` (e.g. `09:30–09:43` morning sessions) vs requiring full 30 bars.
+   - *Warmup policy (resolved):* Compute over available intraday session closes (`2 <= len(closes) <= 30`) so early-morning `09:30–09:43` breakouts are not silently blocked by buffer length.
 
 3. **Gate 3 — Hard VWAP Alignment**
    - Require `candle.vwap > 0` and (`candle.close > candle.vwap` for bullish, `candle.close < candle.vwap` for bearish) as a hard gate on signal emission.
@@ -54,28 +54,20 @@ All 5 gates are configurable via `TuningConfig` (`config_profiles.py`) and enfor
    - Require active 5m alignment in signal direction (`ema9_5m > ema15_5m` for bullish; `ema9_5m < ema15_5m` for bearish). Block when 5m EMAs have not yet diverged (`< 2` completed 5m bars) or point against the trade.
    - *Note:* If `engine` startup backfills/warms intraday bars via `observe()`, 5m EMAs seed naturally across earlier completed 5m bars.
 
-5. **Gate 5 — One Trade per 1m EMA9/15 Leg + IST Cutoff (`14:00` or `14:15`)**
+5. **Gate 5 — One Trade per 1m EMA9/15 Leg + IST Cutoff (`"14:15"`)**
    - **Per-leg limit:** Allow at most **1 emitted `TREND_CONTINUATION` signal** per directional 1m EMA9/15 leg.
      - Bull leg lock resets only when `_ema9 <= _ema15` or session changes.
      - Bear leg lock resets only when `_ema9 >= _ema15` or session changes.
-     - Downstream gate rejection in `AresEngine` (`rollback_signal_quota` on R:R or IV gate rejection) releases the leg lock so a blocked candidate does not burn the leg.
-   - **Late-session cutoff:** Block new `TREND_CONTINUATION` signals when candle IST time is `>= continuation_latest_entry_ist` (`"14:00"` or `"14:15"`). State machine tracking (`observe`) continues cleanly.
+     - Downstream gate rejection in `AresEngine` (`_release_suppressed_detector_quota` on R:R or IV gate rejection) releases the leg lock so a blocked candidate does not burn the leg.
+   - **Late-session cutoff:** Block new `TREND_CONTINUATION` signals when candle IST time is `>= continuation_latest_entry_ist` (`"14:15"`). State machine tracking (`observe`) continues cleanly.
 
 ---
 
-## 4. Open Decisions for Human Approval
+## 4. Resolved Decisions (Approved 2026-12-16)
 
-Before moving to the Architect ADR phase, please confirm:
-
-1. **Late-Session IST Cutoff (`continuation_latest_entry_ist`):**
-   - **Option A (`"14:00"`):** Stricter cutoff; across 30 Supabase live trades allowed `8` (`+72.9` spot / `+17.9` option) and blocked `22` (blocks `2026-12-16 14:09` winner as afternoon chop risk).
-   - **Option B (`"14:15"`):** Matches headline 26d replay (`45` trades, `76%` WR, `+460.0` net spot; Supabase `9` allowed `+60.2` spot / `+4.2` option).
-2. **`ER30` Morning Warmup (`len(closes) < 30`):**
-   - **Option A (Recommended):** Compute `ER` on available intraday closes (`2 <= len <= 30`) so early-morning `09:30–09:43` trend breakouts are not silently blocked by buffer length.
-   - **Option B:** Strictly require all `30` bars (`len == 30`, effectively gating entries before `09:44`).
-3. **`allow_signal=True` Gate Block State Reset:**
-   - **Option A (Recommended):** If a pullback resumption is blocked by Gates 1–4, drop the pullback (`in_pullback = False`, `pullback_candles = 0`) while keeping `armed = True` and the leg **unlocked**, so if market conditions improve later in the *same* EMA9/15 leg, the next clean EMA15 pullback can trigger once.
-   - **Option B:** Wipe `self.state = None` (requiring another `continuation_regime_min_candles` of alignment before re-arming).
+1. **Late-Session IST Cutoff (`continuation_latest_entry_ist`):** Approved **Option B (`"14:15"`)** — allows `< 14:15` (`14:14` allowed) and blocks `>= 14:15` (`45` replay trades, `76%` WR, `+460.0` net spot; `9` allowed `+60.2` spot / `+4.2` option in Supabase).
+2. **`ER30` Morning Warmup (`len(closes) < 30`):** Approved **Option A** — compute `ER` over available intraday closes (`2 <= len <= 30`).
+3. **`allow_signal=True` Gate Block State Reset:** Approved **Option A** — drop only pullback (`in_pullback = False`, `pullback_candles = 0`) while keeping `armed = True` and the leg **unlocked** so a later qualifying pullback on the same 1m `EMA9/15` leg can still fire once.
 
 ---
 
