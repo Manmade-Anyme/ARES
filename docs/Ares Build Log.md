@@ -2,6 +2,18 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and Missed-Bar Recovery (`TASK-20261217a`)
+
+Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar) and why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST). Found two coupled root causes in ARES: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`+0.2–0.6s`/min plus `+5s` on retry bursts) to `10:26:53.768` IST, causing `option_chain` spot (`+11+` pts inside the `10:26` bar) to exceed the `0.5 * T1` `INVALID_BRACKET_STALE_SPOT` cutoff and dropping `09:43`, `10:07`, and `10:26` bars; and (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher spacing and aborted after 3 attempts.
+- **Changes**:
+  - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()`, `remaining_dhan_pace()`, and `is_auth_dhan_response()` shared across fetchers.
+  - `fetchers/oi_fetcher.py`: Paced `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` after prior Dhan requests, increased `fetch_chain()` attempts to `4` with `1.2s * (attempt + 1)` empty-remarks backoff, and failed fast on explicit auth errors.
+  - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state, failed fast on explicit auth payloads in `fetch_latest_candle()`, and added `get_missed_candles_before()` (strictly intra-session after `after_timestamp`, returning `[]` on `None` to preserve zero cold-start backlog replay).
+  - `engine.py`: Added `AresEngine.warm_candle()` sharing `_warm_detectors_without_signal()` so skipped mid-session bars update `candle_buffer` and multi-candle detectors without emitting stale signals.
+  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()` / `_next_poll_delay_and_retry()` (wall-clock `:01.5` targeting + bounded `5s/10s/15s` same-minute retry when an expected bar is pending before engine handoff), daily session watermark reset, and mid-session missed-bar replay through `engine.warm_candle()` + `position_manager.update_trades()`.
+  - `docs/completed-candle-inputs.md`: Updated missed-bar warmup contract notes while retaining at-most-once engine semantics and zero pre-startup replay.
+- **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (`9 passed in 1.17s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,085 passed, 9 warnings, 48 subtests passed in 82.63s`).
+
 ## 2026-12-16 · 5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`)
 
 Audited live low-IV/choppy continuation sensitivity across `26` Dhan 1m sessions (`2026-11-09`–`2026-12-16`) and `30` closed Supabase `TREND_CONTINUATION` trades. Reverting to legacy VWAP (`-122.9` to `-171.4` net spot over 25d) and 1m/5m EMA slope angles (`+462 -> +74` due to late entries) degraded edge, whereas layering five hard trend-quality filters on top of the 1m `EMA9/15` core lifted `26d` replay from `168` trades (`6.5/day`, `+126.3` net, `H2 -90.2`) to `45` trades (`1.7/day`, `76%` WR, `+460.0` net, `H1 +280 / H2 +180`) and blocked `21/30` Supabase trades (`-20.1` spot / `-53.2` option) while preserving `9/30` (`+60.2` spot / `+4.2` option).
