@@ -4,6 +4,18 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Wall-Clock Polling Alignment, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`):**
+  - **Root causes (`2026-12-17` live incident on `ares-xzy-gq`)**:
+    1. Pre-market `30s` polling (`09:15:28` start) and unaligned post-cycle `sleep(60)` drifted by fetch latency (`0.2–0.6s`/min) plus `+5s` on transient Dhan failures (`09:44:34` and `10:08:44` IST) to **`10:26:53.768` IST**. Fetching `option_chain` `53.8s` into the next candle caused spot inside `signal_id=751` (`10:25:00` bar) to exceed the `0.5 * T1` (`11.00 pt`) staleness threshold (`INVALID_BRACKET_STALE_SPOT`), leaving `options_sizing.security_id == ""` (causing Talos to skip the trade) and skipping `09:43`, `10:07`, and `10:26`. Meanwhile, `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan REST calls with no cross-fetcher pace guard.
+    2. When T2 (`25600.00`) touched on `#8862` (`10:48:08 IST`), `alerts.format_trade_update_payload()` rendered `trade["state"]` (`T1_HIT`, deliberately retained for open ATR runner state) under `⭐ Status`, contradicting `Action: Target 2 touched! ATR runner remains active.`.
+  - **Changes**:
+    - `fetchers/__init__.py`: Added thread-safe shared Dhan request pacing helpers (`note_dhan_request()`, `remaining_dhan_pace()`).
+    - `fetchers/price_fetcher.py`: Recorded REST timestamps into shared Dhan pace state in `_throttled_range_request()` / `_protective_request()`.
+    - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` at `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3` (`15s` cycle budget).
+    - `main.py`: Clamped pre-market sleeps to hit `09:15:00` sharp (`_pre_market_sleep_seconds()`), replaced unaligned `sleep(60)` with wall-clock `:01.5` boundary targeting (`_aligned_poll_delay()` + `_cycle_poll_sleep()`), and added capped same-minute retries (`5s`, `10s`, `15s`, max `3` per minute before resetting to `:01.5`) when `candle is None` or a pre-ack cycle fails.
+    - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` on Discord `T2_TOUCHED` updates without mutating `trade["state"]` (`T1_HIT`) in DB/memory.
+  - **Tests**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (`7 passed`; targeted suites `270 passed in 51.48s`); `ruff check` clean (`All checks passed!`); full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
+
 - **5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`):**
   - **Root cause (26-day Dhan 1m replay `2026-11-09`–`2026-12-16` & 30 live Supabase `TREND_CONTINUATION` trades):** Post-PR #245 baseline 1m `EMA9/15` fired `6.5/day` (`168` signals, `+462.3` gross / `+126.3` net after `2 pt` friction, `H2 -90.2` net) with vacuous `continuation_min_score = 2` (2 of 4 conditions always `True`), over-trading flat/choppy low-IV sessions (`2026-12-16`) and retrying the same 1m leg repeatedly. Applying the 5-gate stack reduces replay volume to `45` trades (`1.7/day`), `76%` WR, `+550.0` gross / `+460.0` net (`H1 +280` / `H2 +180`), and blocks `21/30` Supabase continuation trades (`-20.1` spot / `-53.2` option) while retaining `9/30` (`+60.2` spot / `+4.2` option).
   - **Changes**:

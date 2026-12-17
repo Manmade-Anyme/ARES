@@ -867,6 +867,9 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
     entry_str = f"**{entry_val}**" if entry_val != "unavailable" else "unavailable"
     sl_val = _number(trade.get("stop_loss"))
     sl_str = f"**{sl_val}**" if sl_val != "unavailable" else "unavailable"
+    # T2_TOUCHED is a non-terminal ATR runner milestone whose DB state stays T1_HIT;
+    # display T2_TOUCHED in the alert status line so it does not contradict Action.
+    display_status = "T2_TOUCHED" if update_type == "T2_TOUCHED" else trade.get("state", "OPEN")
 
     description = f"""
 🕒 **Time**    : {display_time}
@@ -874,7 +877,7 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
 ⚡ **Action**  : **{action_text}**
 ✅ **Entry**   : {entry_str}
 🛑 **New SL**  : {sl_str}
-⭐ **Status**  : **{trade.get('state', 'OPEN')}**
+⭐ **Status**  : **{display_status}**
 """
     opt_trailing = (trade.get("market_context") or {}).get("option_trailing")
     if update_type in {"ATR_SL_UPDATED", "ATR_SL_HIT"} and not (

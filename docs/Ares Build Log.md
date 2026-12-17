@@ -2,6 +2,17 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`)
+
+Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar), why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST), why `#8862` (`T2_TOUCHED` at `10:48:08 IST`) showed `⭐ Status : T1_HIT`, and verified that `signal_id=752` (`11f7dd5e-4ba9-5ed2-b4e2-6c1c0bc221bc`) executed cleanly on all 3 Talos accounts before hitting spot SL (`25609.15`) at `10:48:32 IST`. Found: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`10:26:53.768`, and again `10:28:00.45 -> 10:51:09.73` IST), triggering `INVALID_BRACKET_STALE_SPOT` on `751`; (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher pacing; and (3) `alerts.py` displayed `trade["state"]` (`T1_HIT`) verbatim on non-terminal `T2_TOUCHED` runner alerts.
+- **Changes**:
+  - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()` and `remaining_dhan_pace()` shared across fetchers.
+  - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state.
+  - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3`.
+  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()`, and `_cycle_poll_sleep()` (wall-clock `:01.5` targeting + capped `5s/10s/15s` same-minute retries, max `3` per minute, on `candle is None` or pre-ack failures).
+  - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` for `T2_TOUCHED` Discord updates while retaining `trade["state"] == "T1_HIT"` in DB/memory.
+- **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (targeted regression suites `270 passed in 51.48s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
+
 ## 2026-12-16 · 5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`)
 
 Audited live low-IV/choppy continuation sensitivity across `26` Dhan 1m sessions (`2026-11-09`–`2026-12-16`) and `30` closed Supabase `TREND_CONTINUATION` trades. Reverting to legacy VWAP (`-122.9` to `-171.4` net spot over 25d) and 1m/5m EMA slope angles (`+462 -> +74` due to late entries) degraded edge, whereas layering five hard trend-quality filters on top of the 1m `EMA9/15` core lifted `26d` replay from `168` trades (`6.5/day`, `+126.3` net, `H2 -90.2`) to `45` trades (`1.7/day`, `76%` WR, `+460.0` net, `H1 +280 / H2 +180`) and blocked `21/30` Supabase trades (`-20.1` spot / `-53.2` option) while preserving `9/30` (`+60.2` spot / `+4.2` option).
