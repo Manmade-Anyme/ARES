@@ -646,73 +646,50 @@ def _pre_market_sleep_seconds(now: datetime, max_step: float = 30.0) -> float:
     """Sleep up to `max_step` seconds, clamping so wakeup hits 09:15:00 sharp."""
     if not isinstance(now, datetime_module.datetime):
         return float(max_step)
-    market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
-    remaining = (market_open - now).total_seconds()
-    if remaining <= 0:
-        return 0.0
-    return min(float(max_step), remaining)
+    remaining = (now.replace(hour=9, minute=15, second=0, microsecond=0) - now).total_seconds()
+    return min(float(max_step), max(0.0, remaining))
 
 
 def _aligned_poll_delay(
     now: datetime,
     poll_interval: float,
     *,
-    candle_pending: bool = False,
-    retry_attempt: int = 0,
+    retry_attempt: Optional[int] = None,
     offset_seconds: float = 1.5,
 ) -> float:
-    """Compute seconds until the next wall-clock :01.5 boundary, or bounded retry if behind."""
+    """Target wall-clock :01.5 past each minute, or bounded same-minute retry when behind."""
     if not isinstance(now, datetime_module.datetime) or float(poll_interval) < 60.0:
         return float(poll_interval)
     minute_start = now.replace(second=0, microsecond=0)
-    current_target = minute_start + timedelta(seconds=offset_seconds)
     next_boundary = minute_start + timedelta(minutes=1, seconds=offset_seconds)
-
-    if candle_pending and now.time() >= time(9, 16):
+    if retry_attempt is not None and now.time() >= time(9, 16):
+        current_target = minute_start + timedelta(seconds=offset_seconds)
         if now < current_target:
             return max(0.1, (current_target - now).total_seconds())
-        backoff_steps = (5.0, 10.0, 15.0)
-        step = backoff_steps[min(max(0, int(retry_attempt)), len(backoff_steps) - 1)]
-        until_next = max(0.5, (next_boundary - now).total_seconds())
-        return min(step, until_next)
-
+        step = (5.0, 10.0, 15.0)[min(max(0, int(retry_attempt)), 2)]
+        return min(step, max(0.5, (next_boundary - now).total_seconds()))
     return max(0.5, (next_boundary - now).total_seconds())
 
 
-def _naive_ist_timestamp(ts: datetime) -> Optional[datetime]:
-    """Normalize a datetime to naive IST for candle watermark comparisons."""
-    if not isinstance(ts, datetime_module.datetime):
-        return None
-    return ts.astimezone(IST).replace(tzinfo=None) if ts.tzinfo is not None else ts
-
-
-def _next_poll_delay_and_retry(
+def _cycle_poll_sleep(
     now: datetime,
     cycle_start_mono: float,
-    last_acked_bar_ts: Optional[datetime],
+    poll_interval: float,
     retry_attempt: int,
     *,
-    poll_interval: float,
-    check_pending: bool = True,
+    retrying: bool,
 ) -> tuple[float, int]:
-    """Compute wall-clock sleep seconds and updated retry counter for the next cycle."""
+    """Compute wall-clock sleep delay using elapsed monotonic time since cycle start."""
     if not isinstance(now, datetime_module.datetime):
         return float(poll_interval), retry_attempt
     now_after = now + timedelta(seconds=max(0.0, monotonic() - cycle_start_mono))
-    expected_bar = _naive_ist_timestamp(now_after).replace(second=0, microsecond=0) - timedelta(minutes=1)
-    candle_pending = (
-        check_pending
-        and now_after.time() >= time(9, 16)
-        and (last_acked_bar_ts is None or last_acked_bar_ts < expected_bar)
-    )
+    active_retry = retrying and now_after.time() >= time(9, 16)
     delay = _aligned_poll_delay(
         now_after,
         poll_interval,
-        candle_pending=candle_pending,
-        retry_attempt=retry_attempt,
+        retry_attempt=retry_attempt if active_retry else None,
     )
-    next_retry = retry_attempt + 1 if candle_pending else retry_attempt
-    return delay, next_retry
+    return delay, (retry_attempt + 1 if active_retry else 0)
 
 
 def _session_now():
@@ -1480,7 +1457,6 @@ async def run(shutdown_started=None):
     buffers_full_printed = False
     last_error_msg = None
     last_heartbeat_time = None
-    last_acked_bar_ts = None
     candle_retry_attempt = 0
     report_sent = {"weekly": False, "monthly": False}
     report_scheduler_task = None
@@ -1506,7 +1482,6 @@ async def run(shutdown_started=None):
             if current_time >= time(9, 15) and now.date() != last_vwap_reset_date:
                 price_fetcher.reset_vwap()
                 last_vwap_reset_date = now.date()
-                last_acked_bar_ts = None
                 candle_retry_attempt = 0
                 print(f"{C}[{now.strftime('%H:%M:%S')}] 🔄 VWAP reset for the new session.{RESET}")
             
@@ -1548,6 +1523,7 @@ async def run(shutdown_started=None):
                 waiting_printed = False
             
             candle_fetched = False
+            candle_acked = False
             try:
                 await _retry_reference_entries(position_manager)
                 # Fetch latest price candle
@@ -1585,13 +1561,12 @@ async def run(shutdown_started=None):
                         )
                     if _session_now().time() >= time(15, 40):
                         continue
-                    delay, candle_retry_attempt = _next_poll_delay_and_retry(
+                    delay, candle_retry_attempt = _cycle_poll_sleep(
                         now,
                         cycle_start_mono,
-                        last_acked_bar_ts,
+                        settings.poll_interval_seconds,
                         candle_retry_attempt,
-                        poll_interval=settings.poll_interval_seconds,
-                        check_pending=True,
+                        retrying=True,
                     )
                     await _sleep_with_tick_exits(
                         delay, tick_feed, position_manager,
@@ -1685,28 +1660,7 @@ async def run(shutdown_started=None):
                 # Once prerequisites succeed, consume before the stateful engine:
                 # a detector exception can occur after its rolling buffers mutate.
                 price_fetcher.acknowledge_candle(candle)
-                get_missed = getattr(price_fetcher, "get_missed_candles_before", None)
-                if callable(get_missed) and last_acked_bar_ts is not None:
-                    missed_bars = get_missed(candle, last_acked_bar_ts) or []
-                    for missed_bar in missed_bars:
-                        warm_fn = getattr(engine, "warm_candle", None)
-                        if callable(warm_fn):
-                            warm_fn(missed_bar, levels=levels, pdh=pdh, pdl=pdl, pdc=pdc)
-                        try:
-                            missed_events = await position_manager.update_trades(
-                                missed_bar.close,
-                                candle_high=missed_bar.high,
-                                candle_low=missed_bar.low,
-                                candle_timestamp=missed_bar.timestamp,
-                            )
-                            if any(ev_type == "SL_HIT" for _, ev_type in missed_events):
-                                engine.clear_cooldown()
-                        except Exception as missed_err:
-                            logger.warning("Missed-candle exit catch-up failed: %s", missed_err)
-                acked_ts = _naive_ist_timestamp(getattr(candle, "timestamp", None))
-                if acked_ts is not None and (last_acked_bar_ts is None or acked_ts > last_acked_bar_ts):
-                    last_acked_bar_ts = acked_ts
-                candle_retry_attempt = 0
+                candle_acked = True
                 signal = engine.tick(candle, full_chain, atm, iv_change_pct, levels, pdh, pdl, pdc)
 
                 # Close expired watches before publishing fresh watches, retrying failures.
@@ -1952,13 +1906,12 @@ async def run(shutdown_started=None):
                 break
             if session_closed or _session_now().time() >= time(15, 40):
                 continue
-            delay, candle_retry_attempt = _next_poll_delay_and_retry(
+            delay, candle_retry_attempt = _cycle_poll_sleep(
                 now,
                 cycle_start_mono,
-                last_acked_bar_ts,
+                settings.poll_interval_seconds,
                 candle_retry_attempt,
-                poll_interval=settings.poll_interval_seconds,
-                check_pending=cycle_failed,
+                retrying=cycle_failed and not candle_acked,
             )
             await _sleep_with_tick_exits(
                 delay, tick_feed, position_manager,

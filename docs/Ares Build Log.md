@@ -2,17 +2,16 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
-## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and Missed-Bar Recovery (`TASK-20261217a`)
+## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`)
 
-Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar) and why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST). Found two coupled root causes in ARES: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`+0.2–0.6s`/min plus `+5s` on retry bursts) to `10:26:53.768` IST, causing `option_chain` spot (`+11+` pts inside the `10:26` bar) to exceed the `0.5 * T1` `INVALID_BRACKET_STALE_SPOT` cutoff and dropping `09:43`, `10:07`, and `10:26` bars; and (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher spacing and aborted after 3 attempts.
+Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar), why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST), why `#8862` (`T2_TOUCHED` at `10:48:08 IST`) showed `⭐ Status : T1_HIT`, and verified that `signal_id=752` (`11f7dd5e-4ba9-5ed2-b4e2-6c1c0bc221bc`) executed cleanly on all 3 Talos accounts before hitting spot SL (`25609.15`) at `10:48:32 IST`. Found: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`10:26:53.768`, and again `10:28:00.45 -> 10:51:09.73` IST), triggering `INVALID_BRACKET_STALE_SPOT` on `751`; (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher pacing; and (3) `alerts.py` displayed `trade["state"]` (`T1_HIT`) verbatim on non-terminal `T2_TOUCHED` runner alerts.
 - **Changes**:
-  - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()`, `remaining_dhan_pace()`, and `is_auth_dhan_response()` shared across fetchers.
-  - `fetchers/oi_fetcher.py`: Paced `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` after prior Dhan requests, increased `fetch_chain()` attempts to `4` with `1.2s * (attempt + 1)` empty-remarks backoff, and failed fast on explicit auth errors.
-  - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state, failed fast on explicit auth payloads in `fetch_latest_candle()`, and added `get_missed_candles_before()` (strictly intra-session after `after_timestamp`, returning `[]` on `None` to preserve zero cold-start backlog replay).
-  - `engine.py`: Added `AresEngine.warm_candle()` sharing `_warm_detectors_without_signal()` so skipped mid-session bars update `candle_buffer` and multi-candle detectors without emitting stale signals.
-  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()` / `_next_poll_delay_and_retry()` (wall-clock `:01.5` targeting + bounded `5s/10s/15s` same-minute retry when an expected bar is pending before engine handoff), daily session watermark reset, and mid-session missed-bar replay through `engine.warm_candle()` + `position_manager.update_trades()`.
-  - `docs/completed-candle-inputs.md`: Updated missed-bar warmup contract notes while retaining at-most-once engine semantics and zero pre-startup replay.
-- **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (`9 passed in 1.17s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,085 passed, 9 warnings, 48 subtests passed in 82.63s`).
+  - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()` and `remaining_dhan_pace()` shared across fetchers.
+  - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state.
+  - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3`.
+  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()`, and `_cycle_poll_sleep()` (wall-clock `:01.5` targeting + bounded `5s/10s/15s` same-minute retry on `candle is None` or pre-ack failures).
+  - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` for `T2_TOUCHED` Discord updates while retaining `trade["state"] == "T1_HIT"` in DB/memory.
+- **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (targeted regression suites `270 passed in 51.48s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
 
 ## 2026-12-16 · 5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`)
 

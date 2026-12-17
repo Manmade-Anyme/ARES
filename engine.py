@@ -520,50 +520,13 @@ class AresEngine:
         # 8. Return the result
         return signal
 
-    def warm_candle(
-        self,
-        candle: OHLCVCandle,
-        *,
-        levels: Optional[List[ResistanceLevel]] = None,
-        pdh: Optional[float] = None,
-        pdl: Optional[float] = None,
-        pdc: Optional[float] = None,
-    ) -> None:
-        """Advance rolling OHLCV buffers and detectors across a missed bar without emitting signals."""
-        if not isinstance(candle, OHLCVCandle):
-            return
-        candle_date = candle.timestamp.date()
-        if self._oi_wall_session_date is None:
-            self._oi_wall_session_date = candle_date
-        elif candle_date != self._oi_wall_session_date:
-            self.oi_wall_detector.release_terminal_wall(self.oi_wall_detector.current_wall_key)
-            self.oi_wall_filter.reset_session(candle)
-            self._latest_oi_wall_context = None
-            self._oi_wall_session_date = candle_date
-
-        levels = levels or []
-        self.candle_buffer.append(candle)
-        avg_volume = mean([c.volume for c in self.candle_buffer])
-        if getattr(settings, "iv_breakout_enabled", True):
-            self.iv_breakout_detector.observe(candle=candle, iv_current=None, strike=None)
-        self._warm_detectors_without_signal(
-            candle=candle,
-            avg_volume=avg_volume,
-            iv_change_pct=None,
-            atm=None,
-            levels=levels,
-            pdh=pdh,
-            pdl=pdl,
-            pdc=pdc,
-        )
-
     def _warm_detectors_without_signal(
         self,
         *,
         candle: OHLCVCandle,
         avg_volume: float,
         iv_change_pct: Optional[float],
-        atm: Optional[ATMStrikes],
+        atm: ATMStrikes,
         levels: List[ResistanceLevel],
         pdh: Optional[float],
         pdl: Optional[float],

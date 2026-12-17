@@ -40,16 +40,6 @@ def remaining_dhan_pace(min_interval: float = 1.05, now_mono: Optional[float] = 
         return max(0.0, _DHAN_LAST_REQUEST_AT + min_interval - now)
 
 
-def is_auth_dhan_response(response: Any) -> bool:
-    """Return True when a failed Dhan payload explicitly indicates an auth/token error."""
-    if not isinstance(response, dict) or response.get("status") == "success":
-        data = response.get("data") if isinstance(response, dict) else None
-        if not (isinstance(data, dict) and "errorType" in data):
-            return False
-    text = format_dhan_api_error(response).lower()
-    return any(marker in text for marker in ("401", "invalid token", "token expired", "unauthorized", "auth"))
-
-
 def format_dhan_api_error(
     response: Any,
     *,

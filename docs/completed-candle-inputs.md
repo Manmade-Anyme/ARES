@@ -101,16 +101,8 @@ the latest completed bar. Acknowledgment occurs after option-chain and level
 preparation, immediately before engine invocation, so a tick that partially
 mutates detector state and raises cannot be replayed into that state. This
 preserves at-most-once engine processing rather than retrying after every
-downstream failure. Selection remains latest only for live signal generation, and
-there is still no historical backlog replay on cold or late startup
-(`last_acked_bar_ts is None`). Once a live session has acknowledged at least one
-bar (`last_acked_bar_ts` is set), if a transient fetch/chain outage causes a
-subsequent poll to jump over one or more completed bars within the same session,
-`PriceFetcher.get_missed_candles_before()` reconstructs those intermediate
-completed bars from the validated source series so `AresEngine.warm_candle()`
-and `position_manager.update_trades()` advance indicator buffers and intrabar
-exit checks without emitting stale entry signals, while the poll loop snaps back
-to the `:01.5` wall-clock boundary.
+downstream failure. Selection remains latest only: a newer completed bar may
+supersede an unconsumed older bar; there is no historical backlog replay.
 
 `acknowledge_candle()` accepts only an `OHLCVCandle` with a datetime timestamp.
 It normalizes aware timestamps to naive IST, requires the fetcher's initialized

@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 
 from dhanhq import dhanhq
 
-from fetchers import format_dhan_api_error, get_dhan_executor, is_auth_dhan_response, note_dhan_request
+from fetchers import format_dhan_api_error, get_dhan_executor, note_dhan_request
 from models import OHLCVCandle
 from config import settings
 from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
@@ -144,9 +144,7 @@ class PriceFetcher:
                 
                 if response and response.get("status") == "success":
                     break
-                if is_auth_dhan_response(response):
-                    break
-
+                
                 # If we get a failure with no error message (transient Dhan backend issue)
                 remarks = response.get("remarks") if response else None
                 if isinstance(remarks, dict) and all(v is None for v in remarks.values()):
@@ -236,58 +234,6 @@ class PriceFetcher:
         if auto_ack:
             self.acknowledge_candle(candle)
         return candle
-
-    def get_missed_candles_before(
-        self,
-        latest_candle: OHLCVCandle,
-        after_timestamp: Optional[_real_datetime],
-    ) -> list[OHLCVCandle]:
-        """Return completed session bars strictly between `after_timestamp` and `latest_candle`."""
-        if after_timestamp is None or not isinstance(latest_candle, OHLCVCandle):
-            return []
-        after_ts = (
-            after_timestamp.astimezone(IST).replace(tzinfo=None)
-            if after_timestamp.tzinfo is not None
-            else after_timestamp
-        )
-        latest_ts = (
-            latest_candle.timestamp.astimezone(IST).replace(tzinfo=None)
-            if latest_candle.timestamp.tzinfo is not None
-            else latest_candle.timestamp
-        )
-        if latest_ts <= after_ts:
-            return []
-
-        missed: list[OHLCVCandle] = []
-        cum_tp_vol = 0.0
-        cum_vol = 0
-        for row in self.watch_candles:
-            if not isinstance(row, dict) or not row.get("complete"):
-                continue
-            try:
-                bar_ts = _real_datetime.fromisoformat(str(row["timestamp"])).replace(tzinfo=None)
-            except (TypeError, ValueError):
-                continue
-            if bar_ts.date() != latest_ts.date():
-                continue
-            vol = int(row["volume"])
-            typical = (float(row["high"]) + float(row["low"]) + float(row["close"])) / 3.0
-            cum_tp_vol += typical * vol
-            cum_vol += vol
-            if after_ts < bar_ts < latest_ts:
-                vwap = cum_tp_vol / cum_vol if cum_vol else typical
-                missed.append(
-                    OHLCVCandle(
-                        timestamp=bar_ts,
-                        open=float(row["open"]),
-                        high=float(row["high"]),
-                        low=float(row["low"]),
-                        close=float(row["close"]),
-                        volume=vol,
-                        vwap=vwap,
-                    )
-                )
-        return missed
 
     async def fetch_option_candles(self, contract: dict, *, observed_at=None):
         """Fetch native completed 5m history for the exact pinned NSE option.
