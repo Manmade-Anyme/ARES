@@ -5,7 +5,7 @@ from typing import Dict, List, Tuple, Any, Optional
 
 from dhanhq import dhanhq
 
-from fetchers import format_dhan_api_error, get_dhan_executor
+from fetchers import format_dhan_api_error, get_dhan_executor, note_dhan_request, remaining_dhan_pace
 from models import ATMStrikes, OptionRow
 from config import settings
 from oi_watch_context import IST
@@ -59,6 +59,17 @@ class OIFetcher:
         self._cached_expiry: str = None
         self._last_expiry_fetch_date = None
 
+    async def _call_dhan(self, request):
+        """Pace Dhan REST calls across fetchers before dispatching onto the bounded executor."""
+        wait = remaining_dhan_pace(1.05)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        note_dhan_request()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(get_dhan_executor(), request)
+        finally:
+            note_dhan_request()
+
     async def get_nearest_expiry(self) -> str:
         """
         Fetch the nearest expiry date from the Dhan API.
@@ -72,16 +83,14 @@ class OIFetcher:
         if self._cached_expiry and self._last_expiry_fetch_date == now_date:
             return self._cached_expiry
             
-        loop = asyncio.get_running_loop()
         max_retries = 3
         response = None
         for attempt in range(max_retries):
             try:
-                response = await loop.run_in_executor(
-                    get_dhan_executor(),
+                response = await self._call_dhan(
                     lambda: self.dhan.expiry_list(
                         under_security_id=int(settings.security_id),
-                        under_exchange_segment=settings.exchange_segment
+                        under_exchange_segment=settings.exchange_segment,
                     )
                 )
                 if response and response.get("status") == "success":
@@ -124,27 +133,25 @@ class OIFetcher:
                 
         @throws {ValueError} If the ATM strike is not found or API fails.
         """
-        loop = asyncio.get_running_loop()
         max_retries = 3
         response = None
         for attempt in range(max_retries):
             try:
-                response = await loop.run_in_executor(
-                    get_dhan_executor(),
+                response = await self._call_dhan(
                     lambda: self.dhan.option_chain(
                         under_security_id=int(settings.security_id),
                         under_exchange_segment=settings.exchange_segment,
-                        expiry=expiry
+                        expiry=expiry,
                     )
                 )
                 if response and response.get("status") == "success":
                     break
-                
+
                 # Check for transient failure with empty remarks
-                remarks = response.get("remarks") if response else None
+                remarks = response.get("remarks") if isinstance(response, dict) else None
                 if isinstance(remarks, dict) and all(v is None for v in remarks.values()):
                     if attempt < max_retries - 1:
-                        await asyncio.sleep(1.5 * (attempt + 1))
+                        await asyncio.sleep(1.2 * (attempt + 1))
                         continue
 
                 if attempt < max_retries - 1:
