@@ -12,7 +12,7 @@ All notable changes to the ARES trading system will be documented in this file.
     - `fetchers/__init__.py`: Added thread-safe shared Dhan request pacing helpers (`note_dhan_request()`, `remaining_dhan_pace()`).
     - `fetchers/price_fetcher.py`: Recorded REST timestamps into shared Dhan pace state in `_throttled_range_request()` / `_protective_request()`.
     - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` at `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3` (`15s` cycle budget).
-    - `main.py`: Clamped pre-market sleeps to hit `09:15:00` sharp (`_pre_market_sleep_seconds()`), replaced unaligned `sleep(60)` with wall-clock `:01.5` boundary targeting (`_aligned_poll_delay()` + `_cycle_poll_sleep()`), and added bounded same-minute retries (`5s`, `10s`, `15s`) when `candle is None` or a pre-ack cycle fails.
+    - `main.py`: Clamped pre-market sleeps to hit `09:15:00` sharp (`_pre_market_sleep_seconds()`), replaced unaligned `sleep(60)` with wall-clock `:01.5` boundary targeting (`_aligned_poll_delay()` + `_cycle_poll_sleep()`), and added capped same-minute retries (`5s`, `10s`, `15s`, max `3` per minute before resetting to `:01.5`) when `candle is None` or a pre-ack cycle fails.
     - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` on Discord `T2_TOUCHED` updates without mutating `trade["state"]` (`T1_HIT`) in DB/memory.
   - **Tests**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (`7 passed`; targeted suites `270 passed in 51.48s`); `ruff check` clean (`All checks passed!`); full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
 

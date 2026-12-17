@@ -49,6 +49,12 @@ def test_aligned_poll_delay_bounded_same_minute_retry_backoff():
     assert main._aligned_poll_delay(after_target, 60, retry_attempt=1) == pytest.approx(10.0)
     assert main._aligned_poll_delay(after_target, 60, retry_attempt=2) == pytest.approx(15.0)
     assert main._aligned_poll_delay(late_in_min, 60, retry_attempt=2) == pytest.approx(7.5)
+    # Once per-minute retry budget is exhausted (e.g. market holiday / long outage), wait for :01.5 and reset.
+    assert main._aligned_poll_delay(after_target, 60, retry_attempt=3) == pytest.approx(58.5)
+    with patch.object(main, "monotonic", return_value=100.0):
+        delay, next_attempt = main._cycle_poll_sleep(after_target, 100.0, 60, 3, retrying=True)
+    assert delay == pytest.approx(58.5)
+    assert next_attempt == 0
 
 
 def test_dhan_pace_tracker_measures_elapsed_interval():

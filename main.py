@@ -650,6 +650,9 @@ def _pre_market_sleep_seconds(now: datetime, max_step: float = 30.0) -> float:
     return min(float(max_step), max(0.0, remaining))
 
 
+_SAME_MINUTE_RETRY_BACKOFF = (5.0, 10.0, 15.0)
+
+
 def _aligned_poll_delay(
     now: datetime,
     poll_interval: float,
@@ -662,13 +665,15 @@ def _aligned_poll_delay(
         return float(poll_interval)
     minute_start = now.replace(second=0, microsecond=0)
     next_boundary = minute_start + timedelta(minutes=1, seconds=offset_seconds)
+    until_next = max(0.5, (next_boundary - now).total_seconds())
     if retry_attempt is not None and now.time() >= time(9, 16):
         current_target = minute_start + timedelta(seconds=offset_seconds)
         if now < current_target:
             return max(0.1, (current_target - now).total_seconds())
-        step = (5.0, 10.0, 15.0)[min(max(0, int(retry_attempt)), 2)]
-        return min(step, max(0.5, (next_boundary - now).total_seconds()))
-    return max(0.5, (next_boundary - now).total_seconds())
+        attempt_idx = int(retry_attempt)
+        if 0 <= attempt_idx < len(_SAME_MINUTE_RETRY_BACKOFF):
+            return min(_SAME_MINUTE_RETRY_BACKOFF[attempt_idx], until_next)
+    return until_next
 
 
 def _cycle_poll_sleep(
@@ -689,7 +694,8 @@ def _cycle_poll_sleep(
         poll_interval,
         retry_attempt=retry_attempt if active_retry else None,
     )
-    return delay, (retry_attempt + 1 if active_retry else 0)
+    next_retry = retry_attempt + 1 if (active_retry and int(retry_attempt) < len(_SAME_MINUTE_RETRY_BACKOFF)) else 0
+    return delay, next_retry
 
 
 def _session_now():

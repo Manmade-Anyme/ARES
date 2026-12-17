@@ -9,7 +9,7 @@ Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae125911
   - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()` and `remaining_dhan_pace()` shared across fetchers.
   - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state.
   - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3`.
-  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()`, and `_cycle_poll_sleep()` (wall-clock `:01.5` targeting + bounded `5s/10s/15s` same-minute retry on `candle is None` or pre-ack failures).
+  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()`, and `_cycle_poll_sleep()` (wall-clock `:01.5` targeting + capped `5s/10s/15s` same-minute retries, max `3` per minute, on `candle is None` or pre-ack failures).
   - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` for `T2_TOUCHED` Discord updates while retaining `trade["state"] == "T1_HIT"` in DB/memory.
 - **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (targeted regression suites `270 passed in 51.48s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
 
