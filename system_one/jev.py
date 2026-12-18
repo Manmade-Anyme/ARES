@@ -25,19 +25,18 @@ from typesafe_sdk import (
     TypeSafeClient,
 )
 
-from . import QUESTION_VERSION
+from . import PINNED_JEV_MODEL, QUESTION_VERSION
 
 logger = logging.getLogger("system_one.jev")
 
 # ---------------------------------------------------------------------------
 # Configuration from environment
 # ---------------------------------------------------------------------------
-# Per ADR-258: typesafe-sdk upgraded to >=0.7.5,<0.8.0.
-# DEFAULT_MODEL is retained as "jev-1.13.0" (the stable target of the jev-latest
-# alias per TypeSafe docs) to protect calibrated probability distributions
-# and risk sizing against calibration drift. jev-1.14.0 is available via
-# jev-preview and can be evaluated dynamically by setting TYPESAFE_MODEL.
-DEFAULT_MODEL = os.environ.get("TYPESAFE_MODEL", "jev-1.13.0")
+# Per TASK-20261218 (updating ADR-258): typesafe-sdk remains pinned at >=0.7.5,<0.8.0
+# for Python 3.10 runtime compatibility, while DEFAULT_MODEL advances from jev-1.13.0
+# to jev-1.16.0 (TypeSafe's LTSafe model released 2026-12-16). Can still be overridden
+# dynamically via TYPESAFE_MODEL without code edits.
+DEFAULT_MODEL = os.environ.get("TYPESAFE_MODEL", PINNED_JEV_MODEL)
 DEFAULT_TIMEOUT = float(os.environ.get("TYPESAFE_TIMEOUT", "5.0"))
 
 
@@ -54,11 +53,16 @@ def build_questions() -> Dict[str, Any]:
     return {
         "first_barrier": Choice(
             instructions=(
-                "For this intraday NIFTY spot signal (`signal.direction`), which price barrier "
-                "is touched first before session close? Weigh `signal.reward_to_risk`, "
-                "`directional_alignment`, and `structure.path_to_t1_clear`; remember that "
-                "extended moves into opposing walls or far from VWAP often mean-revert rather "
-                "than cleanly trending."
+                "Using only observation-time evidence for this intraday NIFTY spot signal "
+                "(`signal.direction`), which price barrier is touched first before session close? "
+                "Compare `signal.t1_distance_pts` and `signal.sl_distance_pts`, "
+                "`signal.reward_to_risk`, `directional_alignment`, `meta.session_window`, and "
+                "`structure.path_to_t1_clear`. Consider `signal.tentative_confidence` as a "
+                "rule-based detector tier. Validation-driven suppression of `signal.confidence` "
+                "does not supply additional market evidence. Weigh whether candle range (`candle.range_pct`), "
+                "VWAP distance (`candle.vwap_distance_pct`), IV change (`iv.iv_change_5`), "
+                "and nearby structure support continued movement or exhaustion in context. "
+                "Treat missing observations as unknown."
             ),
             criteria={
                 "t1_first": (
@@ -70,8 +74,7 @@ def build_questions() -> Dict[str, Any]:
                     "touches before Target 1 (`signal.target_1`)."
                 ),
                 "neither_by_close": (
-                    "Neither Target 1 nor stop loss touches before session close "
-                    "(only likely late in the session when targets are distant)."
+                    "Neither Target 1 nor the original stop loss touches before session close."
                 ),
             },
         ),
@@ -110,8 +113,10 @@ def build_questions() -> Dict[str, Any]:
         ),
         "price_action_strength": Score(
             instructions=(
-                "Rate how strongly candlestick price action and `directional_alignment.vwap_alignment` "
-                "support the signal's direction without immediate exhaustion."
+                "Rate how cleanly candlestick price action (`wick_profile`, `candle.range_pct`) and "
+                "`directional_alignment.vwap_alignment` support the signal's direction. "
+                "Consider VWAP distance (`candle.vwap_distance_pct`) and IV change "
+                "(`iv.iv_change_5`) as context for follow-through or exhaustion."
             ),
             criteria=[
                 "Contradictory or actively hostile price action.",

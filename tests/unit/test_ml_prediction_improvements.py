@@ -699,6 +699,87 @@ def test_load_historical_backup_rows_and_cli_merge(tmp_path, monkeypatch, capsys
     assert "backup CSVs not found" in capsys.readouterr().out
 
 
+def test_stage2_candidates_and_classifier_regularization():
+    """Keep the better-ranking baseline configuration after same-window evaluation."""
+    from ml_signal.pipeline_trade_outcomes import STAGE2_TARGET_CANDIDATES, build_stage2_classifier
+
+    assert STAGE2_TARGET_CANDIDATES == [
+        "structure_features__dist_to_nearest_support",
+        "candle_features__aligned_vwap_distance_pct",
+        "candle_features__body_pct",
+        "volume_features__vol_slope_5",
+        "iv_features__iv_percentile",
+        "oi_features__oi_bias",
+    ]
+    clf = build_stage2_classifier([0, 1, 0, 1])
+    params = clf.get_params()
+    assert params["max_depth"] == 2
+    assert params["n_estimators"] == 80
+    assert params["learning_rate"] == pytest.approx(0.05)
+    assert params["min_child_weight"] == 2
+    assert params["reg_lambda"] == pytest.approx(1.5)
 
 
+def test_promotion_gate_preserves_brier_threshold():
+    """Verify probability quality is required even when ranking metrics pass."""
+    from ml_signal.promotion_gate import evaluate_promotion_gate
 
+    base = {
+        "validation_method": "walk_forward_purged",
+        "evaluable_folds": 4,
+        "degenerate_folds": 0,
+        "mean_auc": 0.67,
+        "ci_95_lower": 0.52,
+        "min_fold_auc": 0.56,
+        "leakage_guard_passed": True,
+    }
+    ok, reasons = evaluate_promotion_gate({**base, "brier_score": 0.23})
+    assert ok is True
+    assert reasons == []
+
+    bad, reasons = evaluate_promotion_gate({**base, "brier_score": 0.24})
+    assert bad is False
+    assert any("Brier" in r for r in reasons)
+
+
+def test_fetch_ml_collection_defaults_to_page_500():
+    """Verify _fetch_ml_collection paginates in 500-row batches to avoid statement timeouts."""
+    import inspect
+    from ml_signal.train_offline import _fetch_ml_collection
+
+    sig = inspect.signature(_fetch_ml_collection)
+    assert sig.parameters["page"].default == 500
+
+
+def test_resolve_stage2_features_keeps_curated_inputs():
+    """Validation and refit must select identical, approved features."""
+    from ml_signal.pipeline_trade_outcomes import resolve_stage2_features
+
+    real_df = pd.DataFrame({
+        "candle_features__aligned_vwap_distance_pct": [0.1],
+        "candle_features__body_pct": [0.2],
+        "iv_features__iv_percentile": [0.5],
+        "candle_features__range_pct": [0.4],
+        "meta_features__market_movement_prob": [0.55],
+    })
+    assert resolve_stage2_features(real_df, use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+        "candle_features__aligned_vwap_distance_pct",
+        "candle_features__body_pct",
+        "iv_features__iv_percentile",
+    ]
+
+    synthetic_df = pd.DataFrame({
+        "candle_features__body_pct": [0.2],
+        "meta_features__market_movement_prob": [0.55],
+    })
+    assert resolve_stage2_features(synthetic_df, use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+        "candle_features__body_pct",
+    ]
+    assert resolve_stage2_features(synthetic_df, use_hybrid=False) == [
+        "candle_features__body_pct",
+    ]
+    assert resolve_stage2_features(real_df[["candle_features__range_pct"]], use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+    ]

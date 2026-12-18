@@ -139,6 +139,13 @@ trade count, and is not a
 capital-return or after-cost Sharpe. The weekly Discord report uses only files
 created by the current successful training run; notification delivery is
 best-effort and does not block artifact publication or deployment.
+The weekly report includes the number of labeled trades, AUC, Brier score and
+raw walk-forward HIGH/MEDIUM/LOW counts. Raw counts describe candidate scores
+before the runtime confidence gate. Detector confidence is validated separately
+from XGBoost confidence. A rejected or research-only candidate writes versioned
+calibration evidence and leaves the active model's records intact. Only a
+promoted model and its matching calibration evidence are committed by the
+weekly workflow.
 SHAP values are mean absolute contributions in raw-margin/log-odds units, with
 the top 15 features retained.
 

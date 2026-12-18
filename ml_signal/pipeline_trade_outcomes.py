@@ -26,6 +26,12 @@ STAGE2_TARGET_CANDIDATES = [
 STAGE2_DECAY_RATE = 0.995
 
 
+def resolve_stage2_features(df: pd.DataFrame, use_hybrid: bool) -> List[str]:
+    """Use the same curated Stage 2 inputs for validation and final refit."""
+    feat_cols = ["meta_features__market_movement_prob"] if use_hybrid else []
+    return feat_cols + [c for c in STAGE2_TARGET_CANDIDATES if c in df.columns]
+
+
 def compute_recency_sample_weights(
     n_samples: int,
     decay: float = STAGE2_DECAY_RATE,
@@ -256,8 +262,7 @@ class TradeOutcomePipeline:
                     train_df["meta_features__market_movement_prob"] = 0.5
 
             # Stage 2 training
-            feat_cols2 = ["meta_features__market_movement_prob"] if self.use_hybrid_transfer else []
-            feat_cols2 += [c for c in STAGE2_TARGET_CANDIDATES if c in df.columns]
+            feat_cols2 = resolve_stage2_features(df, self.use_hybrid_transfer)
 
             X_train = train_df[feat_cols2]
             y_train = train_df["label"]

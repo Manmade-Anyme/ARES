@@ -6,6 +6,13 @@
 - **Author:** Software Architect Agent (`d2d4e328-096d-4658-8d90-44aa7b51ed05`)
 - **Directive:** `directives/TASK-258_update-jev-to-latest-version.md`
 
+**2026-12-18 follow-up (TASK-20261218):** The default model pin advances to
+`jev-1.16.0`, TypeSafe's documented LTSafe release. Both confirmed-signal and
+ready-watch paths use the shared pin with the existing `TYPESAFE_MODEL`
+override. The SDK range remains `>=0.7.5,<0.8.0`. Model and context changes
+are tested locally, and predictive performance requires evaluation on labeled
+signal-time observations. The October decision below records the prior state.
+
 ---
 
 ## 1. Problem Statement

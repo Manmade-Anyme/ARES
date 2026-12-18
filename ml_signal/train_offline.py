@@ -14,6 +14,7 @@ import argparse
 import os
 import sys
 import json
+import shutil
 from typing import Any, List, Tuple, Dict, Optional, Sequence
 
 import numpy as np
@@ -29,9 +30,9 @@ from .dataset import stage1_feature_columns
 from .labeling import OPTION_MILESTONE_POLICIES
 from .calibration import compute_brier_decomposition, compute_calibration_curve, test_tier_significance
 from .pipeline_trade_outcomes import (
-    STAGE2_TARGET_CANDIDATES,
     build_stage2_classifier,
     compute_recency_sample_weights,
+    resolve_stage2_features,
 )
 from .calibrator import ProbabilityCalibrator
 from .stratified_evaluator import StratifiedCalibrationEvaluator
@@ -1182,7 +1183,7 @@ def run_training(
 
 # ─────────────────────────── live-data driver ───────────────────────────────
 
-def _fetch_ml_collection(supabase, page: int = 1000) -> List[dict]:
+def _fetch_ml_collection(supabase, page: int = 500) -> List[dict]:
     """Read-only, paginated pull of ml_collection ordered by timestamp asc."""
     include_feature_version = True
     try:
@@ -1270,6 +1271,8 @@ def _write_walk_forward_calibration_artifacts(
     mean_auc: Optional[float],
     alpha: float,
     config: MLConfig,
+    *,
+    versioned_records: bool = False,
 ):
     """Fit calibration on OOF predictions and publish runtime/audit artifacts."""
     os.makedirs(report_dir, exist_ok=True)
@@ -1291,6 +1294,21 @@ def _write_walk_forward_calibration_artifacts(
     eval_probability = raw_oof[eval_start:]
     eval_labels = oof_labels[eval_start:]
     eval_positions = valid_positions[eval_start:]
+    if len(eval_positions) and {"timestamp", "resolution_timestamp"} <= set(trade_df.columns):
+        # OOF scores are chronological by entry, but a prefix trade may still
+        # be open at the start of the held-out suffix. Its label is then future
+        # information for calibration, even though its prediction is OOF.
+        fit_rows = trade_df.iloc[valid_positions[:fit_count]]
+        eval_boundary = pd.to_datetime(
+            trade_df.iloc[eval_positions]["timestamp"], errors="coerce", utc=True,
+        ).min()
+        fit_resolved = (
+            pd.to_datetime(fit_rows["timestamp"], errors="coerce", utc=True) < eval_boundary
+        ) & (
+            pd.to_datetime(fit_rows["resolution_timestamp"], errors="coerce", utc=True) < eval_boundary
+        )
+        fit_probability = fit_probability[fit_resolved.to_numpy()]
+        fit_labels = fit_labels[fit_resolved.to_numpy()]
     pnl_column = next(
         (column for column in ("pnl_points", "trade_pnl", "pnl") if column in trade_df),
         None,
@@ -1305,6 +1323,15 @@ def _write_walk_forward_calibration_artifacts(
         "calibration_fit_samples": int(len(fit_labels)),
         "calibration_samples": int(len(eval_labels)),
         "probability_calibrated": False,
+        "prediction_distribution": {
+            "samples": int(len(raw_oof)),
+            "min": float(np.min(raw_oof)) if len(raw_oof) else None,
+            "median": float(np.median(raw_oof)) if len(raw_oof) else None,
+            "max": float(np.max(raw_oof)) if len(raw_oof) else None,
+            "high_count": int(np.sum(raw_oof >= config.high_threshold)),
+            "medium_count": int(np.sum((raw_oof >= config.medium_threshold) & (raw_oof < config.high_threshold))),
+            "low_count": int(np.sum(raw_oof < config.medium_threshold)),
+        },
     }
     if len(fit_labels) >= 2 and len(eval_labels) >= 2:
         try:
@@ -1382,8 +1409,15 @@ def _write_walk_forward_calibration_artifacts(
     )
     stratified["win"] = eval_labels
     stratified["probability"] = calibrated_oof
+    record_prefix = f"{model_version}_" if versioned_records else ""
+    stratified_path = os.path.join(
+        report_dir, f"{record_prefix}confidence_calibration_stratified_report.json"
+    )
+    validation_path = os.path.join(
+        report_dir, f"{record_prefix}calibration_validation_record.json"
+    )
     StratifiedCalibrationEvaluator(stratified).export_json(
-        os.path.join(report_dir, "confidence_calibration_stratified_report.json"), alpha=alpha,
+        stratified_path, alpha=alpha,
     )
 
     record = {
@@ -1395,12 +1429,10 @@ def _write_walk_forward_calibration_artifacts(
         "probability_calibrated": calibration_metrics["probability_calibrated"],
         "model_version": model_version,
     }
-    with open(os.path.join(report_dir, "calibration_validation_record.json"), "w", encoding="utf-8") as handle:
+    with open(validation_path, "w", encoding="utf-8") as handle:
         json.dump(record, handle, indent=2, allow_nan=False)
-    calibration_metrics["validation_record_path"] = os.path.join(report_dir, "calibration_validation_record.json")
-    calibration_metrics["stratified_report_path"] = os.path.join(
-        report_dir, "confidence_calibration_stratified_report.json"
-    )
+    calibration_metrics["validation_record_path"] = validation_path
+    calibration_metrics["stratified_report_path"] = stratified_path
     return calibrator if calibration_metrics["probability_calibrated"] else None, calibration_metrics
 
 
@@ -1560,7 +1592,9 @@ def main(argv=None) -> None:
     config = DEFAULT_CONFIG
     stage1_model, stage2_model = None, None
     runtime_calibrator = None
+    calibration_metrics = {}
     market_df = None
+    trade_df = None
     promoted = False
     gate_error = None
     leakage_guard_passed = True
@@ -1648,6 +1682,7 @@ def main(argv=None) -> None:
                 mean_auc=metrics.get("mean_auc"),
                 alpha=config.calibration_alpha,
                 config=config,
+                versioned_records=True,
             )
             final_metrics.update(calibration_metrics)
         
@@ -1744,8 +1779,7 @@ def main(argv=None) -> None:
                     market_model_for_save = stage1_model
                     
                 if not refit_reason:
-                    feat_cols2 = ["meta_features__market_movement_prob"] if args.hybrid else []
-                    feat_cols2 += [c for c in STAGE2_TARGET_CANDIDATES if c in trade_df.columns]
+                    feat_cols2 = resolve_stage2_features(trade_df, args.hybrid)
 
                     stage2_weights = compute_recency_sample_weights(len(trade_train_df))
                     stage2_model = build_stage2_classifier(
@@ -1792,6 +1826,25 @@ def main(argv=None) -> None:
                         os.remove(calibrator_path)  # pragma: no cover
                         
                     if promoted:
+                        # Runtime evidence must describe the artifact selected by
+                        # the live predictor. Preserve the active records when
+                        # a candidate is rejected or training is research-only.
+                        if calibration_metrics:
+                            report_dir = os.path.join(repo, "reports", "ml")
+                            active_validation_path = os.path.join(report_dir, "calibration_validation_record.json")
+                            active_stratified_path = os.path.join(report_dir, "confidence_calibration_stratified_report.json")
+                            shutil.copyfile(
+                                calibration_metrics["validation_record_path"],
+                                active_validation_path,
+                            )
+                            shutil.copyfile(
+                                calibration_metrics["stratified_report_path"],
+                                active_stratified_path,
+                            )
+                            # The committed summary points to the evidence shipped
+                            # with the live model, using portable repository paths.
+                            final_metrics["validation_record_path"] = os.path.relpath(active_validation_path, repo)
+                            final_metrics["stratified_report_path"] = os.path.relpath(active_stratified_path, repo)
                         print(f"[+] Promoted Model -> {save_path}")
                     else:
                         print(f"[!] Saved unpromoted artifact -> {save_path}")
@@ -1840,6 +1893,12 @@ def main(argv=None) -> None:
         "promoted": promoted,
         "leakage_guard_passed": leakage_guard_passed,
         "gate_reasons": gate_error.reasons if gate_error else [],
+        "training_data": {
+            "snapshot_count": len(rows),
+            "market_samples": len(market_df) if market_df is not None else 0,
+            "trade_samples": len(trade_df) if trade_df is not None else 0,
+            "trade_wins": int(trade_df["label"].sum()) if trade_df is not None and not trade_df.empty else 0,
+        },
         "shadow_evaluation": {
             "status": "evaluated_unpromoted" if not promoted else "promoted",
             "active_production_model": discovered_active_ver,

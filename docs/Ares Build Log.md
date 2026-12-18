@@ -2,6 +2,16 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-18 · Prediction Training and Jev Reliability (`TASK-20261218`)
+
+The December 14 GitHub Actions training run completed but rejected v12 because its Brier score was 0.2402 against the 0.23 gate. The December 18 read-only evaluation retrieved 6,069 snapshots and 109 labeled trades (48 wins, 61 losses). All 109 emitted detector tiers were MEDIUM, including 24 tentative HIGH signals. The existing detector and ML statistical gates require more validated HIGH and MEDIUM outcomes before allowing higher confidence.
+
+On four identical purged walk-forward folds (73 scored trades), the existing Stage 2 configuration achieved AUC 0.6920, Brier 0.2544, raw range 0.096–0.825 and 7 HIGH/10 MEDIUM/56 LOW scores. The proposed shallow configuration achieved AUC 0.5962, Brier 0.2473, raw range 0.321–0.582 and 0 HIGH/5 MEDIUM/68 LOW. Neither passed promotion. The existing model configuration and 0.23 Brier gate were retained; v12 remains unpromoted in the local replay.
+
+- `train_offline.py` now preserves active calibration evidence through unsuccessful/research training attempts and purges unresolved calibration-fit outcomes. Reports include input counts and the raw score distribution. The weekly workflow checks the matching candidate artifact and calibration version before publishing to main under its existing automated promotion policy.
+- Jev now uses the explicit `jev-1.16.0` model ID on both signal and watch paths. Confirmed-signal context v1.4 and questions v1.3 clarify the session phase, tentative detector tier and observation-time evidence without prescribing increased stop-loss probabilities. Local SDK and unit tests verify the integration. Statistical Jev accuracy requires a matched labeled replay.
+- Verification on the feature branch: 3,111 unit tests and 48 subtests passed. The System One suite passed 457 tests and 35 subtests at 100% statement and branch coverage. The isolated full training entry point reproduced the rejection and preserved the active v11 calibration evidence. Ruff reported the same six baseline findings, and `git diff --check` passed.
+
 ## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`)
 
 Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar), why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST), why `#8862` (`T2_TOUCHED` at `10:48:08 IST`) showed `⭐ Status : T1_HIT`, and verified that `signal_id=752` (`11f7dd5e-4ba9-5ed2-b4e2-6c1c0bc221bc`) executed cleanly on all 3 Talos accounts before hitting spot SL (`25609.15`) at `10:48:32 IST`. Found: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`10:26:53.768`, and again `10:28:00.45 -> 10:51:09.73` IST), triggering `INVALID_BRACKET_STALE_SPOT` on `751`; (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher pacing; and (3) `alerts.py` displayed `trade["state"]` (`T1_HIT`) verbatim on non-terminal `T2_TOUCHED` runner alerts.

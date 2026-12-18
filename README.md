@@ -48,7 +48,7 @@ This README describes the source in this checkout through **30 October 2026**, w
 | Completed-candle inputs | Evaluates each selected completed bar once, rebuilds full-session VWAP, and preserves risk monitoring on polls with no new candle. | [PR #140](https://github.com/Manmade-Anyme/ARES/pull/140), [input contract](docs/completed-candle-inputs.md) |
 | Gated Trend Expansion | Evaluates a rolling regime and rolling reclaim/breakout setups on every completed candle through regular market hours (09:15–15:30 IST), with no 10:30 or afternoon-only gate. It requires verified PDC and sends manual signal references only. | [PR #157](https://github.com/Manmade-Anyme/ARES/pull/157), [production spec](docs/POC_Trend_Expansion_Strategy_Validation.md) |
 | Greeks-based option references | Uses current-expiry ATM-biased contract selection, Delta/Gamma projections, tick rounding, and nonnegative capped sizing. | [MANM-176](docs/MANM-176-options-entry-exit-sl-greeks-limit-orders.md) |
-| Jev and ML reliability | Includes first-ready OI-wall assessments, shared-process supervision, confidence calibration, missing-data preservation, and audited training/promotion. TypeSafe SDK is constrained to `>=0.7.5,<0.8.0`; the default model remains `jev-1.13.0`. | [OI watch](docs/OI%20Wall%20Watch%20Jev.md), [SDK decision](directives/adr/TASK-258_update-jev-to-latest-version.md), [ML module](ml_signal/README.md) |
+| Jev and ML reliability | Includes first-ready OI-wall assessments, shared-process supervision, confidence calibration, missing-data preservation, and audited training/promotion. TypeSafe SDK is constrained to `>=0.7.5,<0.8.0`; the default model is `jev-1.16.0`. | [OI watch](docs/OI%20Wall%20Watch%20Jev.md), [SDK decision](directives/adr/TASK-258_update-jev-to-latest-version.md), [ML module](ml_signal/README.md) |
 | Supabase historical backup & clean-slate reset (2026-11-12) | Backed up all pre-`2026-11-12 IST` records (plus a `2026-11-12` snapshot) to Excel/lossless CSV and purged pre-`2026-11-12 00:00 IST` rows across all 8 ARES event/log tables so post-update live analysis starts free of legacy mixed values. Operational state/keys and shared apps remain untouched. | [TASK-20261112 record](docs/TASK-20261112_supabase-backup-and-reset.md) |
 
 </details>
@@ -308,7 +308,7 @@ Populate `.env` from `.env.example`. Keep credentials outside source control.
 
 Dhan credentials are loaded at startup from the existing Supabase `api_keys` row with `provider = 'DHAN'`, using its `client_id` and `access_token` fields. Provision that row through the existing credential-management process; adding Dhan variables to `.env` alone does not replace this lookup.
 
-Edit trading parameters in **`config_profiles.py`**. Expiry detection selects `NON_EXPIRY_CONFIG` or `EXPIRY_CONFIG` at startup; ready-watch Jev settings are shared separately in `OI_WATCH_JEV_CONFIG`. The default asset settings in `config.py` are security ID `"13"` and exchange segment `IDX_I`. `TYPESAFE_MODEL` is an optional worker environment override; its default is `jev-1.13.0`.
+Edit trading parameters in **`config_profiles.py`**. Expiry detection selects `NON_EXPIRY_CONFIG` or `EXPIRY_CONFIG` at startup; ready-watch Jev settings are shared separately in `OI_WATCH_JEV_CONFIG`. The default asset settings in `config.py` are security ID `"13"` and exchange segment `IDX_I`. `TYPESAFE_MODEL` is an optional worker environment override shared by both confirmed-signal and ready-watch inference. Its default is `jev-1.16.0`.
 
 ### 3. Database provisioning
 
