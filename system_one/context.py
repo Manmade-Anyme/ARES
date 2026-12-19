@@ -215,6 +215,27 @@ def build_context(
     structure_ctx = _clean_dict(structure_features)
     greek_ctx = _clean_dict(greek_features)
     meta_ctx = _clean_dict(meta_features)
+    if meta_ctx is not None:
+        # Prefer the collector's recorded phase, using its inclusive boundaries
+        # for older observations that contain only elapsed minutes.
+        phase = _safe_float(meta_ctx.get("session_phase"))
+        window = {0.0: "opening_hour", 1.0: "midday", 2.0: "late_session"}.get(phase)
+        if window is None:
+            minutes_open = _safe_float(meta_ctx.get("minutes_since_open"))
+            if minutes_open is not None and minutes_open >= 0:
+                if minutes_open <= 60.0:
+                    window = "opening_hour"
+                elif minutes_open <= 285.0:
+                    window = "midday"
+                else:
+                    window = "late_session"
+        if window is not None:
+            meta_ctx["session_window"] = window
+
+    signal_ctx["tentative_confidence"] = (
+        signal_row.get("tentative_confidence")
+        or (meta_ctx or {}).get("signal_tentative_confidence")
+    )
 
     # Collector distances are measured from snapshot spot, not signal entry.
     # Reconstruct only saved levels, then find the nearest in the trade's path.
@@ -344,6 +365,11 @@ def build_context(
         "dist_to_pdh": "Signed points from spot to Prior Day High (negative means spot is already above PDH).",
         "dist_to_pdl": "Signed points from Prior Day Low to spot (negative means spot is already below PDL).",
         "price_vs_prior_day_range": "Whether spot is above_pdh, below_pdl, inside_prior_day_range, or unknown.",
+        "signal.tentative_confidence": "Pre-gate rule-based detector tier before confidence suppression (HIGH or MEDIUM).",
+        "signal.confidence": "Emitted detector tier after validation; suppression can occur without new market evidence.",
+        "meta.session_window": "Intraday session phase: opening_hour (0–60m inclusive), midday (>60–285m inclusive), or late_session (>285m).",
+        "candle.range_pct": "Trigger candle high-low range as a percentage of closing price.",
+        "iv.iv_change_5": "Current ATM call implied volatility minus the fifth prior recorded IV observation. Positive indicates an increase.",
     }
 
     # Assemble full context

@@ -26,6 +26,12 @@ STAGE2_TARGET_CANDIDATES = [
 STAGE2_DECAY_RATE = 0.995
 
 
+def resolve_stage2_features(df: pd.DataFrame, use_hybrid: bool) -> List[str]:
+    """Use the same curated Stage 2 inputs for validation and final refit."""
+    feat_cols = ["meta_features__market_movement_prob"] if use_hybrid else []
+    return feat_cols + [c for c in STAGE2_TARGET_CANDIDATES if c in df.columns]
+
+
 def compute_recency_sample_weights(
     n_samples: int,
     decay: float = STAGE2_DECAY_RATE,
@@ -185,7 +191,8 @@ class TradeOutcomePipeline:
         self,
         df: pd.DataFrame,
         market_snapshots_df: Optional[pd.DataFrame] = None,
-        n_splits: int = 5
+        n_splits: int = 5,
+        test_from: Optional[pd.Timestamp] = None,
     ) -> Tuple[object, Dict[str, Any]]:
         if df.empty:
             return None, {}
@@ -204,7 +211,9 @@ class TradeOutcomePipeline:
         if market_snapshots_df is not None and not market_snapshots_df.empty:
             stage1_feat_cols = stage1_feature_columns(market_snapshots_df)
             
-        for train_idx, test_idx, fold_info in cv.split(df, timestamp_col="timestamp", resolution_col="resolution_timestamp"):
+        for train_idx, test_idx, fold_info in cv.split(
+            df, timestamp_col="timestamp", resolution_col="resolution_timestamp", test_from=test_from,
+        ):
             train_df = df.iloc[train_idx].copy()
             test_df = df.iloc[test_idx].copy()
             
@@ -256,8 +265,7 @@ class TradeOutcomePipeline:
                     train_df["meta_features__market_movement_prob"] = 0.5
 
             # Stage 2 training
-            feat_cols2 = ["meta_features__market_movement_prob"] if self.use_hybrid_transfer else []
-            feat_cols2 += [c for c in STAGE2_TARGET_CANDIDATES if c in df.columns]
+            feat_cols2 = resolve_stage2_features(df, self.use_hybrid_transfer)
 
             X_train = train_df[feat_cols2]
             y_train = train_df["label"]
@@ -285,7 +293,10 @@ class TradeOutcomePipeline:
         self.oof_predictions = oof_preds  # pragma: no cover
         self.oof_labels = oof_labels  # pragma: no cover
         self.oof_mask = oof_mask  # pragma: no cover
-        if len(df) < 500:
+        evaluation_samples = len(df) if test_from is None else int(
+            (pd.to_datetime(df["timestamp"], utc=True) >= pd.to_datetime(test_from, utc=True)).sum()
+        )
+        if evaluation_samples < 500:
             metrics["provisional_sample_size"] = True
             
         # We don't return final model here as that's handled in the orchestrator

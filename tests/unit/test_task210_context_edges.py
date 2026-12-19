@@ -227,3 +227,48 @@ def test_prior_day_range_classification_and_runway_text(
     # Negative oi_bias (Put writing > Call writing) supports BULLISH signals.
     snap["oi_features"] = json.dumps({"oi_bias": -0.15})
     assert build_context(signal, snap)["directional_alignment"]["oi_bias_alignment"] == "oi_bias_supports_direction"
+
+
+@pytest.mark.parametrize(
+    "minutes_since_open,expected_window",
+    [
+        (25.0, "opening_hour"),
+        (60.0, "opening_hour"),
+        (61.0, "midday"),
+        (120.0, "midday"),
+        (285.0, "midday"),
+        (286.0, "late_session"),
+        (300.0, "late_session"),
+        (None, None),
+        (-1.0, None),
+        (float("inf"), None),
+    ],
+)
+def test_context_exposes_tentative_confidence_and_session_window(
+    signal, minutes_since_open, expected_window
+):
+    signal["confidence"] = "MEDIUM"
+    meta = {"signal_tentative_confidence": "HIGH"}
+    if minutes_since_open is not None:
+        meta["minutes_since_open"] = minutes_since_open
+    ctx = build_context(signal, {"meta_features": meta})
+    assert ctx["signal"]["confidence"] == "MEDIUM"
+    assert ctx["signal"]["tentative_confidence"] == "HIGH"
+    if expected_window is not None:
+        assert ctx["meta"]["session_window"] == expected_window
+    else:
+        assert "session_window" not in ctx["meta"]
+
+    # Signal-level tentative_confidence takes precedence and stays None when absent.
+    signal_with_tent = dict(signal, tentative_confidence="HIGH")
+    contrary_snapshot = {"meta_features": {"signal_tentative_confidence": "MEDIUM"}}
+    assert build_context(signal_with_tent, contrary_snapshot)["signal"]["tentative_confidence"] == "HIGH"
+    assert build_context(signal, {})["signal"]["tentative_confidence"] is None
+
+
+@pytest.mark.parametrize("phase,window", [(0, "opening_hour"), (1, "midday"),
+                                            (2, "late_session"), (3, None)])
+def test_session_window_uses_recorded_session_phase_when_present(signal, phase, window):
+    # Older snapshots may have only the collector's numeric session phase.
+    context = build_context(signal, {"meta_features": {"session_phase": phase}})
+    assert context["meta"].get("session_window") == window

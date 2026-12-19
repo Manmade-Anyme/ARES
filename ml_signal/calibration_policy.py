@@ -5,6 +5,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
+DETECTOR_VALIDATION_FILENAME = "detector_confidence_validation.json"
+
+
 class ConfidenceCalibrationPolicy:
     """Keep HIGH confidence disabled until both OOS superiority tests pass."""
 
@@ -29,6 +32,17 @@ class ConfidenceCalibrationPolicy:
         self.stratified_record = self._load_record(
             record_path.parent / "confidence_calibration_stratified_report.json"
         )
+        detector_path = record_path.parent / DETECTOR_VALIDATION_FILENAME
+        try:
+            detector_path.lstat()
+        except FileNotFoundError:
+            # Compatibility with releases made before detector evidence split.
+            self.detector_record = None
+        except OSError:
+            self.detector_record = {}
+        else:
+            # An unreadable or malformed new report must not revive legacy HIGH.
+            self.detector_record = self._load_record(detector_path) or {}
 
     @staticmethod
     def _load_record(path):
@@ -49,6 +63,10 @@ class ConfidenceCalibrationPolicy:
             return result
         if for_ml:
             return {}
+        if self.detector_record is not None:
+            overall = self.detector_record.get("overall")
+            result = overall.get("significance") if isinstance(overall, dict) else None
+            return result if isinstance(result, dict) else {}
         result = record.get("overall", record)
         if isinstance(result, dict) and isinstance(result.get("significance"), dict):
             result = result["significance"]
@@ -60,20 +78,21 @@ class ConfidenceCalibrationPolicy:
         high_n = result.get("high_count", result.get("high_samples", 0))
         medium_n = result.get("medium_count", result.get("medium_samples", 0))
         try:
+            expectancy_diff = float(result.get("expectancy_diff", 0.0))
             return (
-                int(high_n) >= self.min_samples
-                and int(medium_n) >= self.min_samples
+                int(high_n) == float(high_n) >= self.min_samples
+                and int(medium_n) == float(medium_n) >= self.min_samples
                 and result.get("is_statistically_superior") is True
-                and float(result.get("fisher_p_value", 1.0)) < self.alpha
-                and float(result.get("mann_whitney_p_value", 1.0)) < self.alpha
-                and float(result.get("win_rate_diff", 0.0)) > 0.0
-                and float(result.get("expectancy_diff", 0.0)) > 0.0
+                and 0 <= float(result.get("fisher_p_value", 1.0)) < self.alpha
+                and 0 <= float(result.get("mann_whitney_p_value", 1.0)) < self.alpha
+                and 0.0 < float(result.get("win_rate_diff", 0.0)) <= 1.0
+                and math.isfinite(expectancy_diff) and expectancy_diff > 0.0
             )
         except (TypeError, ValueError, OverflowError):
             return False
 
     def _detector_strata(self, setup_type: str, direction: str):
-        report = self.stratified_record or {}
+        report = self.detector_record if self.detector_record is not None else (self.stratified_record or {})
         setup = getattr(setup_type, "value", setup_type)
         directional = getattr(direction, "value", direction)
         def significance_for(axis, value):

@@ -14,6 +14,7 @@ from ml_signal.calibration import (
     test_tier_significance as compute_tier_significance,
 )
 from ml_signal.calibrator import ProbabilityCalibrator
+from ml_signal.calibration_policy import ConfidenceCalibrationPolicy
 from ml_signal.dataset import feature_columns, flatten_features
 from ml_signal.config import MLConfig
 from ml_signal.train_offline import _write_walk_forward_calibration_artifacts
@@ -221,6 +222,15 @@ def test_walk_forward_artifacts_write_runtime_record_and_reports(tmp_path):
     assert record["tier_significance"]["medium_count"] == 12
     assert metrics["calibration_fit_samples"] == 56
     assert metrics["calibration_samples"] == 24
+    assert metrics["prediction_distribution"] == {
+        "samples": n,
+        "min": pytest.approx(0.05),
+        "median": pytest.approx(0.5),
+        "max": pytest.approx(0.95),
+        "high_count": int(np.sum(probability >= 0.7)),
+        "medium_count": int(np.sum((probability >= 0.55) & (probability < 0.7))),
+        "low_count": int(np.sum(probability < 0.55)),
+    }
     assert record["probability_calibrated"] is (calibrator is not None)
 
 
@@ -247,6 +257,192 @@ def test_walk_forward_rejects_fit_that_worsens_heldout_brier(tmp_path):
     assert record["probability_calibrated"] is False
     assert metrics["calibration_status"] == "no_heldout_brier_improvement"
     assert metrics["calibration_brier_decomposition"]["brier_score"] == pytest.approx(0.64)
+
+
+def test_walk_forward_calibration_purges_unresolved_fit_rows(tmp_path, monkeypatch):
+    n = 10
+    timestamps = pd.date_range("2026-12-01", periods=n, freq="h", tz="UTC")
+    labels = np.tile([0, 1], n // 2)
+    probabilities = np.linspace(0.1, 0.9, n)
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=30),
+        "label": labels,
+        "pnl_points": np.where(labels == 1, 2.0, -1.0),
+    })
+    frame.loc[1, "resolution_timestamp"] = timestamps[7]
+    frame.loc[4, "resolution_timestamp"] = timestamps[8]
+    frame.loc[5, "resolution_timestamp"] = pd.NaT
+    fitted = []
+    original_fit = ProbabilityCalibrator.fit
+
+    def capture_fit(self, y_true, y_prob, **kwargs):
+        fitted.append((np.asarray(y_true), np.asarray(y_prob)))
+        return original_fit(self, y_true, y_prob, **kwargs)
+
+    monkeypatch.setattr(ProbabilityCalibrator, "fit", capture_fit)
+    _, metrics = _write_walk_forward_calibration_artifacts(
+        frame, probabilities, np.ones(n, dtype=bool), str(tmp_path), "v12", 0.6, 0.05,
+        MLConfig(),
+    )
+
+    assert metrics["calibration_fit_samples"] == 4
+    assert metrics["calibration_samples"] == 3
+    assert len(fitted) == 1
+    np.testing.assert_array_equal(fitted[0][0], labels[[0, 2, 3, 6]])
+    np.testing.assert_array_equal(fitted[0][1], probabilities[[0, 2, 3, 6]])
+
+
+@pytest.mark.parametrize("promotion_status", ["promoted", "rejected", "research_only"])
+def test_training_only_publishes_active_calibration_records_on_promotion(
+    tmp_path, monkeypatch, promotion_status,
+):
+    from ml_signal import train_offline
+
+    report_dir = tmp_path / "reports" / "ml"
+    report_dir.mkdir(parents=True)
+    models_dir = tmp_path / "ml_signal" / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "v11.joblib").write_bytes(b"active model")
+    active_validation = report_dir / "calibration_validation_record.json"
+    active_stratified = report_dir / "confidence_calibration_stratified_report.json"
+    active_validation.write_text('{"model_version": "v11"}')
+    active_stratified.write_text('{"active": true}')
+    before = (active_validation.read_bytes(), active_stratified.read_bytes())
+    active_detector = report_dir / "detector_confidence_validation.json"
+    active_detector.write_text('{}')
+    detector_before = active_detector.read_bytes()
+
+    timestamps = pd.date_range("2026-12-01", periods=80, freq="h", tz="UTC")
+    outcomes = np.tile([0, 1], 40)
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=30),
+        "label": outcomes,
+        "pnl_points": np.where(outcomes == 1, 2.0, -1.0),
+        "trade_id": [f"trade-{i}" for i in range(80)],
+        "snapshot_uuid": [f"snapshot-{i}" for i in range(80)],
+        "signal_tentative_confidence": np.where(outcomes == 1, "HIGH", "MEDIUM"),
+        "signal_setup_type": "FAILED_BREAKOUT",
+        "signal_direction": "BULLISH",
+        "candle_features__aligned_vwap_distance_pct": np.linspace(-0.2, 0.2, 80),
+    })
+    snapshots = [
+        {"snapshot_uuid": row.snapshot_uuid,
+         "meta_features": {"signal_tentative_confidence": row.signal_tentative_confidence}}
+        for row in frame.itertuples()
+    ]
+
+    class FakeTradeOutcomePipeline:
+        def __init__(self, config, use_hybrid_transfer):
+            self.oof_predictions = np.where(outcomes == 1, 0.8, 0.2)
+            self.oof_mask = np.ones(len(outcomes), dtype=bool)
+
+        def prepare_dataset(self, rows):
+            return frame.copy()
+
+        def run_walk_forward(self, frame, market_snapshots_df, n_splits):
+            return None, {
+                "validation_method": "walk_forward_purged",
+                "mean_auc": 0.45 if promotion_status == "rejected" else 0.8,
+                "brier_score": 0.12,
+                "evaluable_folds": 5,
+                "degenerate_folds": 0,
+                "ci_95_lower": 0.65,
+                "ci_95_upper": 0.95,
+                "min_fold_auc": 0.7,
+                "leakage_guard_passed": True,
+            }
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal" / "train_offline.py"))
+    monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
+    monkeypatch.setenv("SUPABASE_KEY", "test-key")
+    monkeypatch.setattr("supabase.create_client", lambda url, key: object())
+    monkeypatch.setattr(train_offline, "_fetch_ml_collection", lambda client: snapshots)
+    monkeypatch.setattr(train_offline, "_fetch_trade_exit_timestamps", lambda client: {})
+    monkeypatch.setattr(train_offline, "TradeOutcomePipeline", FakeTradeOutcomePipeline)
+    monkeypatch.setattr(train_offline, "_save_reliability_plot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(train_offline, "_generate_shap_report", lambda *args, **kwargs: {})
+
+    metrics_path = tmp_path / "metrics.json"
+    train_offline.main([
+        "--pipeline", "trade_outcomes", "--no-hybrid",
+        "--no-promote" if promotion_status == "research_only" else "--promote",
+        "--metrics-path", str(metrics_path),
+    ])
+
+    summary = json.loads(metrics_path.read_text())
+    assert summary["training_data"]["trade_samples"] == 80
+    assert summary["training_data"]["trade_wins"] == 40
+    assert summary["prediction_distribution"]["high_count"] == 40
+    candidate_validation = report_dir / "v12_calibration_validation_record.json"
+    candidate_stratified = report_dir / "v12_confidence_calibration_stratified_report.json"
+    assert json.loads(candidate_validation.read_text())["model_version"] == "v12"
+    assert candidate_stratified.is_file()
+    if promotion_status == "research_only":
+        assert active_detector.read_bytes() == detector_before
+        detector_record = report_dir / "v12_detector_confidence_validation.json"
+    else:
+        detector_record = active_detector
+        policy = ConfidenceCalibrationPolicy(str(active_validation))
+        assert policy.check_validation_status("FAILED_BREAKOUT", "BULLISH")
+    detector_report = json.loads(detector_record.read_text())
+    detector_significance = detector_report["overall"]["significance"]
+    assert detector_significance["is_statistically_superior"] is True
+    assert detector_significance["high_count"] == detector_significance["medium_count"] == 40
+    assert detector_report["overall_brier"] is None
+    assert summary["detector_validation_record_path"] == f"reports/ml/{detector_record.name}"
+    if promotion_status == "promoted":
+        assert summary["promoted"] is True
+        assert summary["validation_record_path"] == "reports/ml/calibration_validation_record.json"
+        assert summary["stratified_report_path"] == "reports/ml/confidence_calibration_stratified_report.json"
+        assert (models_dir / "v12.joblib").is_file()
+        assert active_validation.read_bytes() == candidate_validation.read_bytes()
+        assert active_stratified.read_bytes() == candidate_stratified.read_bytes()
+    else:
+        assert summary["promoted"] is False
+        assert summary["validation_record_path"] == str(candidate_validation)
+        assert summary["stratified_report_path"] == str(candidate_stratified)
+        assert not (models_dir / "v12.joblib").exists()
+        assert (active_validation.read_bytes(), active_stratified.read_bytes()) == before
+        if promotion_status == "rejected":
+            assert not policy.is_calibrator_validated("v12")
+
+
+def test_detector_report_only_counts_unique_resolved_trades_with_recorded_tiers(tmp_path):
+    from ml_signal.train_offline import _write_detector_validation_artifact
+
+    cutoff = pd.Timestamp("2026-11-12T00:00:00+05:30")
+    timestamps = [cutoff - pd.Timedelta(minutes=1)] + [cutoff] * 6
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": [cutoff + pd.Timedelta(hours=1)] * 6 + [cutoff],
+        "label": [1, 1, 1, 0, 0, 0, 1],
+        "pnl_points": [1, 2, 2, -1, -1, np.inf, 1],
+        "trade_id": ["archived", "first", "first", "second", "missing-tier", "infinite-pnl", "unresolved"],
+        "snapshot_uuid": [str(i) for i in range(7)],
+        # Emitted/fallback tiers must not be used if raw pre-gate evidence is absent.
+        "signal_tentative_confidence": "HIGH",
+        "signal_setup_type": "FAILED_BREAKOUT",
+        "signal_direction": "BULLISH",
+    })
+    snapshots = [
+        {"snapshot_uuid": str(i), "meta_features": json.dumps({"signal_tentative_confidence": tier})}
+        for i, tier in enumerate(["HIGH", "HIGH", "HIGH", "MEDIUM", None, "HIGH", "HIGH"])
+    ]
+    path = tmp_path / "detector_confidence_validation.json"
+    _write_detector_validation_artifact(frame, snapshots, path, alpha=0.05)
+    report = json.loads(path.read_text())
+    assert report["overall"]["sample_size"] == 2
+    assert report["overall"]["significance"]["high_count"] == 1
+    assert report["overall"]["significance"]["medium_count"] == 1
+    assert report["overall"]["significance"]["is_statistically_superior"] is False
+
+    _write_detector_validation_artifact(pd.DataFrame(), [], path, alpha=0.05)
+    report = json.loads(path.read_text())
+    assert report["overall"]["significance"]["is_statistically_superior"] is False
+    assert report["overall"]["sample_size"] == 0
 
 
 @pytest.mark.parametrize("sidecar_exists,record_approved,expected_probability,expected_tier", [
