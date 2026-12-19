@@ -4,6 +4,14 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Prediction Training and Jev Reliability (`TASK-20261218`):**
+  - Fixed candidate calibration reports overwriting the active model's evidence, including rejected and research-only runs. Calibrator training excludes labels unresolved at the held-out boundary.
+  - Weekly ML training keeps the existing promotion thresholds, verifies the promoted artifact and record versions before publication, and reports training counts, Brier score and raw probability tiers. Feature retrieval uses 500-row pages.
+  - A read-only audit on 6,069 snapshots and 109 labeled post-reset trades found that the proposed simplified Stage 2 model compressed scores and produced zero raw HIGH predictions. The existing configuration achieved mean walk-forward AUC 0.6920 versus 0.5962 for the proposal. The existing feature set and parameters were retained. The fresh candidate still failed the confidence-bound and Brier gates, so v11 remains active in the local evaluation.
+  - Updated the shared Jev pin to `jev-1.16.0`, versioned the signal context and questions, and grounded session phase, tentative confidence and barrier questions in observations available at prediction time.
+  - Restored required pre-reset archive ingestion for weekly training. Combined candidates must also pass a separate purged walk-forward evaluation on post-reset trades, using earlier historical and recent data in each training fold. Missing or empty requested archives stop training.
+  - Separated recorded detector-tier validation from version-specific ML probability calibration. Weekly runs may publish refreshed detector evidence independently of candidate model promotion and deploy only after a successful runtime-evidence update. Discord distinguishes candidate validation, publication and pending deployment.
+
 - **Wall-Clock Polling Alignment, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`):**
   - **Root causes (`2026-12-17` live incident on `ares-xzy-gq`)**:
     1. Pre-market `30s` polling (`09:15:28` start) and unaligned post-cycle `sleep(60)` drifted by fetch latency (`0.2–0.6s`/min) plus `+5s` on transient Dhan failures (`09:44:34` and `10:08:44` IST) to **`10:26:53.768` IST**. Fetching `option_chain` `53.8s` into the next candle caused spot inside `signal_id=751` (`10:25:00` bar) to exceed the `0.5 * T1` (`11.00 pt`) staleness threshold (`INVALID_BRACKET_STALE_SPOT`), leaving `options_sizing.security_id == ""` (causing Talos to skip the trade) and skipping `09:43`, `10:07`, and `10:26`. Meanwhile, `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan REST calls with no cross-fetcher pace guard.

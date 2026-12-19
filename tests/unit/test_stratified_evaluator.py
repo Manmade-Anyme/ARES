@@ -294,6 +294,81 @@ def test_inverted_auc_disables_ml_high_but_does_not_change_detector_gate(tmp_pat
     assert "inverted AUC" in ml_reasons[0]
 
 
+def test_independent_detector_report_and_ml_approval_do_not_override_each_other(tmp_path):
+    significant = {
+        "high_count": 40, "medium_count": 40,
+        "win_rate_diff": 0.2, "expectancy_diff": 1.0,
+        "fisher_p_value": 0.001, "mann_whitney_p_value": 0.001,
+        "is_statistically_superior": True,
+    }
+    insufficient = {**significant, "high_count": 1}
+    record_path = tmp_path / "calibration_validation_record.json"
+    record_path.write_text(json.dumps({
+        "tier_significance": insufficient,
+        "ml_tier_significance": insufficient,
+        "probability_calibrated": True, "model_version": "v11", "auc_roc": 0.8,
+    }))
+    detector_path = tmp_path / "detector_confidence_validation.json"
+    detector_path.write_text(json.dumps({
+        "overall": {"significance": significant},
+        "by_setup": {"FAILED_BREAKOUT": {"significance": significant}},
+        "by_direction": {"BULLISH": {"significance": significant}},
+    }))
+
+    policy = ConfidenceCalibrationPolicy(str(record_path))
+    assert policy.check_validation_status("FAILED_BREAKOUT", "BULLISH")
+    assert not policy.check_validation_status("FAILED_BREAKOUT", "BEARISH")
+    assert policy.is_calibrator_validated("v11")
+    assert not policy.is_high_validated(for_ml=True, model_version="v11", runtime_calibrated=True)
+
+
+@pytest.mark.parametrize("malformed", ["not json", "[]", "{}", '{"overall": null}'])
+def test_malformed_new_detector_report_does_not_fall_back_to_legacy_approval(tmp_path, malformed):
+    significant = {
+        "high_count": 40, "medium_count": 40,
+        "win_rate_diff": 0.2, "expectancy_diff": 1.0,
+        "fisher_p_value": 0.001, "mann_whitney_p_value": 0.001,
+        "is_statistically_superior": True,
+    }
+    record_path = tmp_path / "calibration_validation_record.json"
+    record_path.write_text(json.dumps({
+        "tier_significance": significant,
+        "ml_tier_significance": significant,
+        "probability_calibrated": True, "model_version": "v11", "auc_roc": 0.8,
+    }))
+    (tmp_path / "confidence_calibration_stratified_report.json").write_text(json.dumps({
+        "by_setup": {"FAILED_BREAKOUT": {"significance": significant}},
+        "by_direction": {"BULLISH": {"significance": significant}},
+    }))
+    assert ConfidenceCalibrationPolicy(str(record_path)).check_validation_status("FAILED_BREAKOUT", "BULLISH")
+
+    (tmp_path / "detector_confidence_validation.json").write_text(malformed)
+    policy = ConfidenceCalibrationPolicy(str(record_path))
+    assert not policy.check_validation_status("FAILED_BREAKOUT", "BULLISH")
+    assert policy.is_high_validated(for_ml=True, model_version="v11", runtime_calibrated=True)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("fisher_p_value", -0.01), ("mann_whitney_p_value", -0.01),
+    ("win_rate_diff", 1.01), ("expectancy_diff", float("inf")), ("high_count", 40.5),
+])
+def test_invalid_detector_significance_values_fail_closed(tmp_path, field, value):
+    significant = {
+        "high_count": 40, "medium_count": 40,
+        "win_rate_diff": 0.2, "expectancy_diff": 1.0,
+        "fisher_p_value": 0.001, "mann_whitney_p_value": 0.001,
+        "is_statistically_superior": True,
+    }
+    (tmp_path / "detector_confidence_validation.json").write_text(json.dumps({
+        "overall": {"significance": {**significant, field: value}},
+        "by_setup": {"FAILED_BREAKOUT": {"significance": significant}},
+        "by_direction": {"BULLISH": {"significance": significant}},
+    }))
+    assert not ConfidenceCalibrationPolicy(str(tmp_path / "validation.json")).check_validation_status(
+        "FAILED_BREAKOUT", "BULLISH",
+    )
+
+
 @pytest.mark.parametrize("auc", [
     None, float("nan"), float("inf"), "0.9", True, -0.1, 1.1,
     pytest.param(10 ** 400, id="overflowing-integer"),

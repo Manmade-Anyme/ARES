@@ -163,6 +163,7 @@ def test_shadow_evaluation_summary_contract(tmp_path, monkeypatch):
     from ml_signal import train_offline
     import json
 
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     metrics_path = tmp_path / "summary.json"
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
@@ -225,6 +226,8 @@ def test_shadow_evaluation_summary_contract(tmp_path, monkeypatch):
     assert summary["model_version"] == "v11"
     assert summary["active_production_version"] == "v10"
     assert summary["promoted"] is False
+    assert summary["training_data"]["pre_reset_trade_samples"] == 10
+    assert summary["training_data"]["post_reset_trade_samples"] == 0
     assert "shadow_evaluation" in summary
     shadow = summary["shadow_evaluation"]
     assert shadow["status"] == "evaluated_unpromoted"
@@ -330,6 +333,7 @@ def test_train_offline_rollback_target_retains_prior_production_model_on_promoti
     from unittest.mock import MagicMock
     from ml_signal import train_offline
 
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     models_dir = tmp_path / "models"
     models_dir.mkdir()
     fake_v10 = models_dir / "v10.joblib"
@@ -485,6 +489,7 @@ def test_cached_trade_analytics_normalization_matches_live_fetch(tmp_path, monke
             return None, {"mean_auc": None, "leakage_guard_passed": True}
 
     from ml_signal import train_offline
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     monkeypatch.setattr(train_offline, "TradeOutcomePipeline", DummyPipeline)
     monkeypatch.setattr(
         "ml_signal.predictor.get_next_model_version_and_path",
@@ -618,6 +623,7 @@ def test_load_historical_backup_rows_and_cli_merge(tmp_path, monkeypatch, capsys
     from ml_signal import train_offline
     from ml_signal.train_offline import _load_historical_backup_rows
 
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     assert _load_historical_backup_rows(str(tmp_path)) == ([], {})
 
     backup_dir = tmp_path / "backups"
@@ -686,19 +692,138 @@ def test_load_historical_backup_rows_and_cli_merge(tmp_path, monkeypatch, capsys
     assert len(captured) == 2
 
     captured.clear()
-    train_offline.main([
-        "--pipeline", "trade_outcomes",
-        "--cache-dir", str(cache_dir),
-        "--include-backups",
-        "--backup-dir", str(tmp_path / "missing_backups"),
-        "--no-hybrid",
-        "--no-promote",
-        "--metrics-path", str(tmp_path / "m2.json"),
-    ])
-    assert len(captured) == 0
-    assert "backup CSVs not found" in capsys.readouterr().out
+    empty_dir = tmp_path / "empty_backups"
+    empty_dir.mkdir()
+    pd.DataFrame(columns=["trade_id"]).to_csv(empty_dir / "ml_collection_pre_2026-11-12.csv", index=False)
+    pd.DataFrame(columns=["id"]).to_csv(empty_dir / "trade_analytics_pre_2026-11-12_lossless.csv", index=False)
+    missing_analytics_dir = tmp_path / "missing_analytics"
+    missing_analytics_dir.mkdir()
+    (missing_analytics_dir / "ml_collection_pre_2026-11-12.csv").write_bytes(
+        (backup_dir / "ml_collection_pre_2026-11-12.csv").read_bytes()
+    )
+    empty_analytics_dir = tmp_path / "empty_analytics"
+    empty_analytics_dir.mkdir()
+    for name, source in (("ml_collection_pre_2026-11-12.csv", backup_dir),
+                         ("trade_analytics_pre_2026-11-12_lossless.csv", empty_dir)):
+        (empty_analytics_dir / name).write_bytes((source / name).read_bytes())
+    for invalid_dir in (tmp_path / "missing_backups", empty_dir, missing_analytics_dir, empty_analytics_dir):
+        with pytest.raises(SystemExit) as exc:
+            train_offline.main([
+                "--pipeline", "trade_outcomes",
+                "--cache-dir", str(cache_dir),
+                "--include-backups",
+                "--backup-dir", str(invalid_dir),
+                "--no-hybrid",
+                "--no-promote",
+                "--metrics-path", str(tmp_path / "m2.json"),
+            ])
+        assert exc.value.code == 2
+        assert len(captured) == 0
+        assert not (tmp_path / "m2.json").exists()
+        assert "--include-backups requires both non-empty backup CSVs" in capsys.readouterr().err
 
 
+def test_trade_pipeline_recent_holdout_preserves_archived_training_rows():
+    cutoff = pd.Timestamp("2026-11-12T00:00:00+05:30")
+    timestamps = pd.date_range(cutoff - pd.Timedelta(hours=40), periods=60, freq="h")
+    labels = np.tile([0, 1], 30)
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=15),
+        "label": labels,
+        "candle_features__body_pct": labels * 0.1 + 0.1,
+    })
+    pipe = TradeOutcomePipeline(use_hybrid_transfer=False)
+
+    _, metrics = pipe.run_walk_forward(frame, n_splits=4, test_from=cutoff)
+
+    assert metrics["evaluable_folds"] == 4
+    assert metrics["fold_results"][0]["n_train"] == 40
+    np.testing.assert_array_equal(pipe.oof_mask, timestamps >= cutoff)
+    assert metrics["provisional_sample_size"] is True
 
 
+def test_stage2_candidates_and_classifier_regularization():
+    """Keep the better-ranking baseline configuration after same-window evaluation."""
+    from ml_signal.pipeline_trade_outcomes import STAGE2_TARGET_CANDIDATES, build_stage2_classifier
 
+    assert STAGE2_TARGET_CANDIDATES == [
+        "structure_features__dist_to_nearest_support",
+        "candle_features__aligned_vwap_distance_pct",
+        "candle_features__body_pct",
+        "volume_features__vol_slope_5",
+        "iv_features__iv_percentile",
+        "oi_features__oi_bias",
+    ]
+    clf = build_stage2_classifier([0, 1, 0, 1])
+    params = clf.get_params()
+    assert params["max_depth"] == 2
+    assert params["n_estimators"] == 80
+    assert params["learning_rate"] == pytest.approx(0.05)
+    assert params["min_child_weight"] == 2
+    assert params["reg_lambda"] == pytest.approx(1.5)
+
+
+def test_promotion_gate_preserves_brier_threshold():
+    """Verify probability quality is required even when ranking metrics pass."""
+    from ml_signal.promotion_gate import evaluate_promotion_gate
+
+    base = {
+        "validation_method": "walk_forward_purged",
+        "evaluable_folds": 4,
+        "degenerate_folds": 0,
+        "mean_auc": 0.67,
+        "ci_95_lower": 0.52,
+        "min_fold_auc": 0.56,
+        "leakage_guard_passed": True,
+    }
+    ok, reasons = evaluate_promotion_gate({**base, "brier_score": 0.23})
+    assert ok is True
+    assert reasons == []
+
+    bad, reasons = evaluate_promotion_gate({**base, "brier_score": 0.24})
+    assert bad is False
+    assert any("Brier" in r for r in reasons)
+
+
+def test_fetch_ml_collection_defaults_to_page_500():
+    """Verify _fetch_ml_collection paginates in 500-row batches to avoid statement timeouts."""
+    import inspect
+    from ml_signal.train_offline import _fetch_ml_collection
+
+    sig = inspect.signature(_fetch_ml_collection)
+    assert sig.parameters["page"].default == 500
+
+
+def test_resolve_stage2_features_keeps_curated_inputs():
+    """Validation and refit must select identical, approved features."""
+    from ml_signal.pipeline_trade_outcomes import resolve_stage2_features
+
+    real_df = pd.DataFrame({
+        "candle_features__aligned_vwap_distance_pct": [0.1],
+        "candle_features__body_pct": [0.2],
+        "iv_features__iv_percentile": [0.5],
+        "candle_features__range_pct": [0.4],
+        "meta_features__market_movement_prob": [0.55],
+    })
+    assert resolve_stage2_features(real_df, use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+        "candle_features__aligned_vwap_distance_pct",
+        "candle_features__body_pct",
+        "iv_features__iv_percentile",
+    ]
+
+    synthetic_df = pd.DataFrame({
+        "candle_features__body_pct": [0.2],
+        "meta_features__market_movement_prob": [0.55],
+    })
+    assert resolve_stage2_features(synthetic_df, use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+        "candle_features__body_pct",
+    ]
+    assert resolve_stage2_features(synthetic_df, use_hybrid=False) == [
+        "candle_features__body_pct",
+    ]
+    assert resolve_stage2_features(real_df[["candle_features__range_pct"]], use_hybrid=True) == [
+        "meta_features__market_movement_prob",
+    ]

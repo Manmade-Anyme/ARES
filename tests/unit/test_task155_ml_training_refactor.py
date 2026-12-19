@@ -222,6 +222,7 @@ def test_final_hybrid_refit_rejects_empty_stage1_frame_cleanly(
 
     metrics_path = tmp_path / "metrics.json"
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
     monkeypatch.setenv("SUPABASE_KEY", "test-key")
     monkeypatch.setattr("supabase.create_client", lambda url, key: object())
@@ -296,6 +297,7 @@ def test_primary_summary_computes_sharpe_from_realized_trade_dataset(
             return None, {"mean_auc": 0.6, "leakage_guard_passed": True}
 
     metrics_path = tmp_path / "metrics.json"
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
     monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
     monkeypatch.setenv("SUPABASE_KEY", "test-key")
     monkeypatch.setattr("supabase.create_client", lambda url, key: object())
@@ -379,6 +381,109 @@ def test_walk_forward_purged_cv_embargo():
         # Check embargo: no train row's timestamp >= test_start - embargo_window
         embargo_start = test_start - pd.Timedelta(minutes=10)
         assert (train_ts < embargo_start).all()
+
+
+def test_recent_cv_tests_only_post_reset_trades_with_purged_archive_training():
+    cutoff = pd.Timestamp("2026-11-12T00:00:00+05:30")
+    timestamps = pd.date_range(cutoff - pd.Timedelta(hours=20), periods=40, freq="h")
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=15),
+    })
+    # An old trade remains open into the recent holdout. Its outcome cannot
+    # train the first test fold even though its signal predates the reset.
+    frame.loc[5, "resolution_timestamp"] = cutoff
+    frame.loc[6, "resolution_timestamp"] = pd.NaT
+    cv = WalkForwardPurgedCV(n_splits=4, min_train_samples=2,
+                            embargo_window=pd.Timedelta(minutes=30))
+
+    splits = list(cv.split(frame, test_from=cutoff))
+
+    assert len(splits) == 4
+    np.testing.assert_array_equal(np.concatenate([test for _, test, _ in splits]), np.arange(20, 40))
+    assert 0 in splits[0][0]
+    assert 5 not in splits[0][0]
+    assert 6 not in splits[0][0]
+    assert 20 in splits[1][0]
+    for train, test, _ in splits:
+        test_start = frame.iloc[test]["timestamp"].min()
+        assert (frame.iloc[train]["timestamp"] < test_start - pd.Timedelta(minutes=30)).all()
+        assert (frame.iloc[train]["resolution_timestamp"] < test_start).all()
+
+
+def test_recent_cv_does_not_substitute_archive_when_recent_sample_is_too_small():
+    cutoff = pd.Timestamp("2026-11-12T00:00:00+05:30")
+    timestamps = pd.date_range(cutoff - pd.Timedelta(hours=38), periods=40, freq="h")
+    frame = pd.DataFrame({"timestamp": timestamps, "resolution_timestamp": timestamps})
+    cv = WalkForwardPurgedCV(n_splits=4, min_train_samples=2)
+
+    assert list(cv.split(frame, test_from=cutoff)) == []
+    assert list(cv.split(pd.DataFrame(), test_from=cutoff)) == []
+
+
+@pytest.mark.parametrize("recent_brier,expected_promoted", [(0.25, False), (0.20, True)])
+def test_combined_training_requires_both_validation_gates(monkeypatch, tmp_path,
+                                                          recent_brier, expected_promoted):
+    cutoff = pd.Timestamp("2026-11-12T00:00:00+05:30")
+    timestamps = pd.date_range(cutoff - pd.Timedelta(hours=20), periods=40, freq="h")
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "resolution_timestamp": timestamps + pd.Timedelta(minutes=15),
+        "label": [0, 1] * 20,
+        "candle_features__body_pct": [0.1, 0.2] * 20,
+    })
+    calls = []
+
+    class StubTradePipeline:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def prepare_dataset(self, rows):
+            return frame.copy()
+
+        def run_walk_forward(self, df, market_snapshots_df, n_splits, test_from=None):
+            calls.append(test_from)
+            assert len(df) == 40
+            return None, {
+                "validation_method": "walk_forward_purged",
+                "evaluable_folds": 5,
+                "degenerate_folds": 0,
+                "mean_auc": 0.80,
+                "ci_95_lower": 0.65,
+                "min_fold_auc": 0.70,
+                "brier_score": 0.20 if test_from is None else recent_brier,
+                "leakage_guard_passed": True,
+            }
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(train_offline, "__file__", str(tmp_path / "ml_signal/train_offline.py"))
+    monkeypatch.setenv("SUPABASE_URL", "https://example.invalid")
+    monkeypatch.setenv("SUPABASE_KEY", "test-key")
+    monkeypatch.setattr("supabase.create_client", lambda *args: object())
+    monkeypatch.setattr(train_offline, "_fetch_ml_collection", lambda client: [])
+    monkeypatch.setattr(train_offline, "_fetch_trade_exit_timestamps", lambda client: {})
+    monkeypatch.setattr(train_offline, "_load_historical_backup_rows",
+                        lambda *args, **kwargs: ([{}], {"trade": {}}))
+    monkeypatch.setattr(train_offline, "TradeOutcomePipeline", StubTradePipeline)
+    monkeypatch.setattr(train_offline, "_generate_shap_report", lambda *args, **kwargs: {})
+    metrics_path = tmp_path / "metrics.json"
+
+    train_offline.main([
+        "--pipeline", "trade_outcomes", "--no-hybrid", "--promote", "--include-backups",
+        "--metrics-path", str(metrics_path),
+    ])
+
+    summary = json.loads(metrics_path.read_text())
+    assert calls == [None, cutoff]
+    assert summary["promoted"] is expected_promoted
+    assert summary["training_data"]["pre_reset_trade_samples"] == 20
+    assert summary["training_data"]["post_reset_trade_samples"] == 20
+    assert summary["recent_validation"]["test_from"] == cutoff.isoformat()
+    assert summary["recent_validation"]["brier_score"] == recent_brier
+    if not expected_promoted:
+        assert any(reason.startswith("Recent validation: Brier score") for reason in summary["gate_reasons"])
+        audit = json.loads((tmp_path / "reports/ml/v1_rejection_audit.json").read_text())
+        assert audit["recent_validation"] == summary["recent_validation"]
 
 
 def test_cv_metrics_preserve_auditable_fold_diagnostics():
