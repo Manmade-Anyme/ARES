@@ -1,6 +1,6 @@
 import pandas as pd
 import numpy as np
-from typing import Iterator, Tuple, Dict, Any, List
+from typing import Iterator, Tuple, Dict, Any, List, Optional
 import scipy.stats
 from copy import deepcopy
 
@@ -91,19 +91,31 @@ class WalkForwardPurgedCV:
         df: pd.DataFrame,
         timestamp_col: str = "timestamp",
         resolution_col: str = "resolution_timestamp",
+        test_from: Optional[pd.Timestamp] = None,
     ) -> Iterator[Tuple[np.ndarray, np.ndarray, Dict[str, Any]]]:
         n_samples = len(df)
         if n_samples < self.n_splits * 2:
             return
+        recent_start = 0 if test_from is None else int(
+            (pd.to_datetime(df[timestamp_col], utc=True) < pd.to_datetime(test_from, utc=True)).sum()
+        )
+        test_samples = n_samples - recent_start
+        if test_samples < self.n_splits * 2:
+            return
 
-        # Simple expanding window based on integer divisions for demonstration
-        # A real implementation might use time-based splitting or equal size
+        # Existing history-wide CV reserves the first block for training.
+        # A recent-only holdout can use the archive for its initial training.
         indices = np.arange(n_samples)
-        fold_size = n_samples // (self.n_splits + 1)
+        if test_from is None:
+            fold_size = n_samples // (self.n_splits + 1)
+            first_test_idx = fold_size
+        else:
+            fold_size = test_samples // self.n_splits
+            first_test_idx = recent_start
 
         for k in range(1, self.n_splits + 1):
-            test_start_idx = k * fold_size
-            test_end_idx = (k + 1) * fold_size if k < self.n_splits else n_samples
+            test_start_idx = first_test_idx + (k - 1) * fold_size
+            test_end_idx = test_start_idx + fold_size if k < self.n_splits else n_samples
             
             test_idx_raw = indices[test_start_idx:test_end_idx]
             if len(test_idx_raw) == 0:
@@ -117,14 +129,14 @@ class WalkForwardPurgedCV:
             
             # Purge: resolution_timestamp >= test_start_timestamp
             candidate_train_res = df.iloc[candidate_train_idx][resolution_col]
-            purge_mask = candidate_train_res >= test_start_timestamp
+            resolved_before_test = candidate_train_res < test_start_timestamp
             
             # Embargo: timestamp >= test_start_timestamp - embargo_window
             candidate_train_ts = df.iloc[candidate_train_idx][timestamp_col]
             embargo_start = test_start_timestamp - self.embargo_window
-            embargo_mask = candidate_train_ts >= embargo_start
-            
-            valid_train_mask = ~(purge_mask | embargo_mask)
+            before_embargo = candidate_train_ts < embargo_start
+
+            valid_train_mask = resolved_before_test & before_embargo
             train_idx = candidate_train_idx[valid_train_mask]
 
             if len(train_idx) < self.min_train_samples:

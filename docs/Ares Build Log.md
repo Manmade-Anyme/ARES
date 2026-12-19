@@ -2,6 +2,13 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-19 · PR #251 Review Corrections (`TASK-20261218`)
+
+- Restored the archived pre-reset ML dataset from the private GitHub Release, verified that both downloaded CSVs match the local archive, and made requested backups mandatory. The isolated combined run used 29,760 snapshots and 442 eligible resolved trades (333 archived, 109 post-reset).
+- Added a second purged walk-forward evaluation restricted to post-reset trades. Each test fold may learn from resolved archived and earlier post-reset trades, preserving the 30-minute embargo. Promotion requires the existing thresholds on both evaluations. Whole-history AUC was 0.6150 and Brier 0.2403 across five folds; recent AUC was 0.5754 and Brier 0.2479 across five folds covering all 109 recent trades. The candidate was rejected and v11's active ML evidence was preserved.
+- Independent detector validation uses 109 post-reset resolved trades with explicit pre-gate tiers. The report recorded 24 HIGH and 85 MEDIUM observations, with 62.5% and 38.8% win rates respectively. HIGH remains suppressed because the existing minimum sample counts and stratified significance checks have not passed. The weekly workflow can publish changed detector evidence separately from XGBoost, and deploys only after a successful runtime-evidence commit. Discord reports candidate validation, actual publication outcome and pending deployment, including failed and skipped publications.
+- The job summary refuses to display prior metrics if archive restoration or training fails. Publication verifies the current detector artifact path and report shape before staging. Verified the detector-only publication using the actual rejected v12 report and a simulated Git push. Full suite passed 3,137 tests and 48 subtests; System One passed 457 tests and 35 subtests with 100% statement and branch coverage. No new lint findings or diff whitespace errors.
+
 ## 2026-12-18 · Prediction Training and Jev Reliability (`TASK-20261218`)
 
 The December 14 GitHub Actions training run completed but rejected v12 because its Brier score was 0.2402 against the 0.23 gate. The December 18 read-only evaluation retrieved 6,069 snapshots and 109 labeled trades (48 wins, 61 losses). All 109 emitted detector tiers were MEDIUM, including 24 tentative HIGH signals. The existing detector and ML statistical gates require more validated HIGH and MEDIUM outcomes before allowing higher confidence.

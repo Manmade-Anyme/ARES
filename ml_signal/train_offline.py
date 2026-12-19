@@ -26,9 +26,10 @@ from sklearn.metrics import (
 )
 
 from .config import MLConfig, DEFAULT_CONFIG
-from .dataset import stage1_feature_columns
+from .dataset import _load, stage1_feature_columns
 from .labeling import OPTION_MILESTONE_POLICIES
 from .calibration import compute_brier_decomposition, compute_calibration_curve, test_tier_significance
+from .calibration_policy import DETECTOR_VALIDATION_FILENAME
 from .pipeline_trade_outcomes import (
     build_stage2_classifier,
     compute_recency_sample_weights,
@@ -36,6 +37,8 @@ from .pipeline_trade_outcomes import (
 )
 from .calibrator import ProbabilityCalibrator
 from .stratified_evaluator import StratifiedCalibrationEvaluator
+
+POST_RESET_START = pd.Timestamp("2026-11-12T00:00:00+05:30")
 
 
 # NOTE: ml_signal/trainer.py already has train_xgboost/evaluate_model, but it
@@ -1262,6 +1265,35 @@ def _fetch_trade_exit_timestamps(supabase, page: int = 1000) -> Dict[str, dict]:
     return _normalize_trade_analytics_records(all_trades)
 
 
+def _write_detector_validation_artifact(
+    trade_df: pd.DataFrame, snapshots: Sequence[dict], path: str, alpha: float,
+) -> None:
+    """Evaluate recorded detector tiers against unique post-reset realized trades."""
+    # The flattened tier falls back to emitted confidence for legacy rows.
+    # Match original snapshots to use only explicitly recorded pre-gate tiers.
+    recorded_tiers = {
+        row["snapshot_uuid"]: _load(row.get("meta_features")).get("signal_tentative_confidence")
+        for row in snapshots if isinstance(row.get("snapshot_uuid"), str) and row["snapshot_uuid"]
+    }
+    frame = trade_df.reindex(columns=[
+        "timestamp", "resolution_timestamp", "trade_id", "snapshot_uuid", "label", "pnl_points",
+        "signal_setup_type", "signal_direction", "iv_features__iv_level",
+    ]).copy()
+    frame["confidence"] = frame["snapshot_uuid"].astype("string").map(recorded_tiers).astype("string").str.upper()
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], format="mixed", utc=True, errors="coerce")
+    resolution = pd.to_datetime(frame["resolution_timestamp"], format="mixed", utc=True, errors="coerce")
+    frame["win"] = pd.to_numeric(frame["label"], errors="coerce")
+    frame["pnl_points"] = pd.to_numeric(frame["pnl_points"], errors="coerce")
+    valid = (
+        (frame["timestamp"] >= POST_RESET_START) & (resolution > frame["timestamp"])
+        & frame["trade_id"].notna() & frame["confidence"].isin(["HIGH", "MEDIUM"])
+        & frame["win"].isin([0, 1]) & np.isfinite(frame["pnl_points"])
+    )
+    # Repeated observations of one execution are not independent trades.
+    evidence = frame.loc[valid].sort_values(["timestamp", "snapshot_uuid"]).drop_duplicates("trade_id")
+    StratifiedCalibrationEvaluator(evidence).export_json(path, alpha=alpha)
+
+
 def _write_walk_forward_calibration_artifacts(
     trade_df: pd.DataFrame,
     probabilities: np.ndarray,
@@ -1511,7 +1543,7 @@ def main(argv=None) -> None:
         "--include-backups",
         action="store_true",
         default=False,
-        help="Merge archived pre-reset CSV backups from reports/backups/2026-11-12 when present",
+        help="Require and merge the archived pre-reset CSV backups from reports/backups/2026-11-12",
     )
     parser.add_argument(
         "--backup-dir",
@@ -1522,6 +1554,13 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
 
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if args.include_backups:
+        try:
+            backup_rows, backup_exits = _load_historical_backup_rows(repo, backup_dir=args.backup_dir)
+        except pd.errors.EmptyDataError:
+            backup_rows, backup_exits = [], {}
+        if not backup_rows or not backup_exits:
+            parser.error("--include-backups requires both non-empty backup CSVs")
     if repo not in sys.path:
         sys.path.insert(0, repo)
     try:
@@ -1562,13 +1601,9 @@ def main(argv=None) -> None:
         rows = _fetch_ml_collection(supabase)
         exit_timestamps = _fetch_trade_exit_timestamps(supabase)
     if args.include_backups:
-        backup_rows, backup_exits = _load_historical_backup_rows(repo, backup_dir=args.backup_dir)
-        if backup_rows:
-            print(f"[*] Merging {len(backup_rows)} archived rows and {len(backup_exits)} exit records...")
-            rows = [*backup_rows, *rows]
-            exit_timestamps = {**backup_exits, **exit_timestamps}
-        else:
-            print("[!] --include-backups requested but backup CSVs not found; continuing with primary data.")
+        print(f"[*] Merging {len(backup_rows)} archived rows and {len(backup_exits)} exit records...")
+        rows = [*backup_rows, *rows]
+        exit_timestamps = {**backup_exits, **exit_timestamps}
     for row in rows:
         trade_id = row.get("trade_id")
         if trade_id and str(trade_id) in exit_timestamps:
@@ -1593,6 +1628,7 @@ def main(argv=None) -> None:
     stage1_model, stage2_model = None, None
     runtime_calibrator = None
     calibration_metrics = {}
+    detector_record_path = None
     market_df = None
     trade_df = None
     promoted = False
@@ -1656,6 +1692,9 @@ def main(argv=None) -> None:
         print("\n=== Running Trade Outcome Pipeline ===")
         pipe = TradeOutcomePipeline(config, use_hybrid_transfer=args.hybrid)
         trade_df = pipe.prepare_dataset(rows)
+        detector_filename = DETECTOR_VALIDATION_FILENAME if args.promote else f"{next_version}_{DETECTOR_VALIDATION_FILENAME}"
+        detector_record_path = os.path.join(repo, "reports", "ml", detector_filename)
+        _write_detector_validation_artifact(trade_df, rows, detector_record_path, config.calibration_alpha)
         # Sharpe is a realized-trade diagnostic, not a CV model metric.  Keep
         # it sourced from the outcome frame even when promotion is rejected.
         sharpe_metrics = _sharpe_metrics(trade_df)
@@ -1686,9 +1725,26 @@ def main(argv=None) -> None:
             )
             final_metrics.update(calibration_metrics)
         
+        recent_metrics = None
+        if args.include_backups:
+            # Hold out current-strategy trades while every fold can train on
+            # eligible archived trades and earlier resolved recent outcomes.
+            recent_pipe = TradeOutcomePipeline(config, use_hybrid_transfer=args.hybrid)
+            _, recent_metrics = recent_pipe.run_walk_forward(
+                trade_df, market_snapshots_df=market_df, n_splits=args.folds, test_from=POST_RESET_START,
+            )
+            recent_metrics = {"test_from": POST_RESET_START.isoformat(), **recent_metrics}
+            final_metrics["recent_validation"] = recent_metrics
+            leakage_guard_passed = leakage_guard_passed and recent_metrics.get("leakage_guard_passed", False)
+            final_metrics["leakage_guard_passed"] = leakage_guard_passed
+
         if args.promote:
             from ml_signal.promotion_gate import evaluate_promotion_gate
             passed, reasons = evaluate_promotion_gate(metrics)
+            if recent_metrics is not None:
+                recent_passed, recent_reasons = evaluate_promotion_gate(recent_metrics)
+                passed = passed and recent_passed
+                reasons.extend(f"Recent validation: {reason}" for reason in recent_reasons)
             refit_size_reason = _final_refit_sample_size_reason(len(trade_df), args.folds)
             stage2_class_reason = (
                 _final_refit_class_reason(
@@ -1860,8 +1916,11 @@ def main(argv=None) -> None:
                 # Write rejection audit
                 audit_path = f"reports/ml/{next_version}_rejection_audit.json"
                 os.makedirs(os.path.dirname(audit_path) or ".", exist_ok=True)
+                audit = {"version": next_version, "reasons": gate_error.reasons if gate_error else [], "metrics": metrics}
+                if recent_metrics is not None:
+                    audit["recent_validation"] = recent_metrics
                 with open(audit_path, "w") as f:
-                    json.dump({"version": next_version, "reasons": gate_error.reasons if gate_error else [], "metrics": metrics}, f, indent=2, default=str)
+                    json.dump(audit, f, indent=2, default=str)
                 print(f"[!] Rejection audit saved -> {audit_path}")
 
     if shap_model is not None and shap_source_df is not None and shap_eval_df is not None:
@@ -1885,6 +1944,10 @@ def main(argv=None) -> None:
         if "trade_df" in locals() and trade_df is not None and not trade_df.empty and "label" in trade_df
         else None
     )
+    trade_timestamps = (
+        pd.to_datetime(trade_df["timestamp"], errors="coerce", utc=True)
+        if trade_df is not None and "timestamp" in trade_df else pd.Series(dtype="datetime64[ns, UTC]")
+    )
     summary = {
         "model_version": next_version,
         "active_production_version": discovered_active_ver,
@@ -1898,6 +1961,8 @@ def main(argv=None) -> None:
             "market_samples": len(market_df) if market_df is not None else 0,
             "trade_samples": len(trade_df) if trade_df is not None else 0,
             "trade_wins": int(trade_df["label"].sum()) if trade_df is not None and not trade_df.empty else 0,
+            "pre_reset_trade_samples": int((trade_timestamps < POST_RESET_START).sum()),
+            "post_reset_trade_samples": int((trade_timestamps >= POST_RESET_START).sum()),
         },
         "shadow_evaluation": {
             "status": "evaluated_unpromoted" if not promoted else "promoted",
@@ -1913,6 +1978,8 @@ def main(argv=None) -> None:
     summary.update(final_metrics)
     summary.update(sharpe_metrics)
     summary.update(shap_metrics)
+    if detector_record_path is not None:
+        summary["detector_validation_record_path"] = os.path.relpath(detector_record_path, repo)
     
     os.makedirs(os.path.dirname(args.metrics_path) or ".", exist_ok=True)
     with open(args.metrics_path, "w") as f:

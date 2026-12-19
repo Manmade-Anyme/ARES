@@ -191,7 +191,8 @@ class TradeOutcomePipeline:
         self,
         df: pd.DataFrame,
         market_snapshots_df: Optional[pd.DataFrame] = None,
-        n_splits: int = 5
+        n_splits: int = 5,
+        test_from: Optional[pd.Timestamp] = None,
     ) -> Tuple[object, Dict[str, Any]]:
         if df.empty:
             return None, {}
@@ -210,7 +211,9 @@ class TradeOutcomePipeline:
         if market_snapshots_df is not None and not market_snapshots_df.empty:
             stage1_feat_cols = stage1_feature_columns(market_snapshots_df)
             
-        for train_idx, test_idx, fold_info in cv.split(df, timestamp_col="timestamp", resolution_col="resolution_timestamp"):
+        for train_idx, test_idx, fold_info in cv.split(
+            df, timestamp_col="timestamp", resolution_col="resolution_timestamp", test_from=test_from,
+        ):
             train_df = df.iloc[train_idx].copy()
             test_df = df.iloc[test_idx].copy()
             
@@ -290,7 +293,10 @@ class TradeOutcomePipeline:
         self.oof_predictions = oof_preds  # pragma: no cover
         self.oof_labels = oof_labels  # pragma: no cover
         self.oof_mask = oof_mask  # pragma: no cover
-        if len(df) < 500:
+        evaluation_samples = len(df) if test_from is None else int(
+            (pd.to_datetime(df["timestamp"], utc=True) >= pd.to_datetime(test_from, utc=True)).sum()
+        )
+        if evaluation_samples < 500:
             metrics["provisional_sample_size"] = True
             
         # We don't return final model here as that's handled in the orchestrator

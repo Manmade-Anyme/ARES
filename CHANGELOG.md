@@ -9,6 +9,8 @@ All notable changes to the ARES trading system will be documented in this file.
   - Weekly ML training keeps the existing promotion thresholds, verifies the promoted artifact and record versions before publication, and reports training counts, Brier score and raw probability tiers. Feature retrieval uses 500-row pages.
   - A read-only audit on 6,069 snapshots and 109 labeled post-reset trades found that the proposed simplified Stage 2 model compressed scores and produced zero raw HIGH predictions. The existing configuration achieved mean walk-forward AUC 0.6920 versus 0.5962 for the proposal. The existing feature set and parameters were retained. The fresh candidate still failed the confidence-bound and Brier gates, so v11 remains active in the local evaluation.
   - Updated the shared Jev pin to `jev-1.16.0`, versioned the signal context and questions, and grounded session phase, tentative confidence and barrier questions in observations available at prediction time.
+  - Restored required pre-reset archive ingestion for weekly training. Combined candidates must also pass a separate purged walk-forward evaluation on post-reset trades, using earlier historical and recent data in each training fold. Missing or empty requested archives stop training.
+  - Separated recorded detector-tier validation from version-specific ML probability calibration. Weekly runs may publish refreshed detector evidence independently of candidate model promotion and deploy only after a successful runtime-evidence update. Discord distinguishes candidate validation, publication and pending deployment.
 
 - **Wall-Clock Polling Alignment, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`):**
   - **Root causes (`2026-12-17` live incident on `ares-xzy-gq`)**:

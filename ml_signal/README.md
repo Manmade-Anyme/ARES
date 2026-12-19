@@ -141,11 +141,24 @@ created by the current successful training run; notification delivery is
 best-effort and does not block artifact publication or deployment.
 The weekly report includes the number of labeled trades, AUC, Brier score and
 raw walk-forward HIGH/MEDIUM/LOW counts. Raw counts describe candidate scores
-before the runtime confidence gate. Detector confidence is validated separately
-from XGBoost confidence. A rejected or research-only candidate writes versioned
-calibration evidence and leaves the active model's records intact. Only a
-promoted model and its matching calibration evidence are committed by the
-weekly workflow.
+before the runtime confidence gate. The weekly workflow restores the private
+pre-reset archive and combines it with post-reset Supabase data using
+`--include-backups`. A requested archive must contain both non-empty CSVs.
+Combined candidates must pass the existing promotion gates on both the whole
+history and a separate post-reset walk-forward test with earlier resolved
+trades included in each training fold. The `recent_validation` report records
+the latter results.
+
+Detector confidence uses independently evaluated pre-gate tiers from resolved
+post-reset trades in `reports/ml/detector_confidence_validation.json`. The
+existing sample-size and significance requirements still apply. A rejected or
+research-only ML candidate writes versioned calibration evidence and leaves
+the active ML model's records intact. The weekly workflow can commit updated
+detector evidence even when ML promotion fails. Candidate model artifacts and
+their matching calibration records are only committed when the model passes.
+The workflow deploys after a successful change to runtime evidence, and its
+Discord notification distinguishes validation and publication from the pending
+deployment.
 SHAP values are mean absolute contributions in raw-margin/log-odds units, with
 the top 15 features retained.
 
