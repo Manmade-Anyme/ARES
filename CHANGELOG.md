@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Global Rules Migration:** Switched `.agents/AGENTS.md` and `.agents/CLAUDE.md` from `Global Development Pipeline` to the self-contained `Global Development Rules` skill (`~/.agents/skills/global-rules/SKILL.md`) to prevent redundant nested skill reads.
+
 - **Prediction Training and Jev Reliability (`TASK-20261218`):**
   - Fixed candidate calibration reports overwriting the active model's evidence, including rejected and research-only runs. Calibrator training excludes labels unresolved at the held-out boundary.
   - Weekly ML training keeps the existing promotion thresholds, verifies the promoted artifact and record versions before publication, and reports training counts, Brier score and raw probability tiers. Feature retrieval uses 500-row pages.

@@ -1,6 +1,6 @@
 # ARES Workspace Rules
 
-Always adhere to the Global Development Pipeline workflows when performing any work in this workspace. Make sure to use ai-grep and caveman skill for you internal communication.
+Always adhere to the self-contained Global Development Rules (`file:///Users/manmadeanyme/.agents/skills/global-rules/SKILL.md`). Do not auto-load `Global Development Pipeline`, `coding-guidelines`, or `research-creativity-agent`.
 
 ## 1. Development Pipeline Modes
 
