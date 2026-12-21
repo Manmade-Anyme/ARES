@@ -3,16 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import time as pytime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from config import settings
 from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG, TuningConfig
 from detectors.oi_wall_entry import OIWallEntryFilter
 from engine import AresEngine
@@ -639,7 +636,7 @@ def test_build_option_bracket_rejects_stale_spot_crossed_or_halfway_to_sl():
     assert bracket_half.rejection_reason == "INVALID_BRACKET_STALE_SPOT"
 
 
-def test_build_option_bracket_removes_gamma_sl_tightening_and_applies_noise_buffers():
+def test_build_option_bracket_includes_gamma_and_preserves_noise_buffers():
     sig = _make_signal_obj(Direction.BULLISH, trigger=25900.0, sl=25884.0)
     row = _make_chain_row(
         25900,
@@ -648,18 +645,18 @@ def test_build_option_bracket_removes_gamma_sl_tightening_and_applies_noise_buff
         ce_bid=99.5,
         ce_ask=100.5,
         ce_delta=0.50,
-        gamma=0.005,  # large gamma must NOT tighten SL
+        gamma=0.005,  # 0.64 points of convexity before buffers
         iv=14.0,
     )
     bracket = build_option_bracket(sig, [row], 100000.0, NON_EXPIRY_CONFIG)
     assert bracket.is_valid
-    # drop = 0.50 * 16 + 1.0 (spread) + 3.0 (non-expiry noise buffer) = 12.0 -> SL = 88.0
-    assert bracket.catastrophic_opt_sl == pytest.approx(88.0)
+    # drop = 8.0 - 0.64 + 1.0 (spread) + 3.0 (noise) = 11.36
+    assert bracket.catastrophic_opt_sl == pytest.approx(88.65)
 
     bracket_exp = build_option_bracket(sig, [row], 100000.0, EXPIRY_CONFIG)
     assert bracket_exp.is_valid
-    # drop = 0.50 * 16 + 1.0 + 1.5 (expiry noise buffer) = 10.5 -> SL = 89.5
-    assert bracket_exp.catastrophic_opt_sl == pytest.approx(89.5)
+    # drop = 8.0 - 0.64 + 1.0 + 1.5 (expiry noise) = 9.86
+    assert bracket_exp.catastrophic_opt_sl == pytest.approx(90.15)
 
 
 def test_build_option_bracket_adds_stale_iv_buffer_and_enforces_sl_too_tight():
@@ -678,8 +675,8 @@ def test_build_option_bracket_adds_stale_iv_buffer_and_enforces_sl_too_tight():
     )
     bracket_stale_iv = build_option_bracket(sig, [row_stale_iv], 100000.0, NON_EXPIRY_CONFIG)
     assert bracket_stale_iv.iv_feed_warning == "IV_FEED_STALE"
-    # drop = 8.0 + 1.0 + 3.0 + 1.5 = 13.5 -> SL = 86.5
-    assert bracket_stale_iv.catastrophic_opt_sl == pytest.approx(86.5)
+    # drop = 8.0 - 0.256 + 1.0 + 3.0 + 1.5 = 13.244
+    assert bracket_stale_iv.catastrophic_opt_sl == pytest.approx(86.75)
 
     # Minimum cushion check: entry - sl >= max(4.0, 0.08 * entry)
     # With high premium = 200.0, min cushion = 16.0.
