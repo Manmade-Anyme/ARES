@@ -555,7 +555,7 @@ class TestEngineAndCollectorIntegration:
         assert engine.last_signal_time is None  # Cooldown NOT consumed
         assert engine.latest_iv_gate_result is not None
         assert engine.latest_iv_gate_result["allowed"] is False
-        assert engine.latest_iv_gate_result["reason_code"] == "SUSTAINED_15M_BLEED"
+        assert engine.latest_iv_gate_result["reason_code"] == "ACUTE_IV_CRUSH"
         engine.oi_wall_filter.acknowledge.assert_called_once_with(decision, "REJECTED_BY_IV_GATE")
         engine.oi_wall_detector.release_terminal_wall.assert_called_once_with("CE:25900")
 
@@ -684,7 +684,7 @@ class TestEngineAndCollectorIntegration:
         sig = _make_signal(Direction.BULLISH, spot=25900.0, ts=BASE_TS + timedelta(minutes=5))
         res = evaluate_iv_option_gate(sig, [], atm, tracker, NON_EXPIRY_CONFIG)
         assert res.allowed is False
-        assert res.reason_code == "SUSTAINED_15M_BLEED"
+        assert res.reason_code == "ACUTE_IV_CRUSH"
 
         # Cross-expiry fallback lookup + invalid numeric values
         assert tracker.sample_ago((EXPIRY_STR, 25900, "CE"), BASE_TS + timedelta(minutes=5), 1) is not None
@@ -885,3 +885,257 @@ class TestEngineAndCollectorIntegration:
         ts_now = BASE_TS + timedelta(minutes=5)
         t_atm.observe(ts_now, 25900.0, [], atm=_make_atm(25900.0, ce_iv=15.2, pe_iv=15.8))
         assert _same_strike_pair_ivs("", 25900, ts_now, [], None, t_atm) == pytest.approx((15.2, 15.8))
+
+
+class TestTask20261221bHardenedFilters:
+    def test_new_config_defaults_and_expiry_override(self):
+        base = TuningConfig()
+        assert base.iv_gate_min_expected_d_ltp == 2.0
+        assert base.iv_gate_session_high_anchor_ist == "09:30"
+        assert base.iv_gate_pullback_excess_bleed_pts == -2.0
+        assert base.iv_gate_late_expiry_override_ist == "13:00"
+        assert NON_EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -2.0
+        assert EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -1.75
+        assert not hasattr(base, "iv_option_gate_shadow_only")
+        assert not hasattr(base, "iv_gate_sustained_15m_drop")
+
+    def test_capture_ratio_floor_and_negative_spot_never_strong_response(self):
+        # 1. delta_now == 0 -> no capture_ratio metrics, not strong_response
+        tracker = ContractHistoryTracker()
+        steps = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0, "ce_delta": 0.0},
+            {"spot": 25904.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 102.0, "ce_delta": 0.0},
+            {"spot": 25908.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 104.0, "ce_delta": 0.0},
+            {"spot": 25912.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 106.0, "ce_delta": 0.0},
+        ]
+        chain, atm, ts = _feed_series(tracker, steps)
+        res_zero_delta = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25912.0, ts=ts), chain, atm, tracker, NON_EXPIRY_CONFIG)
+        assert res_zero_delta.metrics["strong_option_response"] is False
+        assert "resp_3m" not in res_zero_delta.metrics
+
+        # 2. signed_d_spot < 6.0 -> capture_ratio is None
+        t_small = ContractHistoryTracker()
+        small_steps = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0, "ce_delta": 0.50},
+            {"spot": 25901.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 101.0, "ce_delta": 0.50},
+            {"spot": 25902.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 102.0, "ce_delta": 0.50},
+            {"spot": 25905.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 104.0, "ce_delta": 0.50},
+        ]
+        c_small, a_small, ts_small = _feed_series(t_small, small_steps)
+        res_small = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25905.0, ts=ts_small), c_small, a_small, t_small, NON_EXPIRY_CONFIG)
+        assert res_small.metrics["resp_3m"]["capture_ratio"] is None
+        assert res_small.metrics["strong_option_response"] is False
+
+        # 3. signed_d_spot >= 6.0 but expected_d_ltp < 2.0 (low delta) -> capture_ratio is None
+        #    while OPTION_BLEEDING_ON_FAVORABLE_SPOT still fires if actual_d_ltp <= 0.0
+        t_floor = ContractHistoryTracker()
+        floor_steps = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0, "ce_delta": 0.25},
+            {"spot": 25902.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0, "ce_delta": 0.25},
+            {"spot": 25904.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 99.5, "ce_delta": 0.25},
+            {"spot": 25907.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 99.5, "ce_delta": 0.25},
+        ]
+        # Force ATM fallback so delta=0.25 bypasses _select_contract's 0.45 delta_min.
+        c_floor, a_floor, ts_floor = _feed_series(t_floor, floor_steps)
+        sig_floor = _make_signal(Direction.BULLISH, spot=25907.0, ts=ts_floor)
+        res_floor = evaluate_iv_option_gate(sig_floor, [], a_floor, t_floor, NON_EXPIRY_CONFIG)
+        assert res_floor.metrics["resp_3m"]["expected_d_ltp"] < 2.0
+        assert res_floor.metrics["resp_3m"]["capture_ratio"] is None
+        assert res_floor.allowed is False
+        assert res_floor.reason_code == "OPTION_BLEEDING_ON_FAVORABLE_SPOT"
+
+        # 4. Negative signed_d_spot never triggers strong_response even if option rose
+        t_neg = ContractHistoryTracker()
+        neg_steps = [
+            {"spot": 25910.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0, "ce_delta": 0.50},
+            {"spot": 25906.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 101.0, "ce_delta": 0.50},
+            {"spot": 25903.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 102.0, "ce_delta": 0.50},
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 105.0, "ce_delta": 0.50},
+        ]
+        c_neg, a_neg, ts_neg = _feed_series(t_neg, neg_steps)
+        res_neg = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25900.0, ts=ts_neg), c_neg, a_neg, t_neg, NON_EXPIRY_CONFIG)
+        assert res_neg.metrics["resp_3m"]["signed_d_spot"] == -10.0
+        assert res_neg.metrics["resp_3m"]["capture_ratio"] is None
+        assert res_neg.metrics["strong_option_response"] is False
+
+    def test_midpoint_delta_and_theta_decay_reduce_expected_d_ltp(self):
+        tracker = ContractHistoryTracker()
+        t0 = BASE_TS
+        for i, (spot, delta, ltp) in enumerate([
+            (25900.0, 0.40, 100.0),
+            (25904.0, 0.44, 101.8),
+            (25908.0, 0.48, 103.6),
+            (25910.0, 0.60, 104.5),
+        ]):
+            ts = t0 + timedelta(minutes=i)
+            row = _chain_row(25900, spot, ce_ltp=ltp, ce_iv=16.0, ce_delta=delta, pe_iv=16.0)
+            row["ce_theta"] = -480.0  # 480 / 86400 * 180s = 1.0 pt theta decay over 3m
+            tracker.observe(ts, spot, [row], atm=None)
+        final_ts = t0 + timedelta(minutes=3)
+        final_row = _chain_row(25900, 25910.0, ce_ltp=104.5, ce_iv=16.0, ce_delta=0.60, pe_iv=16.0)
+        final_row["ce_theta"] = -480.0
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=final_ts), [final_row], None, tracker, NON_EXPIRY_CONFIG)
+        # avg_delta = 0.5*(0.40+0.60) = 0.50; expected = 0.50*10 - 1.0 = 4.0; actual = 4.5; excess = +0.5
+        assert res.metrics["resp_3m"]["expected_d_ltp"] == pytest.approx(4.0, abs=0.01)
+        assert res.metrics["resp_3m"]["excess_d_ltp"] == pytest.approx(0.5, abs=0.01)
+        assert res.metrics["resp_3m"]["capture_ratio"] == pytest.approx(1.125, abs=0.001)
+
+    def test_bid_ask_midpoint_smooths_bounce_and_wide_or_crossed_falls_back(self):
+        from iv_option_gate import _effective_option_price
+        assert _effective_option_price(99.0, bid=99.0, ask=101.0) == pytest.approx(100.0)
+        assert _effective_option_price(101.0, bid=99.0, ask=101.0) == pytest.approx(100.0)
+        # Wide spread (> max(5.0, 0.15*ltp)) falls back to ltp
+        assert _effective_option_price(100.0, bid=90.0, ask=110.0) == pytest.approx(100.0)
+        # Crossed book (bid > ask) falls back to ltp
+        assert _effective_option_price(100.0, bid=102.0, ask=99.0) == pytest.approx(100.0)
+        # Single-tick ask->bid LTP bounce smoothed by midpoint avoids false bleeding veto
+        tracker = ContractHistoryTracker()
+        r0 = _chain_row(25900, 25900.0, ce_ltp=101.0, ce_iv=16.0, pe_iv=16.0)
+        r0["ce_bid"], r0["ce_ask"] = 99.0, 101.0  # mid=100.0
+        tracker.observe(BASE_TS, 25900.0, [r0], atm=None)
+        r3 = _chain_row(25900, 25908.0, ce_ltp=100.8, ce_iv=16.0, pe_iv=16.0)
+        r3["ce_bid"], r3["ce_ask"] = 100.8, 106.8  # wide=6.0? wait 0.15*100.8=15.12 -> mid=103.8
+        tracker.observe(BASE_TS + timedelta(minutes=3), 25908.0, [r3], atm=None)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25908.0, ts=BASE_TS + timedelta(minutes=3)), [r3], None, tracker, NON_EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.metrics["resp_3m"]["actual_d_ltp"] == pytest.approx(3.8, abs=0.01)
+
+    def test_elapsed_time_normalization_in_iv_option_gate(self):
+        # 35s gap with -0.30 IV drop => normalized d1_iv = -0.30 / (35/60) = -0.5143 (<= -0.45 ACUTE_IV_CRUSH!)
+        t_fast = ContractHistoryTracker()
+        t_fast.observe(BASE_TS, 25900.0, [_chain_row(25900, 25900.0, ce_iv=16.0, pe_iv=16.0, ce_ltp=100.0)], atm=None)
+        ts_fast = BASE_TS + timedelta(seconds=35)
+        r_fast = _chain_row(25900, 25900.0, ce_iv=15.7, pe_iv=15.7, ce_ltp=99.0)
+        t_fast.observe(ts_fast, 25900.0, [r_fast], atm=None)
+        res_fast = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25900.0, ts=ts_fast), [r_fast], None, t_fast, NON_EXPIRY_CONFIG)
+        assert res_fast.metrics["d1_iv"] == pytest.approx(-0.30 / (35.0 / 60.0), abs=0.001)
+        assert res_fast.allowed is False
+        assert res_fast.reason_code == "ACUTE_IV_CRUSH"
+
+        # 85s gap with same -0.30 IV drop => normalized d1_iv = -0.30 / (85/60) = -0.2118 (healthy, no acute crush)
+        t_slow = ContractHistoryTracker()
+        t_slow.observe(BASE_TS, 25900.0, [_chain_row(25900, 25900.0, ce_iv=16.0, pe_iv=16.0, ce_ltp=100.0)], atm=None)
+        ts_slow = BASE_TS + timedelta(seconds=85)
+        r_slow = _chain_row(25900, 25900.0, ce_iv=15.7, pe_iv=15.7, ce_ltp=99.0)
+        t_slow.observe(ts_slow, 25900.0, [r_slow], atm=None)
+        res_slow = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25900.0, ts=ts_slow), [r_slow], None, t_slow, NON_EXPIRY_CONFIG)
+        assert res_slow.metrics["d1_iv"] == pytest.approx(-0.30 / (85.0 / 60.0), abs=0.001)
+        assert res_slow.allowed is True
+
+    def test_post_0930_session_high_anchor_ignores_opening_spike(self):
+        tracker = ContractHistoryTracker()
+        # Opening spike at 09:18 (22.0) drops to 16.0 by 09:35
+        tracker.observe(datetime(2026, 12, 15, 9, 18, tzinfo=IST), 25900.0, [_chain_row(25900, 25900.0, ce_iv=22.0, pe_iv=22.0)])
+        tracker.observe(datetime(2026, 12, 15, 9, 35, tzinfo=IST), 25900.0, [_chain_row(25900, 25900.0, ce_iv=16.0, pe_iv=16.0)])
+        # Pre-09:30 falls back to overall session high
+        assert tracker.session_drop_pct(16.0, timestamp=datetime(2026, 12, 15, 9, 25, tzinfo=IST)) == pytest.approx((16.0 - 22.0) / 22.0 * 100.0)
+        # Backwards-compat 1-arg call still uses overall session high
+        assert tracker.session_drop_pct(16.0) == pytest.approx((16.0 - 22.0) / 22.0 * 100.0)
+        # Post-09:30 ignores 09:18 spike (anchor high is 16.0)
+        assert tracker.session_drop_pct(15.5, timestamp=datetime(2026, 12, 15, 13, 0, tzinfo=IST)) == pytest.approx((15.5 - 16.0) / 16.0 * 100.0)
+        # Still catches post-09:30 -20% intraday crush (16.0 -> 12.8)
+        assert tracker.session_drop_pct(12.8, timestamp=datetime(2026, 12, 15, 13, 0, tzinfo=IST)) == pytest.approx(-20.0)
+
+    def test_sustained_3m_flip_blocks_peaked_and_dumping_contract(self):
+        """d3 >= +0.25 with d1 = -0.60 and falling option price must NOT count as iv_rebounding."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25950.0, "ce_iv": 20.0, "pe_iv": 20.0, "ce_ltp": 100.0}]
+        for _ in range(12):
+            steps.append({"spot": 25950.0, "ce_iv": 14.0, "pe_iv": 14.0, "ce_ltp": 65.0})
+        steps.append({"spot": 25950.0, "ce_iv": 13.8, "pe_iv": 13.8, "ce_ltp": 64.0})  # -3m
+        steps.append({"spot": 25952.0, "ce_iv": 14.8, "pe_iv": 14.2, "ce_ltp": 67.0})
+        steps.append({"spot": 25952.0, "ce_iv": 15.1, "pe_iv": 14.4, "ce_ltp": 69.0})  # -1m
+        steps.append({"spot": 25952.0, "ce_iv": 14.5, "pe_iv": 14.2, "ce_ltp": 67.0})  # d1=-0.60, d3=+0.70, d1_price=-2.0
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25952.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.metrics["iv_rebounding"] is False
+        assert res.reason_code in ("DEEP_SESSION_IV_CRUSH", "ACUTE_IV_CRUSH")
+
+    def test_acute_iv_crush_both_rules_and_strong_response_override(self):
+        # Rule 1: d3 <= -0.30 and d1 <= -0.15
+        t1 = ContractHistoryTracker()
+        s1 = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0},
+            {"spot": 25900.0, "ce_iv": 15.9, "pe_iv": 15.9, "ce_ltp": 99.5},
+            {"spot": 25900.0, "ce_iv": 15.8, "pe_iv": 15.8, "ce_ltp": 99.0},
+            {"spot": 25900.0, "ce_iv": 15.6, "pe_iv": 15.6, "ce_ltp": 98.0},  # d3=-0.40, d1=-0.20
+        ]
+        c1, a1, ts1 = _feed_series(t1, s1)
+        r1 = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25900.0, ts=ts1), c1, a1, t1, NON_EXPIRY_CONFIG)
+        assert r1.allowed is False
+        assert r1.reason_code == "ACUTE_IV_CRUSH"
+
+        # Rule 2: d1 <= -0.45 overridden by strong_response (not deep_session_crush, not fake_skew_bar)
+        t2 = ContractHistoryTracker()
+        s2 = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0},
+            {"spot": 25904.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 102.0},
+            {"spot": 25908.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 104.0},
+            {"spot": 25912.0, "ce_iv": 15.5, "pe_iv": 15.5, "ce_ltp": 106.0},  # d1=-0.50, capture=1.0, ltp=+6.0
+        ]
+        c2, a2, ts2 = _feed_series(t2, s2)
+        r2 = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25912.0, ts=ts2), c2, a2, t2, NON_EXPIRY_CONFIG)
+        assert r2.allowed is True
+        assert r2.reason_code == "OPTION_RESPONSIVE_OVERRIDE"
+
+    def test_low_delta_capture_catches_sharp_1m_iv_dump(self):
+        """signed_d_spot >= 6.0, excess_d_ltp <= -1.0, d1_iv <= -0.25 -> OPTION_LOW_DELTA_CAPTURE."""
+        tracker = ContractHistoryTracker()
+        steps = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0},
+            {"spot": 25903.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 101.5},
+            {"spot": 25906.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 103.0},
+            {"spot": 25910.0, "ce_iv": 15.7, "pe_iv": 15.7, "ce_ltp": 103.5},  # exp=5.0-theta(~0.1), actual=3.5, excess~-1.4, d1=-0.30
+        ]
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts), chain, atm, tracker, NON_EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.reason_code == "OPTION_LOW_DELTA_CAPTURE"
+
+    def test_excess_bleed_on_pullback_vetoes(self):
+        """signed_d_spot_5m <= -6.0 with excess_d_ltp <= threshold, d5 <= -0.25, tr15 <= -0.15 -> VETO."""
+        tracker = ContractHistoryTracker()
+        steps = []
+        for i in range(11):
+            steps.append({"spot": 25900.0, "ce_iv": 16.5 - i * 0.02, "pe_iv": 16.5 - i * 0.02, "pe_ltp": 100.0})
+        # 5m pullback against PE (+10 spot) with extra vega bleed beyond delta
+        for j in range(1, 6):
+            steps.append({
+                "spot": 25900.0 + j * 2.0,
+                "ce_iv": 16.28 - j * 0.08,
+                "pe_iv": 16.28 - j * 0.08,
+                "pe_ltp": 100.0 - j * 1.5,  # -7.5 actual vs ~-5.1 expected => excess ~ -2.4
+            })
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=steps[-1]["spot"], ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.reason_code == "OPTION_EXCESS_BLEED_ON_PULLBACK"
+
+    def test_late_0dte_afternoon_responsive_override_on_deep_session_crush(self):
+        """On 0DTE >= 13:00 IST, deep_session_crush allows OPTION_RESPONSIVE_OVERRIDE when option pays & d1_price >= 0."""
+        late_start = datetime(2026, 12, 15, 13, 0, tzinfo=IST)
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
+        for _ in range(12):
+            steps.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
+        steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})
+        steps.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})
+        steps.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})  # d1=-0.60, d1_price=+3.0, strong_response=True
+        chain, atm, ts = _feed_series(tracker, steps, start_ts=late_start)
+        sig = _make_signal(Direction.BEARISH, spot=25888.0, ts=ts)
+        res = evaluate_iv_option_gate(sig, chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "OPTION_RESPONSIVE_OVERRIDE"
+
+        # Same scenario on non-0DTE expiry still vetoes DEEP_SESSION_IV_CRUSH
+        t_other = ContractHistoryTracker()
+        other_chain = []
+        for idx, step in enumerate(steps):
+            t_i = late_start + timedelta(minutes=idx)
+            row = _chain_row(25900, step["spot"], ce_iv=step["ce_iv"], pe_iv=step["pe_iv"], pe_ltp=step["pe_ltp"], expiry="2026-12-22")
+            t_other.observe(t_i, step["spot"], [row], atm=None)
+            other_chain = [row]
+        res_other = evaluate_iv_option_gate(sig, other_chain, None, t_other, EXPIRY_CONFIG)
+        assert res_other.allowed is False
+        assert res_other.reason_code == "DEEP_SESSION_IV_CRUSH"

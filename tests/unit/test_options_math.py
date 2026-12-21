@@ -947,3 +947,33 @@ def test_signal_763_stop_and_mirrored_call(direction, gamma, floor):
     assert bracket.catastrophic_opt_sl == floor
     assert bracket.risk_loss_pts == pytest.approx(73.35 - floor + .25)
     assert bracket.lots == 2
+
+
+def test_select_iv_velocity_samples_with_age_and_dt_normalization():
+    from options_math import evaluate_iv_velocity, select_iv_velocity_samples_with_age
+
+    ts = datetime(2026, 12, 15, 10, 5, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    history = [
+        (ts - timedelta(seconds=160), 16.0, 25900),
+        (ts - timedelta(seconds=35), 15.8, 25900),
+    ]
+    # Backwards-compat 2-tuple preserved
+    assert select_iv_velocity_samples(history, ts, 25900, tolerance_seconds=30) == (15.8, 16.0)
+    # New age-aware helper returns ((iv_1m, age_1m), (iv_3m, age_3m))
+    (iv1, age1), (iv3, age3) = select_iv_velocity_samples_with_age(history, ts, 25900, tolerance_seconds=30)
+    assert (iv1, age1) == (15.8, 35.0)
+    assert (iv3, age3) == (16.0, 160.0)
+
+    # 35s drop of -0.25 scales to -0.4286/min <= -0.30 -> VOL_CRUSH_BULL_TRAP
+    ok_fast, reason_fast = evaluate_iv_velocity(
+        iv_current=15.55, iv_prev_1m=15.8, iv_prev_3m=15.7,
+        dt_1m_seconds=35.0, dt_3m_seconds=160.0,
+    )
+    assert (ok_fast, reason_fast) == (False, "VOL_CRUSH_BULL_TRAP")
+
+    # 85s drop of -0.25 scales to -0.1765/min > -0.30 -> IV_EXPANSION_CONFIRMED
+    ok_slow, reason_slow = evaluate_iv_velocity(
+        iv_current=15.55, iv_prev_1m=15.8, iv_prev_3m=15.7,
+        dt_1m_seconds=85.0, dt_3m_seconds=180.0,
+    )
+    assert (ok_slow, reason_slow) == (True, "IV_EXPANSION_CONFIRMED")

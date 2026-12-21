@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-21 · Harden IV Crush & Option Responsiveness Filters (`TASK-20261221b`)
+
+- Upgraded `config_profiles.py`, `iv_option_gate.py`, `options_math.py`, `detectors/iv_breakout.py`, and `detectors/trend_expansion.py` to harden real-time IV velocity and option responsiveness checks based on the 90-day empirical audit (292 trades / 66 sessions + 29 live post-Dec-15 gate events).
+- Added bid-ask midpoint effective pricing (`_effective_option_price`), `theta` capture and calendar theta deduction, midpoint delta in `expected_d_ltp`, `excess_d_ltp` telemetry, safe `capture_ratio` denominator floor (`iv_gate_min_expected_d_ltp = 2.0`), exact elapsed-time (`dt`) rate normalization across `iv_option_gate.py` and `options_math.py`, post-`09:30 IST` session high anchoring, `sustained_3m_flip` guard against peaked-and-dumping contracts, `ACUTE_IV_CRUSH`, `OPTION_EXCESS_BLEED_ON_PULLBACK` (`-2.0` default, `-1.75` on `EXPIRY_CONFIG`), and targeted 0DTE afternoon (`>= 13:00 IST`) `OPTION_RESPONSIVE_OVERRIDE` on `deep_session_crush`.
+- Verification: `tests/unit/test_config_profiles.py`, `tests/unit/test_iv_option_gate.py`, and `tests/unit/test_options_math.py` (`238 passed`, `96%` coverage on `iv_option_gate.py`/`options_math.py`, `98%` on `config_profiles.py`), `ruff check` clean, `system_one` `100.00%` branch/statement coverage (`457 passed, 35 subtests passed`), and full suite `3,155 passed, 9 warnings, 48 subtests passed`.
+
 ## 2026-12-21 · Delta and Gamma for initial option stops (`TASK-20261221a`)
 
 - Reused the target pricing helper with a signed adverse spot move. Retained the effective spot distance and linear sizing floor. Beyond the quadratic turning point, fall back to linear loss.

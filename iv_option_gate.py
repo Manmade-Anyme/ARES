@@ -14,7 +14,7 @@ from math import isfinite
 from statistics import mean
 from typing import Any, Callable, Optional, Sequence, TypeVar
 
-from oi_watch_context import normalize_ist_timestamp
+from oi_watch_context import normalize_ist_timestamp, parse_ist_time
 from options_math import _select_contract
 
 _T = TypeVar("_T")
@@ -88,6 +88,22 @@ def _closest_prior(
     return best_entry
 
 
+def _effective_option_price(
+    ltp: Any,
+    bid: Any = None,
+    ask: Any = None,
+) -> Optional[float]:
+    """Return bid-ask midpoint when book is valid and tight, else fall back to LTP."""
+    ltp_val = _safe_pos_float(ltp)
+    bid_val = _safe_float(bid)
+    ask_val = _safe_float(ask)
+    if bid_val is not None and ask_val is not None and 0.0 < bid_val <= ask_val:
+        max_spread = max(5.0, 0.15 * ltp_val) if ltp_val is not None else 5.0
+        if (ask_val - bid_val) <= max_spread:
+            return 0.5 * (bid_val + ask_val)
+    return ltp_val
+
+
 def _make_snapshot(
     ts: datetime,
     raw_spot: Any,
@@ -95,10 +111,13 @@ def _make_snapshot(
     raw_iv: Any,
     raw_delta: Any,
     raw_vega: Any,
+    raw_bid: Any = None,
+    raw_ask: Any = None,
+    raw_theta: Any = None,
 ) -> Optional[ContractSnapshot]:
     """Build a normalized ContractSnapshot or return None when required fields are invalid."""
     spot = _safe_pos_float(raw_spot)
-    ltp = _safe_pos_float(raw_ltp)
+    ltp = _effective_option_price(raw_ltp, raw_bid, raw_ask)
     iv = _safe_pos_float(raw_iv)
     if spot is None or ltp is None or iv is None:
         return None
@@ -106,6 +125,7 @@ def _make_snapshot(
     vega = _safe_float(raw_vega)
     if vega is not None and vega < 0.0:
         vega = None
+    theta = _safe_float(raw_theta)
     return ContractSnapshot(
         timestamp=ts,
         spot=spot,
@@ -113,6 +133,7 @@ def _make_snapshot(
         iv=iv,
         delta=delta,
         vega=vega,
+        theta=theta,
     )
 
 
@@ -126,6 +147,7 @@ class ContractSnapshot:
     iv: float
     delta: Optional[float] = None
     vega: Optional[float] = None
+    theta: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -236,6 +258,9 @@ class ContractHistoryTracker:
                     row.get(f"{side_lower}_iv"),
                     row.get(f"{side_lower}_delta"),
                     row.get(f"{side_lower}_vega"),
+                    raw_bid=row.get(f"{side_lower}_bid"),
+                    raw_ask=row.get(f"{side_lower}_ask"),
+                    raw_theta=row.get(f"{side_lower}_theta"),
                 )
                 if snap is None:
                     continue
@@ -259,6 +284,7 @@ class ContractHistoryTracker:
                     getattr(opt_row, "iv", None),
                     getattr(opt_row, "delta", None),
                     getattr(opt_row, "vega", None),
+                    raw_theta=getattr(opt_row, "theta", None),
                 )
                 if snap is None:
                     continue
@@ -354,15 +380,32 @@ class ContractHistoryTracker:
         vals = [iv_val for sample_ts, iv_val in self._atm_avg_iv if cutoff <= sample_ts <= ts]
         return _smoothed_window_diff(vals)
 
-    def session_drop_pct(self, current_avg_iv: Optional[float]) -> Optional[float]:
-        """Percentage change of current ATM average IV relative to session high."""
-        if (
-            current_avg_iv is None
-            or self._session_high_avg_iv is None
-            or self._session_high_avg_iv <= 0.0
-        ):
+    def session_drop_pct(
+        self,
+        current_avg_iv: Optional[float],
+        timestamp: Optional[datetime] = None,
+        anchor_ist: str = "09:30",
+    ) -> Optional[float]:
+        """Percentage change of current ATM average IV relative to anchored session high."""
+        if current_avg_iv is None:
             return None
-        return ((current_avg_iv - self._session_high_avg_iv) / self._session_high_avg_iv) * 100.0
+        ref_high: Optional[float] = None
+        if timestamp is not None:
+            ts_norm = normalize_ist_timestamp(timestamp)
+            anchor_time = parse_ist_time(anchor_ist)
+            if anchor_time is not None:
+                post_anchor = [
+                    iv_val
+                    for sample_ts, iv_val in self._atm_avg_iv
+                    if sample_ts.time() >= anchor_time and sample_ts <= ts_norm
+                ]
+                if post_anchor:
+                    ref_high = max(post_anchor)
+        if ref_high is None:
+            ref_high = self._session_high_avg_iv
+        if ref_high is None or ref_high <= 0.0:
+            return None
+        return ((current_avg_iv - ref_high) / ref_high) * 100.0
 
     def latest_atm_avg_iv(self) -> Optional[float]:
         """Return the most recently recorded ATM average IV, if any."""
@@ -444,7 +487,7 @@ def _resolve_target_contract(
     full_chain: Optional[Sequence[dict[str, Any]]],
     atm: Any,
     config: Any,
-) -> Optional[tuple[str, int, str, float, Optional[float], Optional[float], Optional[float], Optional[float]]]:
+) -> Optional[tuple[str, int, str, float, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]]:
     """Select the exact contract that option sizing will trade (with ATM fallback)."""
     direction_val = getattr(getattr(signal, "direction", None), "value", None)
     trigger_price = _safe_pos_float(getattr(signal, "trigger_price", None))
@@ -462,15 +505,21 @@ def _resolve_target_contract(
             row, strike, opt_type, ltp, greeks, _ = selected
             expiry = str(row.get("expiry_date") or "").strip()
             spot = _safe_pos_float(row.get("underlying_spot")) or trigger_price
+            side_lower = str(opt_type).lower()
+            price_now = _effective_option_price(
+                ltp, row.get(f"{side_lower}_bid"), row.get(f"{side_lower}_ask")
+            )
+            theta_now = _safe_float(greeks.theta)
             return (
                 expiry,
                 int(strike),
                 str(opt_type).upper(),
                 float(greeks.iv),
-                float(ltp),
+                price_now,
                 float(greeks.delta),
                 float(greeks.vega),
                 spot,
+                theta_now,
             )
 
     if atm is not None and direction_val in ("BULLISH", "BEARISH"):
@@ -479,11 +528,12 @@ def _resolve_target_contract(
             k_val = _safe_pos_float(getattr(opt_row, "strike", None))
             iv_val = _safe_pos_float(getattr(opt_row, "iv", None))
             if k_val is not None and iv_val is not None:
-                ltp_val = _safe_pos_float(getattr(opt_row, "ltp", None))
+                ltp_val = _effective_option_price(getattr(opt_row, "ltp", None))
                 delta_val = _safe_float(getattr(opt_row, "delta", None))
                 vega_val = _safe_float(getattr(opt_row, "vega", None))
                 if vega_val is not None and vega_val < 0.0:
                     vega_val = None
+                theta_val = _safe_float(getattr(opt_row, "theta", None))
                 spot_val = _safe_pos_float(getattr(atm, "spot_price", None)) or trigger_price
                 return (
                     "",
@@ -494,6 +544,7 @@ def _resolve_target_contract(
                     delta_val,
                     vega_val,
                     spot_val,
+                    theta_val,
                 )
     return None
 
@@ -504,8 +555,12 @@ def _evaluate_pillar_2_responsiveness(
     spot_now: Optional[float],
     ltp_now: Optional[float],
     delta_now: Optional[float],
+    theta_now: Optional[float],
+    ts: datetime,
+    s1: Optional[ContractSnapshot],
     s3: Optional[ContractSnapshot],
     s5: Optional[ContractSnapshot],
+    d1_iv: Optional[float],
     d3_iv: Optional[float],
     d5_iv: Optional[float],
     tr15_iv: Optional[float],
@@ -518,27 +573,47 @@ def _evaluate_pillar_2_responsiveness(
         return None, None, False, metrics
 
     flat_bleed_pts = float(getattr(config, "iv_gate_flat_spot_bleed_pts", -3.5))
+    min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
+    pullback_bleed_pts = float(getattr(config, "iv_gate_pullback_excess_bleed_pts", -2.0))
     sign = 1.0 if option_type == "CE" else -1.0
     abs_delta = abs(delta_now)
     strong_response = False
     veto_code: Optional[str] = None
     veto_summary: Optional[str] = None
+    excess_5m: Optional[float] = None
+    signed_d_spot_5m: Optional[float] = None
 
     for label, snap in (("3m", s3), ("5m", s5)):
         if snap is None or snap.ltp <= 0.0 or snap.spot <= 0.0:
             continue
+        dt_sec = max(1.0, (ts - snap.timestamp).total_seconds())
+        avg_delta = (
+            0.5 * (abs_delta + abs(snap.delta))
+            if (snap.delta is not None and abs(snap.delta) > 0.0)
+            else abs_delta
+        )
+        theta_decay = abs(theta_now) * (dt_sec / 86400.0) if (theta_now is not None) else 0.0
         signed_d_spot = (spot_now - snap.spot) * sign
         actual_d_ltp = ltp_now - snap.ltp
-        expected_d_ltp = abs_delta * signed_d_spot
-        capture_ratio = (actual_d_ltp / expected_d_ltp) if expected_d_ltp > 0.0 else None
+        expected_d_ltp = (avg_delta * signed_d_spot) - theta_decay
+        excess_d_ltp = actual_d_ltp - expected_d_ltp
+        capture_ratio = (
+            (actual_d_ltp / expected_d_ltp)
+            if (signed_d_spot >= MIN_SPOT_MOVE_PTS and expected_d_ltp >= min_exp)
+            else None
+        )
+        if label == "5m":
+            excess_5m = excess_d_ltp
+            signed_d_spot_5m = signed_d_spot
         metrics[f"resp_{label}"] = {
             "signed_d_spot": round(signed_d_spot, 2),
             "actual_d_ltp": round(actual_d_ltp, 2),
             "expected_d_ltp": round(expected_d_ltp, 2),
+            "excess_d_ltp": round(excess_d_ltp, 2),
             "capture_ratio": _round_opt(capture_ratio, 3),
         }
 
-        if signed_d_spot >= MIN_SPOT_MOVE_PTS and expected_d_ltp > 0.0 and capture_ratio is not None:
+        if signed_d_spot >= MIN_SPOT_MOVE_PTS:
             if actual_d_ltp <= 0.0 and veto_code is None:
                 veto_code = "OPTION_BLEEDING_ON_FAVORABLE_SPOT"
                 veto_summary = (
@@ -546,7 +621,8 @@ def _evaluate_pillar_2_responsiveness(
                     f"yet option changed {actual_d_ltp:+.2f} pts"
                 )
             elif (
-                capture_ratio < MIN_DELTA_CAPTURE_RATIO
+                capture_ratio is not None
+                and capture_ratio < MIN_DELTA_CAPTURE_RATIO
                 and veto_code is None
                 and (
                     iv_crushing
@@ -559,14 +635,26 @@ def _evaluate_pillar_2_responsiveness(
                     f"{label} option captured {capture_ratio * 100:.0f}% of delta move "
                     f"({actual_d_ltp:+.2f} vs exp {expected_d_ltp:+.2f}) while IV fell"
                 )
+            elif (
+                veto_code is None
+                and excess_d_ltp <= -1.0
+                and d1_iv is not None
+                and d1_iv <= -0.25
+            ):
+                veto_code = "OPTION_LOW_DELTA_CAPTURE"
+                veto_summary = (
+                    f"{label} option lagged expected move by {excess_d_ltp:+.2f} pts "
+                    f"during sharp 1m IV drop ({d1_iv:+.2f})"
+                )
             if (
-                capture_ratio >= RESPONSIVE_OVERRIDE_CAPTURE_RATIO
+                capture_ratio is not None
+                and capture_ratio >= RESPONSIVE_OVERRIDE_CAPTURE_RATIO
                 and actual_d_ltp >= RESPONSIVE_OVERRIDE_MIN_LTP_GAIN
             ):
                 strong_response = True
 
     if veto_code is None and s5 is not None and s5.ltp > 0.0 and s5.spot > 0.0:
-        signed_d_spot_5m = (spot_now - s5.spot) * sign
+        assert signed_d_spot_5m is not None
         actual_d_ltp_5m = ltp_now - s5.ltp
         pct_change_5m = actual_d_ltp_5m / s5.ltp
         if (
@@ -579,6 +667,20 @@ def _evaluate_pillar_2_responsiveness(
             veto_summary = (
                 f"5m spot flat ({signed_d_spot_5m:+.1f} pts) while option bled "
                 f"{actual_d_ltp_5m:+.2f} pts ({pct_change_5m * 100:.1f}%) and IV {d5_iv:+.2f}"
+            )
+        elif (
+            excess_5m is not None
+            and signed_d_spot_5m <= -MIN_SPOT_MOVE_PTS
+            and excess_5m <= pullback_bleed_pts
+            and d5_iv is not None
+            and d5_iv <= -0.25
+            and tr15_iv is not None
+            and tr15_iv <= -0.15
+        ):
+            veto_code = "OPTION_EXCESS_BLEED_ON_PULLBACK"
+            veto_summary = (
+                f"5m pullback ({signed_d_spot_5m:+.1f} pts) with excess vega bleed "
+                f"{excess_5m:+.2f} pts (d5={d5_iv:+.2f}, tr15={tr15_iv:+.2f})"
             )
 
     return veto_code, veto_summary, strong_response, metrics
@@ -624,16 +726,20 @@ def evaluate_iv_option_gate(
             setup_type=setup_type,
             direction=direction,
         )
-    expiry, strike, opt_type, iv_now, ltp_now, delta_now, vega_now, spot_now = resolved
+    expiry, strike, opt_type, iv_now, ltp_now, delta_now, vega_now, spot_now, theta_now = resolved
     key = (expiry, strike, opt_type)
 
     s1 = tracker.sample_ago(key, ts, 1)
     s3 = tracker.sample_ago(key, ts, 3)
     s5 = tracker.sample_ago(key, ts, 5)
 
-    d1_iv = (iv_now - s1.iv) if s1 is not None else None
-    d3_iv = (iv_now - s3.iv) if s3 is not None else None
-    d5_iv = (iv_now - s5.iv) if s5 is not None else None
+    dt_1 = (ts - s1.timestamp).total_seconds() if s1 is not None else None
+    dt_3 = (ts - s3.timestamp).total_seconds() if s3 is not None else None
+    dt_5 = (ts - s5.timestamp).total_seconds() if s5 is not None else None
+    d1_iv = (iv_now - s1.iv) / (dt_1 / 60.0) if (s1 is not None and dt_1 is not None and dt_1 > 0.0) else None
+    d3_iv = (iv_now - s3.iv) / (dt_3 / 180.0) if (s3 is not None and dt_3 is not None and dt_3 > 0.0) else None
+    d5_iv = (iv_now - s5.iv) / (dt_5 / 300.0) if (s5 is not None and dt_5 is not None and dt_5 > 0.0) else None
+    d1_price = (ltp_now - s1.ltp) if (ltp_now is not None and s1 is not None) else None
 
     tr15_same = tracker.smoothed_iv_drift_15m(key, ts)
     tr15_avg = tracker.smoothed_atm_avg_iv_drift_15m(ts)
@@ -644,7 +750,10 @@ def evaluate_iv_option_gate(
     current_avg_iv = _combine_ce_pe_iv(atm_ce_iv, atm_pe_iv)
     if current_avg_iv is None:
         current_avg_iv = tracker.latest_atm_avg_iv()
-    session_drop_pct = tracker.session_drop_pct(current_avg_iv)
+    anchor_ist = getattr(config, "iv_gate_session_high_anchor_ist", "09:30")
+    session_drop_pct = tracker.session_drop_pct(
+        current_avg_iv, timestamp=ts, anchor_ist=anchor_ist
+    )
 
     # Prefer same-strike CE+PE average 1m delta so 50-pt ATM switches never fake a skew drop.
     pair_ce_now, pair_pe_now = _same_strike_pair_ivs(expiry, strike, ts, full_chain, atm, tracker)
@@ -656,7 +765,12 @@ def evaluate_iv_option_gate(
         and pair_ce_1m is not None
         and pair_pe_1m is not None
     ):
-        d1_avg_iv = ((pair_ce_now + pair_pe_now) / 2.0) - ((pair_ce_1m.iv + pair_pe_1m.iv) / 2.0)
+        raw_d1_avg = ((pair_ce_now + pair_pe_now) / 2.0) - ((pair_ce_1m.iv + pair_pe_1m.iv) / 2.0)
+        dt_pair_1 = 0.5 * (
+            (ts - pair_ce_1m.timestamp).total_seconds()
+            + (ts - pair_pe_1m.timestamp).total_seconds()
+        )
+        d1_avg_iv = raw_d1_avg / (dt_pair_1 / 60.0) if dt_pair_1 > 0.0 else raw_d1_avg
     else:
         prev_1m_avg = tracker.atm_avg_iv_ago(ts, 1)
         d1_avg_iv = (
@@ -690,8 +804,6 @@ def evaluate_iv_option_gate(
         and d1_iv >= REBOUND_1M_OVERRIDE
         and not fake_skew_bar
     )
-    sustained_3m_flip = d3_iv is not None and d3_iv >= REBOUND_3M_OVERRIDE and not fake_skew_bar
-    iv_rebounding = genuine_1m_flip or sustained_3m_flip
 
     sustained_bleed = (
         (
@@ -714,23 +826,62 @@ def evaluate_iv_option_gate(
         )
         and fake_skew_bar
     )
-    iv_crushing = (not iv_rebounding) and (
-        sustained_bleed or deep_session_crush or fake_single_side_flip
+    acute_iv_crush = (
+        (d3_iv is not None and d3_iv <= -0.30 and d1_iv is not None and d1_iv <= -0.15)
+        or (d1_iv is not None and d1_iv <= -0.45)
     )
+    crush_candidate = sustained_bleed or deep_session_crush or fake_single_side_flip or acute_iv_crush
+    prelim_crush = (not genuine_1m_flip) and crush_candidate
 
     p2_code, p2_summary, strong_response, resp_metrics = _evaluate_pillar_2_responsiveness(
         option_type=opt_type,
         spot_now=spot_now,
         ltp_now=ltp_now,
         delta_now=delta_now,
+        theta_now=theta_now,
+        ts=ts,
+        s1=s1,
         s3=s3,
         s5=s5,
+        d1_iv=d1_iv,
         d3_iv=d3_iv,
         d5_iv=d5_iv,
         tr15_iv=tr15_iv,
-        iv_crushing=iv_crushing,
+        iv_crushing=prelim_crush,
         config=config,
     )
+
+    sustained_3m_flip = (
+        d3_iv is not None
+        and d3_iv >= REBOUND_3M_OVERRIDE
+        and not fake_skew_bar
+        and (
+            d1_iv is None
+            or d1_iv >= -0.10
+            or strong_response
+            or (d1_price is not None and d1_price >= 0.0)
+        )
+    )
+    iv_rebounding = genuine_1m_flip or sustained_3m_flip
+    iv_crushing = (not iv_rebounding) and crush_candidate
+    if not iv_crushing and prelim_crush and p2_code == "OPTION_LOW_DELTA_CAPTURE":
+        p2_code, p2_summary, strong_response, resp_metrics = _evaluate_pillar_2_responsiveness(
+            option_type=opt_type,
+            spot_now=spot_now,
+            ltp_now=ltp_now,
+            delta_now=delta_now,
+            theta_now=theta_now,
+            ts=ts,
+            s1=s1,
+            s3=s3,
+            s5=s5,
+            d1_iv=d1_iv,
+            d3_iv=d3_iv,
+            d5_iv=d5_iv,
+            tr15_iv=tr15_iv,
+            iv_crushing=False,
+            config=config,
+        )
 
     metrics: dict[str, Any] = {
         "iv_now": _round_opt(iv_now),
@@ -759,12 +910,34 @@ def evaluate_iv_option_gate(
         )
 
     if iv_crushing:
-        only_sustained = sustained_bleed and not deep_session_crush and not fake_single_side_flip
-        if only_sustained and strong_response:
+        only_sustained_or_acute = (
+            (sustained_bleed or acute_iv_crush)
+            and not deep_session_crush
+            and not fake_single_side_flip
+        )
+        try:
+            expiry_date = date.fromisoformat(expiry) if expiry else None
+        except ValueError:
+            expiry_date = None
+        override_time = parse_ist_time(getattr(config, "iv_gate_late_expiry_override_ist", "13:00"))
+        is_late_expiry = (
+            expiry_date is not None
+            and expiry_date == ts.date()
+            and override_time is not None
+            and ts.time() >= override_time
+        )
+        late_expiry_override = (
+            is_late_expiry
+            and deep_session_crush
+            and not fake_single_side_flip
+            and strong_response
+            and (d1_price is None or d1_price >= 0.0)
+        )
+        if (only_sustained_or_acute and strong_response) or late_expiry_override:
             return IVOptionGateResult(
                 allowed=True,
                 reason_code="OPTION_RESPONSIVE_OVERRIDE",
-                summary=f"{strike} {opt_type}: strong option delta capture overrode 15m IV drift",
+                summary=f"{strike} {opt_type}: strong option delta capture overrode IV crush",
                 strike=strike,
                 option_type=opt_type,
                 setup_type=setup_type,
@@ -782,6 +955,12 @@ def evaluate_iv_option_gate(
             summary = (
                 f"{strike} {opt_type}: 1m IV flipped {d1_iv:+.2f} while same-strike avg IV "
                 f"fell {d1_avg_iv:+.2f} in falling regime"
+            )
+        elif acute_iv_crush:
+            code = "ACUTE_IV_CRUSH"
+            summary = (
+                f"{strike} {opt_type}: acute short-horizon IV crush "
+                f"(d1={_format_signed(d1_iv)}, d3={_format_signed(d3_iv)})"
             )
         else:
             code = "SUSTAINED_15M_BLEED"

@@ -201,6 +201,10 @@ class TuningConfig:
     iv_option_gate_enabled: bool = True
     iv_gate_vega_bleed_15m_pts: float = -2.5
     iv_gate_flat_spot_bleed_pts: float = -3.5
+    iv_gate_min_expected_d_ltp: float = 2.0
+    iv_gate_session_high_anchor_ist: str = "09:30"
+    iv_gate_pullback_excess_bleed_pts: float = -2.0
+    iv_gate_late_expiry_override_ist: str = "13:00"
 
     # Cadence for tick-driven exit checks against the WebSocket feed between
     # the 60s REST poll cycles (TASK-173 audit item 18).
@@ -356,4 +360,5 @@ EXPIRY_CONFIG = TuningConfig(
     # IV & Option Responsiveness Gate — tighter 0DTE vega/premium bleed thresholds
     iv_gate_vega_bleed_15m_pts=-2.0,
     iv_gate_flat_spot_bleed_pts=-2.5,
+    iv_gate_pullback_excess_bleed_pts=-1.75,
 )

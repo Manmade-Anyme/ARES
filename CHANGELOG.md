@@ -4,6 +4,12 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Harden IV Crush & Option Responsiveness Filters (`TASK-20261221b`):**
+  - `config_profiles.py` (`TuningConfig`): Added `iv_gate_min_expected_d_ltp = 2.0`, `iv_gate_session_high_anchor_ist = "09:30"`, `iv_gate_pullback_excess_bleed_pts = -2.0` (`-1.75` on `EXPIRY_CONFIG`), and `iv_gate_late_expiry_override_ist = "13:00"`. Preserved `NON_EXPIRY_CONFIG = TuningConfig()` with zero overrides.
+  - `iv_option_gate.py`: Added bid-ask midpoint effective option price (`_effective_option_price`) with wide/crossed spread fallback to LTP; captured `theta` on `ContractSnapshot` and `_resolve_target_contract`; normalized `d1_iv`, `d3_iv`, `d5_iv`, and same-strike pair `d1_avg_iv` by exact elapsed seconds; upgraded Pillar 2 to use midpoint delta, calendar theta deduction, `excess_d_ltp`, `capture_ratio` denominator floor (`>= iv_gate_min_expected_d_ltp` with `signed_d_spot >= 6.0`), sharp 1m IV dump detection in `OPTION_LOW_DELTA_CAPTURE`, and `OPTION_EXCESS_BLEED_ON_PULLBACK`; upgraded Pillar 1 with post-`09:30 IST` session high anchor, `sustained_3m_flip` price/response guard, `ACUTE_IV_CRUSH`, and targeted 0DTE afternoon `OPTION_RESPONSIVE_OVERRIDE` on `deep_session_crush`.
+  - `options_math.py`, `detectors/iv_breakout.py`, `detectors/trend_expansion.py`: Added `select_iv_velocity_samples_with_age` (keeping `select_iv_velocity_samples` 2-tuple contract) and optional `dt_1m_seconds` / `dt_3m_seconds` normalization in `evaluate_iv_velocity`; wired both into IV breakout and trend expansion detectors.
+  - **Tests**: Added unit coverage in `tests/unit/test_config_profiles.py`, `tests/unit/test_iv_option_gate.py`, and `tests/unit/test_options_math.py` (`3,155 passed, 9 warnings, 48 subtests passed`); `system_one` coverage `100.00%` (`457 passed, 35 subtests passed`); `ruff check` clean.
+
 - **Option stop pricing (`TASK-20261221a`)** — Include Gamma in the adverse premium projection for calls and puts. Keep existing buffers, expiry caps, spot exits and lot-sizing rules.
 
 - **Fix Discord Multipart Payload in Weekly ML Workflow (`TASK-20261221`):**
