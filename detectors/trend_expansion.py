@@ -16,7 +16,7 @@ from models import (
     confidence_from_score,
 )
 from config import settings
-from options_math import evaluate_iv_velocity, select_iv_velocity_samples
+from options_math import evaluate_iv_velocity, select_iv_velocity_samples_with_age
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -347,7 +347,7 @@ class TrendExpansionDetector:
                 if len(last_entry) > 2:
                     active_strike = last_entry[2]
 
-            iv_prev_1m, iv_prev_3m = select_iv_velocity_samples(
+            (iv_prev_1m, dt_1m_seconds), (iv_prev_3m, dt_3m_seconds) = select_iv_velocity_samples_with_age(
                 self._iv_history, candle.timestamp, active_strike
             )
 
@@ -357,6 +357,8 @@ class TrendExpansionDetector:
                 iv_prev_3m=iv_prev_3m,
                 vwap_zscore=vwap_zscore,
                 require_iv=True,
+                dt_1m_seconds=dt_1m_seconds,
+                dt_3m_seconds=dt_3m_seconds,
             )
             if not iv_ok:
                 return None

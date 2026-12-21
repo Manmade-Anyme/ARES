@@ -181,7 +181,7 @@ jobs:
           if [ -f "$SHAP_PLOT" ]; then
             PAYLOAD="$(jq -n --arg content "$CONTENT" --arg image "attachment://$(basename "$SHAP_PLOT")" '{content: $content, embeds: [{image: {url: $image}}]}')"
             curl -sS --fail-with-body -X POST \
-              -F "payload_json=$PAYLOAD" \
+              --form-string "payload_json=$PAYLOAD" \
               -F "files[0]=@${SHAP_PLOT};type=image/png" \
               "$WEBHOOK"
           else

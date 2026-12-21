@@ -325,7 +325,14 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     noise_buffer = float(noise_buffer_base) + (
         float(stale_iv_buffer_pts) if bracket.iv_feed_warning == 'IV_FEED_STALE' else 0.0
     )
-    raw_opt_sl_drop = abs(greeks.delta) * effective_spot_sl_dist + spread + noise_buffer
+    adverse_move = -effective_spot_sl_dist if bullish else effective_spot_sl_dist
+    linear_loss = abs(greeks.delta) * effective_spot_sl_dist
+    # Beyond the quadratic turning point a larger adverse move would predict
+    # a smaller loss. Fall back to the linear estimate outside that range.
+    projected_loss = linear_loss
+    if greeks.gamma * effective_spot_sl_dist <= abs(greeks.delta):
+        projected_loss = -calculate_greek_premium_translation(adverse_move, greeks.delta, greeks.gamma)
+    raw_opt_sl_drop = projected_loss + spread + noise_buffer
     sl_raw = max(0.05, premium - raw_opt_sl_drop)
     projected_targets = [
         premium + calculate_greek_premium_translation(level - spot, greeks.delta, greeks.gamma)
@@ -359,9 +366,9 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
                       spot_entry=signal.trigger_price, spot_target_1=signal.target_1,
                       spot_target_2=signal.target_2, reference_premium=premium,
                       expected_move_straddle=_straddle_expected_move(full_chain, spot, row['expiry_date']))
-    # The theoretical gamma benefit may never enlarge allocation. Include the
+    # Keep linear loss as a sizing floor. Include the
     # entry premium uplift and adverse executable exit spread before sizing.
-    risk_loss = max(abs(greeks.delta) * effective_spot_sl_dist, entry - sl + spread)
+    risk_loss = max(linear_loss, entry - sl + spread)
     projected_t1 = premium + project_option_premium(signal.target_1 - spot, greeks, horizon / 375.0)
     bracket = replace(bracket, risk_loss_pts=risk_loss,
                       projected_target_1=projected_t1 if _finite(projected_t1) else None)
@@ -458,11 +465,15 @@ def evaluate_iv_velocity(
     crush_1m_threshold: float = -0.30,
     crush_3m_threshold: float = -0.40,
     require_iv: bool = True,
+    dt_1m_seconds: Optional[float] = None,
+    dt_3m_seconds: Optional[float] = None,
 ) -> Tuple[bool, str]:
     """
     Evaluates Call/Put IV velocity to confirm gamma squeeze or reject institutional vol-crush.
     IV differences are measured in IV points. When require_iv is True (default),
     missing current IV or either comparison sample fails closed as NO_IV_DATA.
+    When dt_1m_seconds / dt_3m_seconds are positive finite durations, deltas are
+    normalized to standard 60s / 180s window equivalents.
     """
     if iv_current is None or not _finite(iv_current) or iv_current <= 0:
         return (False, "NO_IV_DATA") if require_iv else (True, "NO_IV_DATA")
@@ -473,8 +484,16 @@ def evaluate_iv_velocity(
     ):
         return False, "NO_IV_DATA"
 
-    d1 = (iv_current - iv_prev_1m) if (iv_prev_1m is not None and _finite(iv_prev_1m)) else 0.0
-    d3 = (iv_current - iv_prev_3m) if (iv_prev_3m is not None and _finite(iv_prev_3m)) else d1
+    if iv_prev_1m is not None and _finite(iv_prev_1m):
+        raw_d1 = iv_current - iv_prev_1m
+        d1 = raw_d1 / (dt_1m_seconds / 60.0) if (_finite(dt_1m_seconds) and dt_1m_seconds > 0) else raw_d1
+    else:
+        d1 = 0.0
+    if iv_prev_3m is not None and _finite(iv_prev_3m):
+        raw_d3 = iv_current - iv_prev_3m
+        d3 = raw_d3 / (dt_3m_seconds / 180.0) if (_finite(dt_3m_seconds) and dt_3m_seconds > 0) else raw_d3
+    else:
+        d3 = d1
 
     # 1. Vol-Crush Bull Trap Rejection
     if d1 <= crush_1m_threshold or d3 <= crush_3m_threshold or (d1 < 0.0 and d3 <= -0.30):
@@ -487,13 +506,13 @@ def evaluate_iv_velocity(
     return True, "IV_EXPANSION_CONFIRMED"
 
 
-def select_iv_velocity_samples(
+def select_iv_velocity_samples_with_age(
     history: Iterable[tuple],
     timestamp: datetime,
     strike: Optional[float],
     tolerance_seconds: int = 30,
-) -> Tuple[Optional[float], Optional[float]]:
-    """Return fresh same-strike IV samples near one and three minutes before a candle."""
+) -> Tuple[Tuple[Optional[float], Optional[float]], Tuple[Optional[float], Optional[float]]]:
+    """Return fresh same-strike IV samples and exact ages near one and three minutes before a candle."""
     if (
         not isinstance(timestamp, datetime)
         or not _finite(strike)
@@ -501,9 +520,9 @@ def select_iv_velocity_samples(
         or not isinstance(tolerance_seconds, int)
         or tolerance_seconds < 0
     ):
-        return None, None
+        return (None, None), (None, None)
 
-    selected: dict[int, tuple[float, float]] = {}
+    selected: dict[int, tuple[float, float, float]] = {}
     for entry in history:
         if not isinstance(entry, tuple) or len(entry) < 3:
             continue
@@ -528,11 +547,24 @@ def select_iv_velocity_samples(
             if distance <= tolerance_seconds:
                 previous = selected.get(target_seconds)
                 if previous is None or distance < previous[0]:
-                    selected[target_seconds] = (distance, float(sample_iv))
+                    selected[target_seconds] = (distance, float(sample_iv), float(age_seconds))
 
     one_minute = selected.get(60)
     three_minute = selected.get(180)
     return (
-        one_minute[1] if one_minute is not None else None,
-        three_minute[1] if three_minute is not None else None,
+        (one_minute[1], one_minute[2]) if one_minute is not None else (None, None),
+        (three_minute[1], three_minute[2]) if three_minute is not None else (None, None),
     )
+
+
+def select_iv_velocity_samples(
+    history: Iterable[tuple],
+    timestamp: datetime,
+    strike: Optional[float],
+    tolerance_seconds: int = 30,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Return fresh same-strike IV samples near one and three minutes before a candle."""
+    (iv_1m, _), (iv_3m, _) = select_iv_velocity_samples_with_age(
+        history, timestamp, strike, tolerance_seconds
+    )
+    return iv_1m, iv_3m

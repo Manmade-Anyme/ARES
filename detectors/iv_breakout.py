@@ -21,7 +21,7 @@ from models import (
 )
 from config import settings
 from oi_watch_context import parse_ist_time
-from options_math import evaluate_iv_velocity, select_iv_velocity_samples
+from options_math import evaluate_iv_velocity, select_iv_velocity_samples_with_age
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
 
@@ -224,7 +224,7 @@ class IVBreakoutDetector:
             if len(last_entry) > 2:
                 active_strike = last_entry[2]
 
-        iv_prev_1m, iv_prev_3m = select_iv_velocity_samples(
+        (iv_prev_1m, dt_1m_seconds), (iv_prev_3m, dt_3m_seconds) = select_iv_velocity_samples_with_age(
             self.iv_history, candle.timestamp, active_strike
         )
 
@@ -234,6 +234,8 @@ class IVBreakoutDetector:
             iv_prev_3m=iv_prev_3m,
             vwap_zscore=vwap_zscore,
             require_iv=True,
+            dt_1m_seconds=dt_1m_seconds,
+            dt_3m_seconds=dt_3m_seconds,
         )
 
         if not iv_ok:

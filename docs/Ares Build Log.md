@@ -2,6 +2,24 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-21 · Harden IV Crush & Option Responsiveness Filters (`TASK-20261221b`)
+
+- Upgraded `config_profiles.py`, `iv_option_gate.py`, `options_math.py`, `detectors/iv_breakout.py`, and `detectors/trend_expansion.py` to harden real-time IV velocity and option responsiveness checks based on the 90-day empirical audit (292 trades / 66 sessions + 29 live post-Dec-15 gate events).
+- Added bid-ask midpoint effective pricing (`_effective_option_price`), `theta` capture and calendar theta deduction, midpoint delta in `expected_d_ltp`, `excess_d_ltp` telemetry, safe `capture_ratio` denominator floor (`iv_gate_min_expected_d_ltp = 2.0`), exact elapsed-time (`dt`) rate normalization across `iv_option_gate.py` and `options_math.py`, post-`09:30 IST` session high anchoring, `sustained_3m_flip` guard against peaked-and-dumping contracts, `ACUTE_IV_CRUSH`, `OPTION_EXCESS_BLEED_ON_PULLBACK` (`-2.0` default, `-1.75` on `EXPIRY_CONFIG`), and targeted 0DTE afternoon (`>= 13:00 IST`) `OPTION_RESPONSIVE_OVERRIDE` on `deep_session_crush`.
+- Verification: `tests/unit/test_config_profiles.py`, `tests/unit/test_iv_option_gate.py`, and `tests/unit/test_options_math.py` (`244 passed`, `95%` statement+branch coverage on `iv_option_gate.py` with two-pass re-eval and malformed-expiry branches covered), `ruff check` clean, `system_one` `100.00%` branch/statement coverage (`457 passed, 35 subtests passed`), and full suite `3,161 passed, 9 warnings, 48 subtests passed`.
+- PR #259 review follow-up: added detached orderbook guard (`abs(mid - ltp) <= max_spread`) in `_effective_option_price`, raised `_atm_avg_iv` maxlen to `ATM_AVG_IV_MAXLEN = 1500` with `shortcut:` note, added `atm_avg_iv_sample_ago` for elapsed-time normalization on fallback `d1_avg_iv`, replaced unused `s1` with `d1_price` in `_evaluate_pillar_2_responsiveness` with high-capture/valid-3m-rebound guards in sharp-1m-dump `OPTION_LOW_DELTA_CAPTURE`, and deduplicated `p2_kwargs`.
+
+## 2026-12-21 · Delta and Gamma for initial option stops (`TASK-20261221a`)
+
+- Reused the target pricing helper with a signed adverse spot move. Retained the effective spot distance and linear sizing floor. Beyond the quadratic turning point, fall back to linear loss.
+- Reconstructed signal #763 with a 16-point move, 0.25 spread and 3-point buffer. The stop rises from ₹62.35 to ₹62.65 at a ₹73.35 entry. Tests cover both directions, zero Gamma, extreme Gamma and existing expiry protections.
+
+## 2026-12-21 · Fix Weekly ML Discord Webhook Multipart Parsing (`TASK-20261221`)
+
+- Following the Supabase migration to `ixpyfgpufufysojmnadm`, Fly.io (`ares-xzy-gq` `v247`) and GitHub Actions (`SUPABASE_URL`, `SUPABASE_KEY` set to `service_role`) were restored and verified live.
+- Dispatched `ml_training.yml` on `staging` (run `50724915760`), which passed in `1m49s` (`v12` unpromoted on Brier `0.2406` / recent `0.2459` vs `<= 0.23` gate). The non-blocking Discord report step failed with HTTP `400` (`curl exit 22`) because `curl -F "payload_json=$PAYLOAD"` treats `;` inside `GATE_REASONS` as a MIME option delimiter.
+- Changed `.github/workflows/ml_training.yml` to use `--form-string "payload_json=$PAYLOAD"` and added a regression assertion in `tests/unit/test_task205_ml_workflow.py`.
+
 ## 2026-12-19 · PR #251 Review Corrections (`TASK-20261218`)
 
 - Restored the archived pre-reset ML dataset from the private GitHub Release, verified that both downloaded CSVs match the local archive, and made requested backups mandatory. The isolated combined run used 29,760 snapshots and 442 eligible resolved trades (333 archived, 109 post-reset).

@@ -88,12 +88,12 @@ async def test_unfunded_signal_retains_prices_in_context_and_summary(response, s
     await process_options_calculation(signal, [make_row()], client, TuningConfig())
     context = signal.market_context['options_sizing']
     assert (context['entry_limit'], signal.option_sl, signal.option_target,
-            context['target_2']) == (100.05, 90.4, 110.4, 121.6)
+            context['target_2']) == (100.05, 90.5, 110.4, 121.6)
     assert context['suggested_lots'] == 0
     assert signal.options_sizing_status == status
     summary = option_sizing_summary(signal)
     assert 'Option Sizing: 0 lots' in summary
-    for price in ('100.05', '90.40', '110.40', '121.60'):
+    for price in ('100.05', '90.50', '110.40', '121.60'):
         assert price in summary
 
 
@@ -102,7 +102,7 @@ def test_complete_bracket_uses_signed_greeks_ticks_and_risk_floor(direction):
     bracket = build_option_bracket(make_signal(direction), [make_row()], 100000, TuningConfig())
     assert bracket.is_valid
     assert bracket.entry_limit == 100.05
-    assert bracket.catastrophic_opt_sl == 90.4
+    assert bracket.catastrophic_opt_sl == 90.5
     assert bracket.target_1 == 110.4
     assert bracket.target_2 == 121.6
     assert bracket.risk_loss_pts >= 5
@@ -384,7 +384,7 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
     bracket_736 = build_option_bracket(sig_736, [row_736], 54918.36, EXPIRY_CONFIG)
     assert bracket_736.is_valid
     assert bracket_736.lots == 2
-    assert bracket_736.catastrophic_opt_sl == 66.50
+    assert bracket_736.catastrophic_opt_sl == 66.80
     assert bracket_736.iv_feed_warning is None
     assert bracket_736.expected_move_straddle == pytest.approx(180.3125)
     assert abs(bracket_736.expected_move_iv - bracket_736.expected_move_straddle) / bracket_736.expected_move_straddle <= 0.10
@@ -402,7 +402,7 @@ def test_expiry_day_iv_diagnostic_uses_vega_implied_time_for_live_0dte_chains():
     bracket_738 = build_option_bracket(sig_738, [row_738], 52804.29, EXPIRY_CONFIG)
     assert bracket_738.is_valid
     assert bracket_738.lots == 1
-    assert bracket_738.catastrophic_opt_sl == 44.25
+    assert bracket_738.catastrophic_opt_sl == 44.50
     assert bracket_738.iv_feed_warning is None
     assert bracket_738.expected_move_straddle == pytest.approx(139.25)
     assert abs(bracket_738.expected_move_iv - bracket_738.expected_move_straddle) / bracket_738.expected_move_straddle <= 0.10
@@ -771,10 +771,10 @@ def test_high_premium_6dte_16pt_spot_sl_not_rejected_as_sl_too_tight(direction):
         ce_ltp=198.60, ce_bid=198.65, ce_ask=198.85, ce_gamma=0.00081, ce_vega=13.2, ce_iv=14.70,
         pe_ltp=198.60, pe_bid=198.65, pe_ask=198.85, pe_gamma=0.00081, pe_vega=13.2, pe_iv=14.70,
     )
-    # 11.55pt SL drop (>= 8.0pt cap) must pass both with low capital (reference) and funded capital.
+    # 11.45pt SL drop (>= 8.0pt cap) must pass both with low capital (reference) and funded capital.
     ref_bracket = build_option_bracket(signal, [row], 149.38, TuningConfig())
     assert ref_bracket.rejection_reason == 'INSUFFICIENT_CAPITAL_OR_RISK_BUDGET'
-    assert round(ref_bracket.entry_limit - ref_bracket.catastrophic_opt_sl, 2) == 11.55
+    assert round(ref_bracket.entry_limit - ref_bracket.catastrophic_opt_sl, 2) == 11.45
 
     funded_bracket = build_option_bracket(signal, [row], 100000.0, TuningConfig())
     assert funded_bracket.is_valid
@@ -834,9 +834,9 @@ def test_expiry_option_sl_max_loss_pct_caps_0dte_drop_and_skips_stale_iv_surchar
         pe_ltp=41.0, pe_bid=37.50, pe_ask=41.0, pe_gamma=0.002, pe_iv=1.0,
     )
     non_exp_bracket = build_option_bracket(signal, [non_exp_row], 100000.0, NON_EXPIRY_CONFIG)
-    # 0.55742 * 16 + 3.5 (spread) + 3.0 (noise) + 1.5 (stale IV) = 16.92 -> 41 - 16.92 = 24.08 -> 24.10
+    # 0.55742 * 16 - 0.256 + 3.5 (spread) + 3.0 (noise) + 1.5 (stale IV) = 16.66 -> 24.35
     assert non_exp_bracket.iv_feed_warning == 'IV_FEED_STALE'
-    assert non_exp_bracket.catastrophic_opt_sl == 24.10
+    assert non_exp_bracket.catastrophic_opt_sl == 24.35
 
 
 def test_expiry_profile_skips_stale_iv_surcharge_even_below_pct_cap():
@@ -854,8 +854,8 @@ def test_expiry_profile_skips_stale_iv_surcharge_even_below_pct_cap():
     bracket = build_option_bracket(signal, [row], 100000.0, EXPIRY_CONFIG)
     assert bracket.is_valid
     assert bracket.iv_feed_warning == 'IV_FEED_STALE'
-    # 0.50 * 16 + 1.0 (spread) + 1.5 (expiry noise, 0.0 stale IV) = 10.5 -> 89.5
-    assert bracket.catastrophic_opt_sl == 89.5
+    # 0.50 * 16 - 0.256 + 1.0 (spread) + 1.5 (expiry noise, 0.0 stale IV) = 10.244 -> 89.75
+    assert bracket.catastrophic_opt_sl == 89.75
 
 
 def test_expiry_sl_cap_respects_min_sl_floor_and_does_not_widen_tight_sl():
@@ -929,3 +929,51 @@ def test_invalid_option_sl_stale_iv_buffer_pts_rejected(bad_stale_buf):
     bracket = build_option_bracket(signal, [row], 100000.0, bad_cfg)
     assert not bracket.is_valid
     assert bracket.rejection_reason == 'INVALID_SIZING_CONFIG'
+
+
+@pytest.mark.parametrize('direction', [Direction.BULLISH, Direction.BEARISH])
+@pytest.mark.parametrize('gamma, floor', [(0, 62.35), (.00207, 62.65), (.04, 62.35)])
+def test_signal_763_stop_and_mirrored_call(direction, gamma, floor):
+    # Reconstruct the put and mirror its adverse move for a call. Extreme
+    # gamma puts the quadratic turning point inside the 16-point move.
+    signal = make_signal(direction)
+    signal.stop_loss = 23984 if direction == Direction.BULLISH else 24016
+    row = make_row(delta=.48329, ce_gamma=gamma, pe_gamma=gamma,
+                   ce_ltp=73.35, ce_ask=73.35, ce_bid=73.10,
+                   pe_ltp=73.35, pe_ask=73.35, pe_bid=73.10)
+    config = replace(NON_EXPIRY_CONFIG, option_sl_stale_iv_buffer_pts=0)
+    bracket = build_option_bracket(signal, [row], 48261.30, config)
+    assert bracket.is_valid
+    assert bracket.catastrophic_opt_sl == floor
+    assert bracket.risk_loss_pts == pytest.approx(73.35 - floor + .25)
+    assert bracket.lots == 2
+
+
+def test_select_iv_velocity_samples_with_age_and_dt_normalization():
+    from options_math import evaluate_iv_velocity, select_iv_velocity_samples_with_age
+
+    ts = datetime(2026, 12, 15, 10, 5, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    history = [
+        (ts - timedelta(seconds=160), 16.0, 25900),
+        (ts - timedelta(seconds=35), 15.8, 25900),
+    ]
+    # Backwards-compat 2-tuple preserved
+    assert select_iv_velocity_samples(history, ts, 25900, tolerance_seconds=30) == (15.8, 16.0)
+    # New age-aware helper returns ((iv_1m, age_1m), (iv_3m, age_3m))
+    (iv1, age1), (iv3, age3) = select_iv_velocity_samples_with_age(history, ts, 25900, tolerance_seconds=30)
+    assert (iv1, age1) == (15.8, 35.0)
+    assert (iv3, age3) == (16.0, 160.0)
+
+    # 35s drop of -0.25 scales to -0.4286/min <= -0.30 -> VOL_CRUSH_BULL_TRAP
+    ok_fast, reason_fast = evaluate_iv_velocity(
+        iv_current=15.55, iv_prev_1m=15.8, iv_prev_3m=15.7,
+        dt_1m_seconds=35.0, dt_3m_seconds=160.0,
+    )
+    assert (ok_fast, reason_fast) == (False, "VOL_CRUSH_BULL_TRAP")
+
+    # 85s drop of -0.25 scales to -0.1765/min > -0.30 -> IV_EXPANSION_CONFIRMED
+    ok_slow, reason_slow = evaluate_iv_velocity(
+        iv_current=15.55, iv_prev_1m=15.8, iv_prev_3m=15.7,
+        dt_1m_seconds=85.0, dt_3m_seconds=180.0,
+    )
+    assert (ok_slow, reason_slow) == (True, "IV_EXPANSION_CONFIRMED")
