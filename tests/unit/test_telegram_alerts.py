@@ -117,14 +117,64 @@ class TestFormatters:
             risk_pct=1.4,
             ml_prediction={"probability": 0.784, "model_version": "v1"},
         )
-        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        text = telegram_alerts.format_telegram_signal(signal, 24150.25)
         assert text == (
             "🚨 🐂 🟢 <b>#1140 SIGNAL DETECTED</b>\n"
-            "🕒 <b>Time:</b> 24-Nov-2026 10:15:00 IST 📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
+            "📍 <b>Spot:</b> <b>24150.25</b> ⚡ <b>Trade:</b> <b>24150 CE</b>\n"
             "✅ <b>Entry:</b> <b>24150.25</b>\n"
             "🛑 <b>SL:</b> <b>24120.00</b>\n"
-            "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>"
+            "🎯 <b>Target:</b> <b>T1=24185.00 | T2=24220.00</b>\n"
+            "✅ <b>Option Entry:</b> <b>₹ 112.50</b> (LTP: ₹ 112.50)\n"
+            "🛑 <b>Option SL:</b> <b>₹ 89.00</b>\n"
+            "🎯 <b>Option Target:</b> <b>T1=₹ 138.00 | T2=₹ 162.00</b>"
         )
+        assert "Time:" not in text
+        assert "IST" not in text
+
+    def test_format_signal_option_bracket_zero_lots_and_distinct_ltp(self):
+        from dataclasses import replace
+
+        bracket = replace(make_bracket(), entry_limit=114.25, lots=0, is_valid=False,
+                          rejection_reason="INSUFFICIENT_CAPITAL_OR_RISK_BUDGET")
+        signal = make_signal(
+            bracket=bracket,
+            options_sizing_status="INSUFFICIENT_CAPITAL_OR_RISK_BUDGET",
+            option_premium=112.5,
+        )
+        text = telegram_alerts.format_telegram_signal(signal, 24150.25)
+        assert "✅ <b>Option Entry:</b> <b>₹ 114.25</b> (LTP: ₹ 112.50)" in text
+        assert "🛑 <b>Option SL:</b> <b>₹ 89.00</b>" in text
+        assert "🎯 <b>Option Target:</b> <b>T1=₹ 138.00 | T2=₹ 162.00</b>" in text
+
+    def test_format_signal_option_unavailable_and_legacy_fallback(self):
+        from dataclasses import replace
+
+        no_greeks_bracket = replace(make_bracket(), greeks=None, is_valid=False, rejection_reason="SL_TOO_TIGHT")
+        sig_no_greeks = make_signal(bracket=no_greeks_bracket, options_sizing_status="INVALID_DATA")
+        text_no_greeks = telegram_alerts.format_telegram_signal(sig_no_greeks, 24150.25)
+        assert "📐 <b>Option:</b> Option prices unavailable (SL_TOO_TIGHT)." in text_no_greeks
+
+        sig_calc_failed = make_signal(
+            bracket=None,
+            options_sizing_status="INVALID_DATA",
+            suggested_lots=0,
+            market_context={"options_sizing": {"status": "INVALID_DATA", "rejection_reason": "CALCULATION_FAILED"}},
+        )
+        text_failed = telegram_alerts.format_telegram_signal(sig_calc_failed, 24150.25)
+        assert "📐 <b>Option:</b> Option prices unavailable (CALCULATION_FAILED)." in text_failed
+
+        sig_legacy = make_signal(
+            bracket=None,
+            suggested_lots=2,
+            option_premium=105.0,
+            option_sl=82.5,
+            option_target=130.0,
+            market_context={"options_sizing": {"target_2": 155.0}},
+        )
+        text_legacy = telegram_alerts.format_telegram_signal(sig_legacy, 24150.25)
+        assert "✅ <b>Option Entry:</b> <b>₹ 105.00</b>" in text_legacy
+        assert "🛑 <b>Option SL:</b> <b>₹ 82.50</b>" in text_legacy
+        assert "🎯 <b>Option Target:</b> <b>T1=₹ 130.00 | T2=₹ 155.00</b>" in text_legacy
 
     def test_format_signal_bearish_minimal(self):
         signal = make_signal(
@@ -134,14 +184,14 @@ class TestFormatters:
             ml_prediction=None,
             bracket=None,
         )
-        text = telegram_alerts.format_telegram_signal(signal, 23950.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        text = telegram_alerts.format_telegram_signal(signal, 23950.0)
         assert "🚨 🐻 🔴 <b>#1140 SIGNAL DETECTED</b>" in text
         assert "⚡ <b>Trade:</b> <b>24150 PE</b>" in text
         assert "🛑 <b>SL:</b> <b>24120.00</b>" in text
 
     def test_format_signal_escapes_html(self):
         signal = make_signal(option_type="CE<1&2>")
-        text = telegram_alerts.format_telegram_signal(signal, 24000.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        text = telegram_alerts.format_telegram_signal(signal, 24000.0)
         assert "24150 CE&lt;1&amp;2&gt;" in text
 
     def test_format_trade_update_t1_hit(self):
@@ -153,17 +203,30 @@ class TestFormatters:
             "stop_loss": 24150.25,
             "state": "T1_HIT",
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT")
         assert "🎯 🟢 <b>#1140 TRADE UPDATE:</b>" in text
+        assert "Time:" not in text
+        assert "IST" not in text
         assert "Target 1 Reached" in text
         assert "⭐ <b>Status:</b> <b>T1_HIT</b>" in text
         assert "🎯 <b>Trigger Source:</b> Spot Index Touch" in text
         assert "Estimated Option Exit" not in text
 
     def test_format_trade_update_sl_hit(self):
-        trade = {"direction": "BEARISH", "entry_price": 24000.0, "stop_loss": 24025.0, "state": "CLOSED"}
-        text = telegram_alerts.format_telegram_trade_update(trade, 24025.0, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "💥 🛑" in text
+        trade = {
+            "display_id": "1140",
+            "setup_type": "FAILED_BREAKOUT",
+            "direction": "BEARISH",
+            "entry_price": 24000.0,
+            "stop_loss": 24025.0,
+            "state": "CLOSED",
+        }
+        text = telegram_alerts.format_telegram_trade_update(trade, 24025.0, "SL_HIT")
+        assert "💥 🛑 <b>#1140 TRADE UPDATE:</b>" in text
+        assert "Time:" not in text
+        assert "IST" not in text
+        assert "FAILED_BREAKOUT" not in text
+        assert "(BEARISH)" not in text
         assert "Stop Loss Hit. Trade Closed." in text
         assert "⭐ <b>Status:</b> <b>CLOSED</b>" in text
 
@@ -186,7 +249,7 @@ class TestFormatters:
                 }
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED")
         assert text == (
             "🚨 🐂 🟢 <b>#1140 TRADE UPDATE:</b>\n"
             "🛑 <b>New SL:</b> <b>24150.25</b>\n"
@@ -563,9 +626,7 @@ class TestLifecycleOutbox:
             "stop_loss": 25896.95,
             "state": "CLOSED",
         }
-        text = telegram_alerts.format_telegram_trade_update(
-            trade, None, "ATR_SL_HIT", now=datetime(2026, 11, 25, 13, 31, tzinfo=IST)
-        )
+        text = telegram_alerts.format_telegram_trade_update(trade, None, "ATR_SL_HIT")
         assert "#&lt;9433&amp;&gt; TRADE UPDATE" in text
         assert "📍 <b>Spot:</b> <b>unavailable</b>" in text
 
@@ -574,22 +635,24 @@ class TestAdditionalBranches:
 
     def test_format_signal_non_numeric_stop_loss(self):
         signal = make_signal(stop_loss="24120")
-        text = telegram_alerts.format_telegram_signal(signal, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        text = telegram_alerts.format_telegram_signal(signal, 24150.25)
         assert "🛑 <b>SL:</b> <b>24120</b>" in text
         nan_sig = make_signal(stop_loss=float("nan"))
-        nan_text = telegram_alerts.format_telegram_signal(nan_sig, 24150.25, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        nan_text = telegram_alerts.format_telegram_signal(nan_sig, 24150.25)
         assert "🛑 <b>SL:</b> <b>unavailable</b>" in nan_text
 
     def test_format_trade_update_persistence_failure(self):
         trade = {"direction": "BULLISH", "entry_price": 24000.0, "stop_loss": 24000.0, "state": "OPEN"}
-        text = telegram_alerts.format_telegram_trade_update(trade, 24000.0, "PERSISTENCE_FAILURE", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24000.0, "PERSISTENCE_FAILURE")
         assert "⚠️" in text
         assert "Database persistence failure" in text
 
-    def test_format_trade_update_event_time(self):
+    def test_format_trade_update_omits_time_even_with_event_time(self):
         trade = {"direction": "BULLISH", "entry_price": 24150.25, "stop_loss": 24150.25, "state": "T1_HIT"}
         text = telegram_alerts.format_telegram_trade_update(trade, 24186.10, "T1_HIT", event_time="2026-11-24T05:00:00+00:00")
-        assert "24-Nov-2026 10:30:00 IST" in text
+        assert "Time:" not in text
+        assert "24-Nov-2026 10:30:00 IST" not in text
+        assert "📍 <b>Spot:</b> <b>24186.10</b>" in text
 
     def test_format_trade_update_atr_sl_updated(self):
         trade = {
@@ -599,7 +662,7 @@ class TestAdditionalBranches:
             "state": "OPEN",
             "market_context": {"atr_trailing": {"previous_sl": 24000.0}},
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 23980.0, "ATR_SL_UPDATED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 23980.0, "ATR_SL_UPDATED")
         assert "🛑 <b>Previous SL:</b> 24000.00" in text
         assert "5-minute ATR trailing" in text
 
@@ -617,7 +680,7 @@ class TestAdditionalBranches:
                 }
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24000.0, "T1_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24000.0, "T1_HIT")
         assert "Option Premium Quote (₹ 120.50)" in text
 
     def test_format_trade_update_t2_entry_boundary_and_no_points(self):
@@ -630,7 +693,7 @@ class TestAdditionalBranches:
                 "target_milestones": {"t2": {"touched_at": "2026-11-24T05:00:00+00:00", "time_basis": "entry_boundary"}}
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED")
         assert "(entry boundary; exact touch time unknown)" in text
 
     def test_format_trade_update_t2_invalid_time(self):
@@ -641,26 +704,52 @@ class TestAdditionalBranches:
             "state": "POST_T1",
             "market_context": {"target_milestones": {"t2": {"touched_at": "not-a-timestamp"}}},
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
+        text = telegram_alerts.format_telegram_trade_update(trade, 24220.0, "T2_TOUCHED")
         assert "🕒 <b>Time reference:</b> unavailable" in text
 
-    def test_format_trade_update_with_option_estimate(self):
+    def test_format_trade_update_omits_estimated_option_exit_and_pnl(self):
         trade = {
             "direction": "BULLISH",
             "entry_price": 24150.25,
             "stop_loss": 24150.25,
-            "state": "T1_HIT",
+            "state": "CLOSED",
             "market_context": {
                 "option_trailing": {
-                    "policy_version": "option_atr_v1",
-                    "original_option_entry": 112.5,
+                    "policy_version": "option_premium_protection_v2",
+                    "original_option_entry": 111.05,
+                    "phase": "CLOSED",
+                    "highest_milestone": 1,
+                    "exit": {"reference_exit_price": 101.30, "option_close": 101.30},
+                    "accounting": {"option_total_points": 7.3},
+                },
+                "options_sizing": {"lot_size": 65, "final_lots": 2, "lots": 2, "target_1": 138.0},
+            },
+        }
+        for update_type in ("SL_HIT", "STOPPED_OUT_AT_BE", "ATR_SL_HIT", "OPTION_SL_FLOOR_HIT"):
+            text = telegram_alerts.format_telegram_trade_update(trade, 24080.10, update_type)
+            assert "Estimated Option Exit" not in text
+            assert "Option figures are model estimates" not in text
+            assert "Estimated Trade PnL" not in text
+            assert "Spot break-even does not guarantee option break-even" not in text
+
+    def test_format_trade_update_keeps_active_option_sl_on_ratchet(self):
+        trade = {
+            "direction": "BULLISH",
+            "entry_price": 24150.25,
+            "stop_loss": 24150.25,
+            "state": "POST_T1",
+            "market_context": {
+                "option_trailing": {
+                    "policy_version": "option_premium_protection_v2",
+                    "original_option_entry": 111.05,
+                    "locked_option_sl": 120.0,
                 },
                 "options_sizing": {"lot_size": 65, "target_1": 138.0},
             },
         }
-        text = telegram_alerts.format_telegram_trade_update(trade, 24080.10, "SL_HIT", now=datetime(2026, 11, 24, 10, 22, tzinfo=IST))
-        assert "<b>Estimated Option Exit</b>" in text
-        assert "Option figures are model estimates" in text
+        for update_type in ("ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"):
+            text = telegram_alerts.format_telegram_trade_update(trade, 24180.0, update_type)
+            assert "<b>Active Option SL</b>: ₹ 120.00" in text
 
     @pytest.mark.asyncio
     async def test_send_raw_429_json_error(self):
@@ -754,19 +843,20 @@ class TestConfigGating:
         partial_amp = telegram_alerts._truncate_html("hello &amp; world", max_len=12, tail="...")
         assert "&" not in partial_amp
 
-    def test_format_signal_option_policy_uses_signal_timestamp(self):
+    def test_format_signal_option_policy_omits_time(self):
         naive_ts = datetime(2026, 11, 25, 9, 45, 12)
         sig = make_signal(timestamp=naive_ts)
         sig.market_context = {"option_trailing": {"policy_version": "option_premium_protection_v2"}}
-        text = telegram_alerts.format_telegram_signal(sig, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
-        assert "25-Nov-2026 09:45:12 IST" in text
-        assert "14:00:00" not in text
+        text = telegram_alerts.format_telegram_signal(sig, 24150.25)
+        assert "Time:" not in text
+        assert "09:45:12" not in text
 
         aware_ts = datetime(2026, 11, 25, 4, 20, 0, tzinfo=timezone.utc)
         sig_aware = make_signal(timestamp=aware_ts)
         sig_aware.market_context = {"option_trailing": {"policy_version": "option_atr_v1"}}
-        text_aware = telegram_alerts.format_telegram_signal(sig_aware, 24150.25, now=datetime(2026, 11, 25, 14, 0, tzinfo=IST))
-        assert "25-Nov-2026 09:50:00 IST" in text_aware
+        text_aware = telegram_alerts.format_telegram_signal(sig_aware, 24150.25)
+        assert "Time:" not in text_aware
+        assert "09:50:00" not in text_aware
 
     @pytest.mark.asyncio
     async def test_outbox_channel_independence_retries_only_failed_channel(self):
@@ -993,7 +1083,7 @@ class TestTelegramErrorAlertRouting:
 
     def test_format_signal_escapes_non_numeric_sl(self):
         sig = make_signal(stop_loss="<bad & sl>", bracket=make_bracket())
-        text = telegram_alerts.format_telegram_signal(sig, 24150.0, now=datetime(2026, 11, 24, 10, 15, tzinfo=IST))
+        text = telegram_alerts.format_telegram_signal(sig, 24150.0)
         assert "&lt;bad &amp; sl&gt;" in text
         assert "<bad & sl>" not in text
 

@@ -2,6 +2,13 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-21 · Harden IV Crush & Option Responsiveness Filters (`TASK-20261221b`)
+
+- Upgraded `config_profiles.py`, `iv_option_gate.py`, `options_math.py`, `detectors/iv_breakout.py`, and `detectors/trend_expansion.py` to harden real-time IV velocity and option responsiveness checks based on the 90-day empirical audit (292 trades / 66 sessions + 29 live post-Dec-15 gate events).
+- Added bid-ask midpoint effective pricing (`_effective_option_price`), `theta` capture and calendar theta deduction, midpoint delta in `expected_d_ltp`, `excess_d_ltp` telemetry, safe `capture_ratio` denominator floor (`iv_gate_min_expected_d_ltp = 2.0`), exact elapsed-time (`dt`) rate normalization across `iv_option_gate.py` and `options_math.py`, post-`09:30 IST` session high anchoring, `sustained_3m_flip` guard against peaked-and-dumping contracts, `ACUTE_IV_CRUSH`, `OPTION_EXCESS_BLEED_ON_PULLBACK` (`-2.0` default, `-1.75` on `EXPIRY_CONFIG`), and targeted 0DTE afternoon (`>= 13:00 IST`) `OPTION_RESPONSIVE_OVERRIDE` on `deep_session_crush`.
+- Verification: `tests/unit/test_config_profiles.py`, `tests/unit/test_iv_option_gate.py`, and `tests/unit/test_options_math.py` (`244 passed`, `95%` statement+branch coverage on `iv_option_gate.py` with two-pass re-eval and malformed-expiry branches covered), `ruff check` clean, `system_one` `100.00%` branch/statement coverage (`457 passed, 35 subtests passed`), and full suite `3,161 passed, 9 warnings, 48 subtests passed`.
+- PR #259 review follow-up: added detached orderbook guard (`abs(mid - ltp) <= max_spread`) in `_effective_option_price`, raised `_atm_avg_iv` maxlen to `ATM_AVG_IV_MAXLEN = 1500` with `shortcut:` note, added `atm_avg_iv_sample_ago` for elapsed-time normalization on fallback `d1_avg_iv`, replaced unused `s1` with `d1_price` in `_evaluate_pillar_2_responsiveness` with high-capture/valid-3m-rebound guards in sharp-1m-dump `OPTION_LOW_DELTA_CAPTURE`, and deduplicated `p2_kwargs`.
+
 ## 2026-12-09 · Design-First Audit, Directive, ADR & Tasks for Shadow Market Regime Monitor (`TASK-20261209` — Docs Only)
 
 Audited post-reset live Supabase records (`75` `excl=False` trades across `Nov 12–Dec 09`, `67` trades in the last 3 weeks `Nov 18–Dec 09`, `3,459` `ml_collection` rows, `73` Jev rows, `77` XGBoost rows) alongside `1,401` `^NSEI` 5-minute bars and Kairos's Obsidian scoring docs to isolate flat-market SL bleed and prepare a decoupled shadow-mode architecture (documentation only; zero runtime code changes):
@@ -9,6 +16,144 @@ Audited post-reset live Supabase records (`75` `excl=False` trades across `Nov 1
   - `docs/ARES_Market_Regime_Audit_2026-12-09.md`: Quantified the 3-week bleed (`-77.10` spot / `-107.26` executed option / `-239.75` 1-lot option-reference pts, `63%` SL rate), showed raw IV (`AUC 0.508`) and 1m volume (`AUC 0.523`) do not separate regimes, and validated a DhanAPI-only `5m` `ADX(14)` + `Session ER` + `ER30` + `PDHL/OR15` breakout hysteresis gate (`1.67` flips/day in 3W vs. Kairos `7.0–29.2`/day; simulated 3W `67 -> 42` trades lifting Option PnL `-107.3 -> +23.6`, or `+73.8` with primary setups).
   - `directives/TASK-20261209_shadow-market-regime-monitor.md`, `directives/adr/TASK-20261209_shadow-market-regime-monitor.md`, `directives/adr/INDEX.md`, `tasks/TASK-20261209_shadow-market-regime-monitor.md`, `tasks/BACKLOG.md`: Authored Phase 1 Design-First specification for a standalone `market_regime/` package surfaced as a third observational indicator (`TRENDING` / `FLAT` / `WARMING_UP`) in alerts alongside `ML Prediction` and `Jev` with zero trade control, plus Phase 2 enforcement items parked pending live observation.
 - **Verification**: No runtime Python files modified (`docs/`/`directives/`/`tasks/`/`CHANGELOG.md` only); `system_one` coverage gate passed (`100.00%`, `443 passed, 35 subtests passed`); `python3 -m pytest tests/ -q` reported `3,033 passed, 1 failed` due to pre-existing wall-clock expiry fixture (`expiry_date="2026-12-08"` in `tests/unit/test_pre_t1_sl_tightening.py:514` now `< 2026-12-09`).
+
+## 2026-12-21 · Delta and Gamma for initial option stops (`TASK-20261221a`)
+
+- Reused the target pricing helper with a signed adverse spot move. Retained the effective spot distance and linear sizing floor. Beyond the quadratic turning point, fall back to linear loss.
+- Reconstructed signal #763 with a 16-point move, 0.25 spread and 3-point buffer. The stop rises from ₹62.35 to ₹62.65 at a ₹73.35 entry. Tests cover both directions, zero Gamma, extreme Gamma and existing expiry protections.
+
+## 2026-12-21 · Fix Weekly ML Discord Webhook Multipart Parsing (`TASK-20261221`)
+
+- Following the Supabase migration to `ixpyfgpufufysojmnadm`, Fly.io (`ares-xzy-gq` `v247`) and GitHub Actions (`SUPABASE_URL`, `SUPABASE_KEY` set to `service_role`) were restored and verified live.
+- Dispatched `ml_training.yml` on `staging` (run `50724915760`), which passed in `1m49s` (`v12` unpromoted on Brier `0.2406` / recent `0.2459` vs `<= 0.23` gate). The non-blocking Discord report step failed with HTTP `400` (`curl exit 22`) because `curl -F "payload_json=$PAYLOAD"` treats `;` inside `GATE_REASONS` as a MIME option delimiter.
+- Changed `.github/workflows/ml_training.yml` to use `--form-string "payload_json=$PAYLOAD"` and added a regression assertion in `tests/unit/test_task205_ml_workflow.py`.
+
+## 2026-12-19 · PR #251 Review Corrections (`TASK-20261218`)
+
+- Restored the archived pre-reset ML dataset from the private GitHub Release, verified that both downloaded CSVs match the local archive, and made requested backups mandatory. The isolated combined run used 29,760 snapshots and 442 eligible resolved trades (333 archived, 109 post-reset).
+- Added a second purged walk-forward evaluation restricted to post-reset trades. Each test fold may learn from resolved archived and earlier post-reset trades, preserving the 30-minute embargo. Promotion requires the existing thresholds on both evaluations. Whole-history AUC was 0.6150 and Brier 0.2403 across five folds; recent AUC was 0.5754 and Brier 0.2479 across five folds covering all 109 recent trades. The candidate was rejected and v11's active ML evidence was preserved.
+- Independent detector validation uses 109 post-reset resolved trades with explicit pre-gate tiers. The report recorded 24 HIGH and 85 MEDIUM observations, with 62.5% and 38.8% win rates respectively. HIGH remains suppressed because the existing minimum sample counts and stratified significance checks have not passed. The weekly workflow can publish changed detector evidence separately from XGBoost, and deploys only after a successful runtime-evidence commit. Discord reports candidate validation, actual publication outcome and pending deployment, including failed and skipped publications.
+- The job summary refuses to display prior metrics if archive restoration or training fails. Publication verifies the current detector artifact path and report shape before staging. Verified the detector-only publication using the actual rejected v12 report and a simulated Git push. Full suite passed 3,137 tests and 48 subtests; System One passed 457 tests and 35 subtests with 100% statement and branch coverage. No new lint findings or diff whitespace errors.
+
+## 2026-12-18 · Prediction Training and Jev Reliability (`TASK-20261218`)
+
+The December 14 GitHub Actions training run completed but rejected v12 because its Brier score was 0.2402 against the 0.23 gate. The December 18 read-only evaluation retrieved 6,069 snapshots and 109 labeled trades (48 wins, 61 losses). All 109 emitted detector tiers were MEDIUM, including 24 tentative HIGH signals. The existing detector and ML statistical gates require more validated HIGH and MEDIUM outcomes before allowing higher confidence.
+
+On four identical purged walk-forward folds (73 scored trades), the existing Stage 2 configuration achieved AUC 0.6920, Brier 0.2544, raw range 0.096–0.825 and 7 HIGH/10 MEDIUM/56 LOW scores. The proposed shallow configuration achieved AUC 0.5962, Brier 0.2473, raw range 0.321–0.582 and 0 HIGH/5 MEDIUM/68 LOW. Neither passed promotion. The existing model configuration and 0.23 Brier gate were retained; v12 remains unpromoted in the local replay.
+
+- `train_offline.py` now preserves active calibration evidence through unsuccessful/research training attempts and purges unresolved calibration-fit outcomes. Reports include input counts and the raw score distribution. The weekly workflow checks the matching candidate artifact and calibration version before publishing to main under its existing automated promotion policy.
+- Jev now uses the explicit `jev-1.16.0` model ID on both signal and watch paths. Confirmed-signal context v1.4 and questions v1.3 clarify the session phase, tentative detector tier and observation-time evidence without prescribing increased stop-loss probabilities. Local SDK and unit tests verify the integration. Statistical Jev accuracy requires a matched labeled replay.
+- Verification on the feature branch: 3,111 unit tests and 48 subtests passed. The System One suite passed 457 tests and 35 subtests at 100% statement and branch coverage. The isolated full training entry point reproduced the rejection and preserved the active v11 calibration evidence. Ruff reported the same six baseline findings, and `git diff --check` passed.
+- The frozen Jev replay sample contains 10 independently confirmed spot T1 touches and 10 original spot SL touches. Archived `jev-1.13.0` predictions for the exact snapshots achieved 40% first-barrier accuracy and multiclass Brier 0.6131 (sum of squared class errors). Fifteen predictions used context v1.3/questions v1.2 and five used the preceding versions. The local access credential was unavailable, so fresh comparison calls have not been executed.
+
+## 2026-12-17 · Wall-Clock Polling Sync, Shared Dhan Pacing, and `T2_TOUCHED` Status Fix (`TASK-20261217a`)
+
+Investigated why Talos skipped active trade `b39d134b-483a-525f-afa0-117ae1259115` (`signal_id=751`, `10:25:00` bar), why ARES raised mid-session Dhan `"Unknown API error (Empty Remarks)"` health alerts (`09:44:34` and `10:08:44` IST), why `#8862` (`T2_TOUCHED` at `10:48:08 IST`) showed `⭐ Status : T1_HIT`, and verified that `signal_id=752` (`11f7dd5e-4ba9-5ed2-b4e2-6c1c0bc221bc`) executed cleanly on all 3 Talos accounts before hitting spot SL (`25609.15`) at `10:48:32 IST`. Found: (1) unaligned `30s` pre-market and relative post-cycle `sleep(60)` drifted poll wakeups across the morning (`10:26:53.768`, and again `10:28:00.45 -> 10:51:09.73` IST), triggering `INVALID_BRACKET_STALE_SPOT` on `751`; (2) `OIFetcher.fetch_chain()` fired immediately after `PriceFetcher` Dhan requests without cross-fetcher pacing; and (3) `alerts.py` displayed `trade["state"]` (`T1_HIT`) verbatim on non-terminal `T2_TOUCHED` runner alerts.
+- **Changes**:
+  - `fetchers/__init__.py`: Added thread-safe `note_dhan_request()` and `remaining_dhan_pace()` shared across fetchers.
+  - `fetchers/price_fetcher.py`: Reported range/protective Dhan calls into shared pace state.
+  - `fetchers/oi_fetcher.py`: Extracted `_call_dhan()` pacing `get_nearest_expiry()` and `fetch_chain()` by `>= 1.05s` behind prior Dhan calls and tuned empty-remarks retry backoff (`1.2s * (attempt + 1)`) within `max_retries = 3`.
+  - `main.py`: Added `_pre_market_sleep_seconds()` (`09:15:00` clamp), `_aligned_poll_delay()`, and `_cycle_poll_sleep()` (wall-clock `:01.5` targeting + capped `5s/10s/15s` same-minute retries, max `3` per minute, on `candle is None` or pre-ack failures).
+  - `alerts.py`: Rendered `display_status = "T2_TOUCHED"` for `T2_TOUCHED` Discord updates while retaining `trade["state"] == "T1_HIT"` in DB/memory.
+- **Verification**: Added `tests/unit/test_task20261217a_clock_sync_and_recovery.py` (targeted regression suites `270 passed in 51.48s`), `ruff check` passed (`All checks passed!`), and full suite `python3 -m pytest tests/ -q` passed (`3,083 passed, 9 warnings, 48 subtests passed in 85.82s`).
+
+## 2026-12-16 · 5-Gate Trend-Quality Filter for `TrendContinuationDetector` (`TASK-20261216b`)
+
+Audited live low-IV/choppy continuation sensitivity across `26` Dhan 1m sessions (`2026-11-09`–`2026-12-16`) and `30` closed Supabase `TREND_CONTINUATION` trades. Reverting to legacy VWAP (`-122.9` to `-171.4` net spot over 25d) and 1m/5m EMA slope angles (`+462 -> +74` due to late entries) degraded edge, whereas layering five hard trend-quality filters on top of the 1m `EMA9/15` core lifted `26d` replay from `168` trades (`6.5/day`, `+126.3` net, `H2 -90.2`) to `45` trades (`1.7/day`, `76%` WR, `+460.0` net, `H1 +280 / H2 +180`) and blocked `21/30` Supabase trades (`-20.1` spot / `-53.2` option) while preserving `9/30` (`+60.2` spot / `+4.2` option).
+- **Changes**:
+  - `config_profiles.py`: Added `continuation_min_session_efficiency` (`0.35`), `continuation_chop_er_window` (`30`), `continuation_min_chop_er` (`0.15`), `continuation_require_vwap_alignment` (`True`), `continuation_require_5m_ema_alignment` (`True`), `continuation_one_trade_per_leg` (`True`), and `continuation_latest_entry_ist` (`"14:15"`) to `TuningConfig`.
+  - `detectors/continuation.py`: Maintained session `O/H/L`, rolling close buffer (`30`-bar window with partial-session warmup `< 30`), IST 5m bar aggregation (`minute // 5`) + `5m EMA9/15`, and per-direction 1m leg locks across both `update()` and `observe()`; enforced all 5 gates before `_build_signal()` (dropping pullback only on block so the same leg can retry once conditions clear), exposed `release_leg_lock()`, and logged all 7 ADR telemetry keys (`entry_time_ist`, `one_trade_per_leg`, `vwap_aligned`, `session_efficiency`, `chop_er`, `ema9_5m`, `ema15_5m`) into `signal.market_context` without duplicating VWAP/IST checks.
+  - `engine.py`: Wired `SetupType.TREND_CONTINUATION` into `_release_suppressed_detector_quota` so R:R/IV-gate vetoes release the directional leg lock.
+  - `directives/TASK-20261216b_continuation-5-gate-filter.md` & `directives/adr/TASK-20261216b_continuation-5-gate-filter.md`: Recorded finalized Design-First PM Directive decisions & Architect ADR contracts.
+- **Verification**: Targeted suites (`test_continuation.py`, `test_task20261203b_enable_setups_and_continuity.py`, `test_task177_trend_continuation.py`, `test_config_profiles.py`: `67 passed`; `98%` branch/stmt coverage on `detectors/continuation.py`, `0` missed statements), `ruff check` clean, `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and full suite `python3 -m pytest tests/ -q` (`3,076 passed, 9 warnings, 48 subtests passed`).
+
+## 2026-12-16 · Refactor `TrendContinuationDetector` to Pure `EMA9/15` + 1-Bar Resumption (`TASK-20261216`)
+
+Audited all `25` valid closed `TREND_CONTINUATION` trades in Supabase (`-3.02` spot pts, `-35.32` option accounting pts, `-119.40` option ref) and backtested `9,041` Dhan 1m candles (`25` sessions, `2026-11-11`–`2026-12-16`). Legacy `VWAP + PDH/PDL` gating, the `55 pt` VWAP extension cap, opposing OI-wall `room_to_run` rejections, and 2-bar resumption blocked directional trends and entered late (`-59.0` to `-154.8` backtest spot pts), while pure `EMA9/15` + `EMA15` pullback + 1-bar `EMA9` resumption improved backtest performance to `136` trades, `54.4%` WR, `+615.2` staged pts (`PF 1.55`), positive in both split halves (`H1 +455.7` / `H2 +159.5`) and resilient up to `4 pt` friction.
+- **Changes**:
+  - `detectors/continuation.py`: Replaced `VWAP + PDH/PDL` regime rules with pure `EMA9/15` alignment (`prev_ema9 is not None`, `ema9 > ema15` & `close > ema15` / symmetric bear), replaced PDH/PDL abort with `EMA9/15` cross abort, removed `near_level` VWAP-band pullback arming (arming strictly on stacked `EMA15` touch), removed `ContinuationState.resume_pending` 2-bar delay in favor of 1-bar close past `EMA9`, and removed the `55 pt` VWAP extension cap and `room_to_run` hard gate (4-factor score now uses `ema_aligned`, `regime_confirmed`, `resume_volume`, `vwap_aligned`).
+  - `tests/unit/test_continuation.py` & `tests/unit/test_task20261203b_enable_setups_and_continuity.py`: Updated continuation state-machine and engine cooldown/preemption/warmup continuity tests for 1-bar EMA seeding and 1-bar resumption.
+- **Verification**: Targeted suites (`test_continuation.py`, `test_task177_trend_continuation.py`, `test_config_profiles.py`, `test_task20261203b_enable_setups_and_continuity.py`) `57 passed`; full suite `python -m pytest tests/ -q` passed (`3,066 passed, 9 warnings, 48 subtests passed`).
+
+## 2026-12-16 · Remove Redundant Timestamp from Telegram Alerts (`TASK-20261216`)
+
+Telegram already shows the message timestamp on every alert, making the explicit `🕒 Time:` line redundant across signal and trade-update messages.
+- **Changes** (`telegram_alerts.py`):
+  - Removed `🕒 <b>Time:</b> ...`, unused `now` parameters, and the unused `_lifecycle_event_time` import from `format_telegram_signal` and `format_telegram_trade_update` (`T1_HIT`/`T2_HIT`/`T2_REACHED` and general updates).
+  - Kept `T2_TOUCHED` `🕒 Time reference:` (historical milestone touch basis). Discord (`alerts.py`) unchanged.
+- **Verification**: Updated `tests/unit/test_telegram_alerts.py` and `tests/unit/test_task20261203b_enable_setups_and_continuity.py`; `ruff check` clean, targeted suites `119 passed` (`telegram_alerts.py` `0` missed statements, `99%` branch coverage), `system_one` coverage `100.00%` (`443 passed, 35 subtests passed`), and `python3 -m pytest tests/ -q` passed (`3,076 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-15 · Unified Last-Point Real-Time IV & Option Responsiveness Gate (`TASK-20261215b`)
+
+Live 0DTE trading on `2026-12-15` saw ATM IV fall sharply (`20.95% → 12.86%`) and all `6` generated trades hit `SL_HIT` (`-59.30` realized option pts), including `11:45` (`-12.15` opt at spot `-2.1`) and `11:55` (`-11.60` opt at spot `-8.8`) where spot moved favorably but premiums stalled under IV crush. A 90-day empirical audit (`2026-09-16`–`2026-12-15`, `269` ARES trades across `58` sessions) established:
+- **Same-strike tracking required:** Rolling ATM `iv_level` produces false `-1.3` IV drops whenever spot crosses a 50-pt strike boundary (`2026-12-14 11:55` `+22.75` opt win). Tracking `(expiry, strike, CE/PE)` removes strike-switch skew.
+- **90-day filter impact (`V2-CLEAN` + 1m flip guard):** In the live option era (`105` trades), blocks `13` losers vs `2` winners (`6.5:1` ratio, `+80.4` opt pts saved, `4/6` blocked on `2026-12-15` saving `+38.55` opt pts) while retaining `31/33` (`93.9%`) big spot winners (`>= +30` pts) over 90 days. Genuine 1m/3m IV flips (`60%` WR) pass via `IV_SUDDEN_REBOUND_OVERRIDE`, while fake single-side skew flips (`0%` opt WR) are vetoed.
+- **Changes**:
+  - `iv_option_gate.py`: Added `ContractHistoryTracker`, `IVOptionGateResult`, and `evaluate_iv_option_gate()` implementing Pillar 1 (sustained 15m/vega bleed, deep session drop + 1m crush, fake single-side flip via same-strike CE+PE average `d1_avg_iv`, sudden rebound override) and Pillar 2 (real-time option delta capture & flat-spot bleed checks, plus `OPTION_RESPONSIVE_OVERRIDE`).
+  - `config_profiles.py`: Added `iv_option_gate_enabled = True` and profile-tuned bleed defaults (`iv_gate_vega_bleed_15m_pts`, `iv_gate_flat_spot_bleed_pts`) to `TuningConfig` with tighter 0DTE overrides (`-2.0`, `-2.5`) on `EXPIRY_CONFIG`.
+  - `engine.py` & `detectors/oi_wall_entry.py`: Wired the live hard-blocking barrier right after R:R across all 7 setups; vetoes do not consume cooldown, roll back `IV_GATED_BREAKOUT` / `TREND_EXPANSION_*` daily detector locks, and cancel delivered OI wall watches via `REJECTED_BY_IV_GATE`.
+  - `ml_signal/collector.py` & `main.py`: Persisted `iv_option_gate` telemetry into `ml_collection.meta_features` on passes and vetoes.
+- **Verification**: `tests/unit/test_iv_option_gate.py` (`27 passed`, `97%` coverage on `iv_option_gate.py`), `tests/unit/test_config_profiles.py` (`48 passed` combined), `ruff check` clean, and `python3 -m pytest tests/ -q` (`3076 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-15 · Fix IV Diagnostic Clock & Tighten Expiry Option SL/Risk Controls (`TASK-20261215a`)
+
+Live expiry trading on `2026-12-15` (`#736`, `#737`, `#738`) surfaced recurring `⚠️ IV Diagnostic: IV_FEED_STALE` alerts and early exits before the displayed `option_sl` floor. Supabase forensics across all `99` post-reset trades (`2026-11-12`–`2026-12-15`) established:
+- **Dhan IV Clock (`+5.65h` offset)**: Back-solving `sqrt(T)` from Dhan's ATM Black-Scholes `vega` and `delta` revealed Dhan consistently uses `~15:30–15:40 UTC` (`21:00–21:10 IST`) rather than `15:30 IST`, causing `18/99` false `IV_FEED_STALE` flags (`16/18` on 0DTE, including `#736` `27.2%`, `#737` `33.9%`, `#738` `36.7%`). Deriving `sqrt(T)` from ATM `vega`/`delta` drops false flags to `1/99` (`#704` at `15:15`) and brings today's 3 trades to `2.2%`, `5.2%`, and `6.7%`.
+- **Dual-Layer SL & 0DTE Option Floor**: On `#736` (`-5.75` vs `-10.40` floor), `#737` (`-8.05` vs `-10.85`), and `#738` (`-6.75` vs `-11.60`), Layer 1 (`SPOT_INDEX`) exited earlier and saved `~₹2,200`, while Discord only displayed the Layer 2 floor price. Spot SL (`16/18 pts`) stays unchanged; tightening the 0DTE option-premium SL floor and risk-per-trade caps option-floor bleed without touching spot stops.
+- **Changes**:
+  - `options_math.py`: Added `_vega_implied_sqrt_t` (`statistics.NormalDist`) inside `_expected_move_diagnostics` with calendar-time fallback when `vega`/`delta` is missing or outside `(0.01, 0.99)`.
+  - `config_profiles.py`: Tightened `EXPIRY_CONFIG` (`risk_per_trade_pct=2.5`, `option_sl_noise_buffer_pts=1.5`, `option_sl_stale_iv_buffer_pts=0.0`, `option_sl_max_loss_pct=0.20`), keeping Spot `per_type_levels` (`16/18 pts`) and `NON_EXPIRY_CONFIG` unchanged.
+  - `alerts.py`: Updated Discord `🛑 Stop Loss` embed field to `₹ <floor> (Floor | Spot: <synthetic_spot_sl>)`.
+- **Verification**: Updated and expanded unit tests across `tests/unit/test_options_math.py`, `tests/unit/test_config_profiles.py`, `tests/unit/test_task20261201_production_forensics.py`, and `tests/unit/test_options_alert_reporting.py`. `ruff check` clean on changed files; targeted and full suites (`python3 -m pytest tests/ -q`) passed.
+
+## 2026-12-14 · Train Offline ML on Post-Reset Supabase Trades Only (`TASK-20261214f`)
+
+Manual run `49240166595` (`2026-12-14`) merged `23,691` pre-reset archived rows with post-reset Supabase data (`430` trades, `AUC 0.6229`, `Brier 0.2402` → `NOT PROMOTED`). Post-reset Supabase data alone (`97` closed trades from `2026-11-12` to `2026-12-14`) yields stronger signal (`AUC 0.6507`, `95% CI lower 0.5290`) when CV folds are evaluable, whereas `WalkForwardPurgedCV(..., min_train_samples=100)` produced `0` evaluable folds.
+- **Changes**:
+  - `.github/workflows/ml_training.yml`: Removed `Restore archived pre-reset ML backups` and changed `train_offline` command to `python -m ml_signal.train_offline --promote` (primary post-reset Supabase data only).
+  - `ml_signal/validation.py`: Lowered `WalkForwardPurgedCV.__init__` default `min_train_samples` from `100` to `30` while keeping all `promotion_gate.py` thresholds (including `Brier <= 0.23`) unchanged.
+  - `tests/unit/test_task205_ml_workflow.py`: Replaced backup-restore check with `test_ml_workflow_uses_primary_supabase_only_and_reports_promotion_status` and added `test_walk_forward_default_min_train_samples_evaluates_post_reset_window`.
+- **Verification**: YAML syntax valid; `ruff check ml_signal/validation.py tests/unit/test_task205_ml_workflow.py` clean; targeted ML suites (`test_task205_ml_workflow.py`, `test_task155_ml_training_refactor.py`, `test_ml_prediction_improvements.py`) `67 passed`; full suite `python3 -m pytest tests/ -q` passed (`3,048 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Omit Estimated Option Exit & PnL Block from Telegram Alerts (`TASK-20261214e`)
+
+Telegram exit/closure trade updates (`SL_HIT`, `STOPPED_OUT_AT_BE`, `ATR_SL_HIT`, `OPTION_SL_FLOOR_HIT`) previously appended `_option_lifecycle_estimate` (`Estimated Option Exit`, `Option figures are model estimates, not confirmed fills.`, and `Estimated Trade PnL` with the break-even note).
+- **Changes** (`telegram_alerts.py`): Gated `_option_lifecycle_estimate(...)` inside `format_telegram_trade_update` to `{"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}`, omitting estimated option exit/PnL lines from Telegram exit alerts while keeping `Active Option SL` updates on Telegram and preserving full `_option_lifecycle_estimate` output on Discord (`alerts.py`).
+- **Verification**: Replaced `test_format_trade_update_with_option_estimate` with `test_format_trade_update_omits_estimated_option_exit_and_pnl` and added `test_format_trade_update_keeps_active_option_sl_on_ratchet` in `tests/unit/test_telegram_alerts.py` (`64 passed`); `ruff check telegram_alerts.py tests/unit/test_telegram_alerts.py` clean; full suite `python3 -m pytest tests/ -q` passed (`3,047 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Restore Pre-Reset ML Backups in CI & Report Promotion Status in Discord (`TASK-20261214d`)
+
+Offline training run `48983192759` (`2026-12-12`) trained candidate `v12` on only 88 post-reset trades (`2026-11-12..12-11`) because `reports/backups/2026-11-12/` is gitignored and unavailable on GitHub Actions runners. That produced `evaluable_folds = 0` (`AUC: null`), failed all 5 promotion gates, left `v11` active, and posted `ARES weekly ML report — v12` to Discord without showing `promoted: false` or `gate_reasons`.
+- **Changes**:
+  - Packaged `ml_collection_pre_2026-11-12.csv` and `trade_analytics_pre_2026-11-12_lossless.csv` as `ml-backups-2026-11-12.tar.gz` under private GitHub Release `ml-backups-2026-11-12`.
+  - `.github/workflows/ml_training.yml`: Added `Restore archived pre-reset ML backups` (downloads via `GITHUB_TOKEN` and extracts to `reports/backups/2026-11-12` before `train_offline.py`), and updated `Post weekly ML report to Discord` to include `Status: **PROMOTED**` / `**NOT PROMOTED** (active remains: ...)` and `Gate reasons`.
+  - `tests/unit/test_task205_ml_workflow.py`: Added `test_ml_workflow_restores_backups_and_reports_promotion_status`.
+- **Verification**: YAML syntax valid; `ruff check tests/unit/test_task205_ml_workflow.py` clean; `tests/unit/test_task205_ml_workflow.py` (`4 passed`); full suite `python3 -m pytest tests/ -q` (`3,045 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Skip Post-Expiry & Incomplete Option Pins in Reference Recovery (`TASK-20261214c`)
+
+Fly.io production log inspection (`ares-xzy-gq`) showed `Option reference history unavailable` / `ValueError: Reference price requires a complete option pin` firing every 60 seconds during `run_reference_recovery` for closed trade `4195870d-50b0-5278-96ff-be2c9f8121bf` (`expiry=2026-12-08`, `EXIT=2026-12-09T03:38:00+00:00`, `event.date() > expiry_date`). While caught off the hot path, the recurring traceback flooded Fly's log buffer.
+- **Fix** (`execution/reference_recovery.py`): Added `_valid_option_pin(contract, event_at)` reusing `PriceFetcher._reference_contract`, gating `option_requests` (against `event`) and `quote_requests` (against `now`) while keeping `EXIT` `spot_requests` active.
+- **Verification**: Added `test_post_expiry_and_incomplete_option_pins_do_not_spam_warnings_or_block_spot_recovery` (verifying same-row `EXIT.spot_price` recovery alongside a post-expiry pin) and `test_quote_requests_skipped_when_now_crosses_expiry_midnight` in `tests/unit/test_reference_recovery.py`; `ruff check` clean; `49 passed` in targeted suites (100% branch+line on new helper/gates) and `3,044 passed, 9 warnings, 59 subtests passed` in `python -m pytest tests/ -q`.
+
+## 2026-12-14 · Promote Stop Loss to T1 on `T2_HIT` with ATR Override (`TASK-20261214b`)
+
+Previously, reaching T1 moved Spot and Option SL to breakeven, and reaching T2 left SL at breakeven until Option ATR trailing activated.
+- **Changes**:
+  - `atr_trailing.py` (`ratchet_option_stop`): Preserved `"T1_FLOOR"` protection mode until `raw_line` rises strictly above the T1 floor, activating `"ATR"` only above T1.
+  - `position_manager.py`: Added `_promote_sl_on_t2(trade, event_ts)` across all 5 `POST_T2` transition sites (`update_trades` spot T2 and same-tick T1+T2, `_resolve_ambiguous_index_touch`, `update_option_quotes` option T2 and same-tick T1+T2). Moves Spot SL to `target_1` and Option SL to `options_sizing.target_1` (`protection_mode="T1_FLOOR"`, `premium_stop_source="T1_FLOOR"`, `atr_eligible=False`) when `t1_opt > locked_option_sl` (including when pre-T2 ATR was active below T1), while retaining active ATR SL if already `>= t1_opt`. Mapped `T1_FLOOR` exits to `OPTION_SL_FLOOR_HIT` in `_close_option_premium_trade` and `_retain_t2_tied_premium_quote_exit`.
+  - `alerts.py`, `telegram_alerts.py`: Updated Discord and Telegram `T2_HIT`/`T2_REACHED` and `OPTION_SL_FLOOR_HIT` messages to distinguish `T1_FLOOR` promotion from retained `ATR` trailing SL.
+- **Verification**: Added `tests/unit/test_t2_sl_trail_to_t1.py` (`6 passed`); full suite `python -m pytest tests/ -q` passed (`3,042 passed, 9 warnings, 59 subtests passed`).
+
+## 2026-12-14 · Add Option Entry, SL, T1, and T2 to Telegram Signal Alerts (`TASK-20261214`)
+
+Compact `telegram_alerts.format_telegram_signal` (introduced in `TASK-20261126`) previously emitted only Spot Entry, SL, and T1/T2 while omitting option Entry, SL, T1, and T2.
+- **Changes** (`telegram_alerts.py`): Added `_rupee` and `_format_telegram_option_lines(signal)` called at the end of `format_telegram_signal`:
+  - Renders `Option Entry` (`bracket.entry_limit` + `(LTP: ₹ ...)` from `signal.option_premium` / `bracket.reference_premium`), `Option SL` (`bracket.catastrophic_opt_sl`), and `Option Target` (`T1=₹ ... | T2=₹ ...`) whenever `bracket.greeks` is present (even when `lots == 0` due to capital/risk budget).
+  - Supports legacy `signal.option_*` + `options_sizing.target_2` fallback when `bracket is None`, renders `Option prices unavailable (<reason>).` on `INVALID_DATA` / `greeks is None` failures, and keeps `PENDING` Spot-only test signals unchanged.
+  - Removed strategy name (`setup_type`) and `(direction)` from the remaining `format_telegram_trade_update` header so all Telegram trade updates consistently render `#<id> TRADE UPDATE:`.
+  - Pinned `execution.order_manager._exchange_date` to `entry_dt.date()` in `tests/unit/test_pre_t1_sl_tightening.py::test_signal_dispatcher_syncs_paper_active_spot_sl_on_pre_t1_tightening` to fix the CI failure caused by hardcoded `expiry_date="2026-12-08"` drifting past wall-clock date.
+- **Verification**: `ruff check` clean on touched files; `telegram_alerts.py` `100%` branch+line (`203` stmts, `64` branches, `112 passed` across Telegram/option/continuity suites); `system_one` `100.00%` (`443 passed, 35 subtests passed`); `python -m pytest tests/ -q` `3,036 passed, 9 warnings, 59 subtests passed`.
 
 ## 2026-12-08 · Reduce Expiry-Day Option SL (`25%` Cap + `2.0 pt` Buffer + No `0DTE` Stale-IV Surcharge) (`TASK-20261208e`)
 

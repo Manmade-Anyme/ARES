@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 
 from dhanhq import dhanhq
 
-from fetchers import format_dhan_api_error, get_dhan_executor
+from fetchers import format_dhan_api_error, get_dhan_executor, note_dhan_request
 from models import OHLCVCandle
 from config import settings
 from oi_watch_context import IST, build_watch_candles, parse_candle_timestamp
@@ -343,6 +343,7 @@ class PriceFetcher:
                 # reference request (or the next range fetch) respects the 1.05s
                 # spacing instead of firing immediately after this completes.
                 self._protective_last_request = now
+                note_dhan_request(now)
 
     def fetch_spot_range(self, start, end, force=False):
         """1m index bars over [start, end] for the underlying (e.g. NIFTY 50).
@@ -455,7 +456,9 @@ class PriceFetcher:
     async def _protective_request(self, request):
         """Never wait for background requests; reserve a recovery cooldown."""
         self._protective_active = getattr(self, "_protective_active", 0) + 1
-        self._protective_last_request = monotonic_time.monotonic()
+        start_mono = monotonic_time.monotonic()
+        self._protective_last_request = start_mono
+        note_dhan_request(start_mono)
         try:
             future = asyncio.get_running_loop().run_in_executor(get_dhan_executor(), request)
         except BaseException:
@@ -463,7 +466,9 @@ class PriceFetcher:
             raise
         def complete(_future):
             self._protective_active -= 1
-            self._protective_last_request = monotonic_time.monotonic()
+            done_mono = monotonic_time.monotonic()
+            self._protective_last_request = done_mono
+            note_dhan_request(done_mono)
         future.add_done_callback(complete)
         # Cancellation must not mark an executor request complete prematurely.
         return await asyncio.shield(future)

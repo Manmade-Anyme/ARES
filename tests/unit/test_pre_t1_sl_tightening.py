@@ -509,23 +509,24 @@ async def test_signal_dispatcher_syncs_paper_active_spot_sl_on_pre_t1_tightening
         spot_target_1=24080.0,
         spot_target_2=24160.0,
     )
-    record = orders.dispatch_bracket(bracket)
-    orders.observe_quote(record.correlation_id, 198.0, bid=197.5, spot=24000.0)
-    assert record.status == "FILLED"
-    assert record.active_spot_sl == 23960.0
+    with patch("execution.order_manager._exchange_date", return_value=entry_dt.date()):
+        record = orders.dispatch_bracket(bracket)
+        orders.observe_quote(record.correlation_id, 198.0, bid=197.5, spot=24000.0)
+        assert record.status == "FILLED"
+        assert record.active_spot_sl == 23960.0
 
-    sig_stub = SimpleNamespace(
-        id="sig-1",
-        trade_id="paper-trade-1",
-        market_context=trade["market_context"],
-        bracket=bracket,
-    )
-    dispatcher._signals[record.correlation_id] = (sig_stub, None)
+        sig_stub = SimpleNamespace(
+            id="sig-1",
+            trade_id="paper-trade-1",
+            market_context=trade["market_context"],
+            bracket=bracket,
+        )
+        dispatcher._signals[record.correlation_id] = (sig_stub, None)
 
-    with patch("position_manager.send_option_lifecycle_event", new=AsyncMock(return_value="DELIVERED")):
-        await pm.update_trades(24010.0, event_time=entry_dt + timedelta(minutes=35))
-        await _drain_pm(pm)
-    await dispatcher.on_spot(24010.0)
+        with patch("position_manager.send_option_lifecycle_event", new=AsyncMock(return_value="DELIVERED")):
+            await pm.update_trades(24010.0, event_time=entry_dt + timedelta(minutes=35))
+            await _drain_pm(pm)
+        await dispatcher.on_spot(24010.0)
 
     assert trade["stop_loss"] == 23980.0
     assert record.active_spot_sl == 23980.0

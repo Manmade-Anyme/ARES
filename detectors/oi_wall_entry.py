@@ -567,9 +567,13 @@ class OIWallEntryFilter:
                 reference_price=decision.reference_price,
             )
 
-        elif outcome == "REJECTED_BY_RR":
+        elif outcome in ("REJECTED_BY_RR", "REJECTED_BY_IV_GATE"):
             self.state = "EXPIRED"
-            self.rejection_reason = "Rejected by R:R gate"
+            self.rejection_reason = (
+                "Rejected by R:R gate"
+                if outcome == "REJECTED_BY_RR"
+                else "Rejected by IV & option responsiveness gate"
+            )
             if self._last_candle is not None:
                 self._cancel_delivered_watch(self.rejection_reason, self._last_candle)
             telemetry = OIWallTelemetry(

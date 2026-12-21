@@ -32,7 +32,6 @@ from config import settings
 from alerts import (
     _number,
     trade_update_action_text,
-    _lifecycle_event_time,
     _option_lifecycle_estimate,
     _prepare_option_lifecycle_inputs,
     is_telegram_configured,
@@ -194,18 +193,51 @@ async def send_telegram_raw_status(
 # Formatters (pure — operate on immutable copies, mutate nothing)
 # ---------------------------------------------------------------------------
 
-def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) -> str:
-    """Compact HTML signal alert for Telegram."""
+def _rupee(value: Any) -> str:
+    """Format an option premium as ``₹ <price>``, or ``unavailable``."""
+    formatted = _number(value)
+    return f"₹ {_esc(formatted)}" if formatted != "unavailable" else "unavailable"
+
+
+def _format_telegram_option_lines(signal) -> list[str]:
+    """Return compact HTML lines for option Entry, SL, T1, and T2."""
+    bracket = getattr(signal, "bracket", None)
+    status = getattr(signal, "options_sizing_status", "PENDING")
+    sizing_ctx = (getattr(signal, "market_context", None) or {}).get("options_sizing") or {}
+
+    if bracket is not None and getattr(bracket, "greeks", None) is not None:
+        opt_entry = getattr(bracket, "entry_limit", None)
+        opt_ltp = getattr(signal, "option_premium", None)
+        if opt_ltp is None:
+            opt_ltp = getattr(bracket, "reference_premium", None)
+        opt_sl = getattr(bracket, "catastrophic_opt_sl", None)
+        opt_t1 = getattr(bracket, "target_1", None)
+        opt_t2 = getattr(bracket, "target_2", None)
+    else:
+        opt_entry = getattr(signal, "option_premium", None)
+        opt_ltp = None
+        opt_sl = getattr(signal, "option_sl", None)
+        opt_t1 = getattr(signal, "option_target", None)
+        opt_t2 = sizing_ctx.get("target_2")
+        if bracket is not None or not any(v is not None for v in (opt_entry, opt_sl, opt_t1, opt_t2)):
+            if bracket is not None or status != "PENDING":
+                reason = sizing_ctx.get("rejection_reason") or getattr(bracket, "rejection_reason", None) or status
+                return [f"📐 <b>Option:</b> Option prices unavailable ({_esc(reason)})."]
+            return []
+
+    ltp_text = _rupee(opt_ltp)
+    entry_suffix = f" (LTP: {ltp_text})" if ltp_text != "unavailable" else ""
+    return [
+        f"✅ <b>Option Entry:</b> <b>{_rupee(opt_entry)}</b>{entry_suffix}",
+        f"🛑 <b>Option SL:</b> <b>{_rupee(opt_sl)}</b>",
+        f"🎯 <b>Option Target:</b> <b>T1={_rupee(opt_t1)} | T2={_rupee(opt_t2)}</b>",
+    ]
+
+
+def format_telegram_signal(signal, spot: float) -> str:
+    """Compact HTML signal alert for Telegram (omits timestamp since Telegram shows message time)."""
     is_bullish = signal.direction.value == "BULLISH"
     emoji = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
-    when = (now or datetime.now(IST)).strftime("%d-%b-%Y %H:%M:%S")
-    time_str = f"{when} IST"
-    option_context = (getattr(signal, "market_context", None) or {}).get("option_trailing") or {}
-    if option_context.get("policy_version") in {"option_atr_v1", "option_premium_protection_v2"}:
-        signal_time = getattr(signal, "timestamp", None)
-        if isinstance(signal_time, datetime) and signal_time.tzinfo is None:
-            signal_time = signal_time.replace(tzinfo=IST)
-        time_str = _lifecycle_event_time(signal_time)
 
     sl_val = getattr(signal, "stop_loss", 0.0)
     is_num_sl = isinstance(sl_val, (int, float)) and not isinstance(sl_val, bool)
@@ -215,7 +247,6 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
     lines = [
         f"{emoji} <b>#{sig_id} SIGNAL DETECTED</b>",
         (
-            f"🕒 <b>Time:</b> {_esc(time_str)} "
             f"📍 <b>Spot:</b> <b>{_esc(_number(spot))}</b> "
             f"⚡ <b>Trade:</b> <b>{_esc(signal.strike_to_trade)} {_esc(signal.option_type)}</b>"
         ),
@@ -223,6 +254,7 @@ def format_telegram_signal(signal, spot: float, now: Optional[datetime] = None) 
         f"🛑 <b>SL:</b> {sl_text}",
         f"🎯 <b>Target:</b> <b>T1={_esc(_number(signal.target_1))} | T2={_esc(_number(signal.target_2))}</b>",
     ]
+    lines.extend(_format_telegram_option_lines(signal))
     return "\n".join(lines)
 
 
@@ -231,9 +263,13 @@ def format_telegram_trade_update(
     spot: Optional[float],
     update_type: str,
     event_time=None,
-    now: Optional[datetime] = None,
 ) -> str:
-    """HTML trade lifecycle update mirroring `alerts.format_trade_update_payload`."""
+    """Compact HTML trade lifecycle update for Telegram.
+
+    Retains `Active Option SL` updates on ``ATR_ACTIVE``, ``ATR_SL_UPDATED``,
+    and ``OPTION_SL_RATCHETED`` while omitting estimated option exit and trade
+    PnL blocks on exit/closure alerts and omitting message timestamps.
+    """
     is_bullish = trade.get("direction") == "BULLISH"
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
         icon = "🎯 🟢"
@@ -244,11 +280,6 @@ def format_telegram_trade_update(
     else:
         icon = "🚨 🐂 🟢" if is_bullish else "🚨 🐻 🔴"
 
-    if event_time is not None:
-        display_time = _lifecycle_event_time(event_time)
-    else:
-        display_time = (now or datetime.now(IST)).strftime("%d-%b-%Y %H:%M:%S IST")
-
     action_text = trade_update_action_text(update_type, trade)
 
     spot_val = _number(spot)
@@ -256,8 +287,6 @@ def format_telegram_trade_update(
     sl_val = _number(trade.get("stop_loss"))
 
     display_id = _esc(trade.get("display_id") or trade.get("signal_id", "0000"))
-    setup_type = trade.get("setup_type", "TRADE")
-    direction = trade.get("direction", "NEUTRAL")
     opt_trailing = (trade.get("market_context") or {}).get("option_trailing")
 
     if update_type in {"T1_HIT", "T2_HIT", "T2_REACHED"}:
@@ -267,16 +296,23 @@ def format_telegram_trade_update(
             trigger_line = f"🎯 <b>Trigger Source:</b> Option Premium Quote (₹ {_esc(_number(quote_price))})"
         else:
             trigger_line = "🎯 <b>Trigger Source:</b> Spot Index Touch"
-        return "\n".join([
+        lines = [
             f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
-            f"🕒 <b>Time:</b> {_esc(display_time)}",
             f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
             f"⚡ <b>Action:</b> <b>{_esc(action_text)}</b>",
             f"✅ <b>Entry:</b> <b>{_esc(entry_val)}</b>",
             f"🛑 <b>New SL:</b> <b>{_esc(sl_val)}</b>",
             f"⭐ <b>Status:</b> <b>{_esc(trade.get('state', 'OPEN'))}</b>",
             trigger_line,
-        ])
+        ]
+        if update_type in {"T2_HIT", "T2_REACHED"} and isinstance(opt_trailing, dict):
+            locked_opt_sl = opt_trailing.get("locked_option_sl")
+            mode = opt_trailing.get("protection_mode")
+            if locked_opt_sl is not None and mode == "ATR":
+                lines.append(f"🛡️ <b>Option SL:</b> <b>₹ {_esc(_number(locked_opt_sl))}</b> (ATR Trailing retained)")
+            elif locked_opt_sl is not None and mode == "T1_FLOOR":
+                lines.append(f"🛡️ <b>Option SL:</b> <b>₹ {_esc(_number(locked_opt_sl))}</b> (Moved to T1; ATR above)")
+        return "\n".join(lines)
 
     if update_type == "T2_TOUCHED":
         marker = ((trade.get("market_context") or {}).get("target_milestones") or {}).get("t2") or {}
@@ -299,9 +335,8 @@ def format_telegram_trade_update(
         ])
 
     lines = [
-        f"{icon} <b>#{display_id} TRADE UPDATE: {_esc(setup_type)} ({_esc(direction)})</b>",
+        f"{icon} <b>#{display_id} TRADE UPDATE:</b>",
         "",
-        f"🕒 <b>Time:</b> {_esc(display_time)}",
         f"📍 <b>Spot:</b> <b>{_esc(spot_val)}</b>",
         f"⚡ <b>Action:</b> <b>{_esc(action_text)}</b>",
         f"✅ <b>Entry:</b> <b>{_esc(entry_val)}</b>",
@@ -316,10 +351,11 @@ def format_telegram_trade_update(
         lines.append(f"🛑 <b>Previous SL:</b> {_esc(_number(atr.get('previous_sl', trade.get('stop_loss'))))}")
         lines.append("📐 <b>Method:</b> 5-minute ATR trailing")
 
-    estimate = _option_lifecycle_estimate(trade, spot, update_type, event_time=event_time)
-    if estimate:
-        lines.append("")
-        lines.append(_markdown_bold_to_html(estimate.strip()))
+    if update_type in {"ATR_ACTIVE", "ATR_SL_UPDATED", "OPTION_SL_RATCHETED"}:
+        estimate = _option_lifecycle_estimate(trade, spot, update_type, event_time=event_time)
+        if estimate:
+            lines.append("")
+            lines.append(_markdown_bold_to_html(estimate.strip()))
 
     return "\n".join(lines)
 

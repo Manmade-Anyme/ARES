@@ -13,6 +13,7 @@ from detectors.trend_expansion import TrendExpansionDetector
 from engine import AresEngine
 from execution.order_manager import OrderManager
 from execution.signal_dispatch import SignalDispatcher
+from iv_option_gate import IVOptionGateResult
 from models import ATMStrikes, AresSignal, Direction, OHLCVCandle, OptionRow, ResistanceLevel, SetupType
 from oi_watch_context import IST
 
@@ -81,36 +82,38 @@ def test_continuation_state_advances_during_cooldown_and_emits_after():
         # Put engine into active cooldown right through the pullback arming window.
         engine.last_signal_time = base_ts
 
-        # First 10 regime bars occur inside cooldown (< 10 min elapsed).
+        # Bar 0 seeds EMAs; first 10 aligned bars occur inside cooldown (< 10 min elapsed).
+        seed = _candle(base_ts - timedelta(minutes=1), close=24101.5, vwap=24100.0)
+        assert engine.tick(seed, [], _atm(24101.5), 0.0, []) is None
+
         for m in range(10):
             ts = base_ts + timedelta(minutes=m)
             px = 24102.0 + m * 0.5
             c = _candle(ts, close=px, vwap=24100.0)
-            out = engine.tick(c, [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0)
+            out = engine.tick(c, [], _atm(px), 0.0, [])
             assert out is None
 
         assert engine.continuation_detector.state is not None
         assert engine.continuation_detector.state.regime_candles == 10
         assert engine.continuation_detector.state.armed is False
 
-        # Next 5 regime bars + pullback + 1st resumption clear outside cooldown.
+        # Next 5 regime bars + EMA15 pullback + 1-bar EMA9 resumption clear outside cooldown.
         for m in range(10, 15):
             ts = base_ts + timedelta(minutes=m)
             px = 24102.0 + m * 0.5
             c = _candle(ts, close=px, vwap=24100.0)
-            assert engine.tick(c, [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+            assert engine.tick(c, [], _atm(px), 0.0, []) is None
 
         assert engine.continuation_detector.state.armed is True
 
-        pullback = _candle(base_ts + timedelta(minutes=15), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
-        assert engine.tick(pullback, [], _atm(24098.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        ema15 = engine.continuation_detector._ema15
+        pullback = _candle(base_ts + timedelta(minutes=15), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+        assert engine.tick(pullback, [], _atm(pullback.close), 0.0, []) is None
         assert engine.continuation_detector.state.in_pullback is True
 
-        first_resume = _candle(base_ts + timedelta(minutes=16), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
-        assert engine.tick(first_resume, [], _atm(24110.0), 0.0, [], pdh=24200.0, pdl=24000.0) is None
-
-        confirm = _candle(base_ts + timedelta(minutes=17), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
-        signal = engine.tick(confirm, [], _atm(24115.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+        ema9 = engine.continuation_detector._ema9
+        confirm = _candle(base_ts + timedelta(minutes=16), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+        signal = engine.tick(confirm, [], _atm(confirm.close), 0.0, [])
         assert signal is not None
         assert signal.setup_type == SetupType.TREND_CONTINUATION
         assert signal.market_context["execution_eligible"] is True
@@ -128,10 +131,13 @@ def test_continuation_state_advances_during_higher_priority_preemption():
     engine.exhaustion_detector.update = MagicMock(return_value=None)
     try:
         t0 = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
-        engine.breakout_detector.update = MagicMock(return_value=_dummy_signal(SetupType.FAILED_BREAKOUT, t0))
+        # Warm 1-bar EMA seed before preempting tick.
+        engine.breakout_detector.update = MagicMock(return_value=None)
+        assert engine.tick(_candle(t0 - timedelta(minutes=1), close=24138.0, vwap=24100.0), [], _atm(24138.0), 0.0, []) is None
 
+        engine.breakout_detector.update = MagicMock(return_value=_dummy_signal(SetupType.FAILED_BREAKOUT, t0))
         with patch.object(engine.continuation_detector, "update", wraps=engine.continuation_detector.update) as upd_spy:
-            out = engine.tick(_candle(t0, close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [], pdh=24200.0, pdl=24000.0)
+            out = engine.tick(_candle(t0, close=24140.0, vwap=24100.0), [], _atm(24140.0), 0.0, [])
 
         assert out is not None
         assert out.setup_type == SetupType.FAILED_BREAKOUT
@@ -319,7 +325,7 @@ async def test_exact_signal_entry_replaces_entry_zone_everywhere(capsys):
     text_msg = alerts.format_signal(sig, spot=25586.20)
     assert "✅ Entry : **25586.20** (Spot Ref)" in text_msg
 
-    tg_msg = telegram_alerts.format_telegram_signal(sig, spot=25586.20, now=t0)
+    tg_msg = telegram_alerts.format_telegram_signal(sig, spot=25586.20)
     assert "✅ <b>Entry:</b> <b>25586.20</b>" in tg_msg
 
     mock_client = AsyncMock()
@@ -339,42 +345,43 @@ async def test_exact_signal_entry_replaces_entry_zone_everywhere(capsys):
 
 
 def test_suppressed_continuation_confirm_preserves_armed_regime_in_cooldown():
-    """Blocked 2-bar resume inside cooldown resets only pullback sub-state, keeping armed trend alive."""
+    """Blocked 1-bar resume inside cooldown resets only pullback sub-state, keeping armed trend alive."""
     settings.apply_profile(NON_EXPIRY_CONFIG)
     engine = AresEngine()
     _disable_unrelated_detectors(engine)
     try:
         base_ts = datetime(2026, 12, 3, 10, 0, tzinfo=IST)
+        assert engine.tick(_candle(base_ts - timedelta(minutes=1), close=24101.5, vwap=24100.0), [], _atm(24101.5), 0.0, []) is None
         for m in range(15):
             ts = base_ts + timedelta(minutes=m)
             px = 24102.0 + m * 0.5
-            assert engine.tick(_candle(ts, close=px, vwap=24100.0), [], _atm(px), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+            assert engine.tick(_candle(ts, close=px, vwap=24100.0), [], _atm(px), 0.0, []) is None
         assert engine.continuation_detector.state.armed is True
 
-        # Start cooldown right as pullback + 2-bar resume completes while still in cooldown
+        # Start cooldown right as pullback + 1-bar resume completes while still in cooldown
         engine.last_signal_time = base_ts + timedelta(minutes=14)
-        pullback = _candle(base_ts + timedelta(minutes=15), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
-        resume_1 = _candle(base_ts + timedelta(minutes=16), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
-        resume_2 = _candle(base_ts + timedelta(minutes=17), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
-        for c in (pullback, resume_1, resume_2):
-            assert engine.tick(c, [], _atm(c.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+        ema15 = engine.continuation_detector._ema15
+        pullback = _candle(base_ts + timedelta(minutes=15), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+        assert engine.tick(pullback, [], _atm(pullback.close), 0.0, []) is None
+        ema9 = engine.continuation_detector._ema9
+        resume_1 = _candle(base_ts + timedelta(minutes=16), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+        assert engine.tick(resume_1, [], _atm(resume_1.close), 0.0, []) is None
 
         state = engine.continuation_detector.state
         assert state is not None
         assert state.armed is True
-        assert state.regime_candles == 15
+        assert state.regime_candles == 16
         assert state.in_pullback is False
         assert state.pullback_candles == 0
-        assert state.resume_pending is False
 
         # Once cooldown clears (10m after 10:14 -> 10:24), next pullback fires immediately without re-arming 15 bars
         t_clear = base_ts + timedelta(minutes=24)
-        pb2 = _candle(t_clear, close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
-        r2_1 = _candle(t_clear + timedelta(minutes=1), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
-        r2_2 = _candle(t_clear + timedelta(minutes=2), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
-        assert engine.tick(pb2, [], _atm(pb2.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
-        assert engine.tick(r2_1, [], _atm(r2_1.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
-        sig = engine.tick(r2_2, [], _atm(r2_2.close), 0.0, [], pdh=24200.0, pdl=24000.0)
+        ema15_2 = engine.continuation_detector._ema15
+        pb2 = _candle(t_clear, close=ema15_2 + 0.5, vwap=24100.0, open_=ema15_2 + 2.0, low=ema15_2 - 1.0)
+        assert engine.tick(pb2, [], _atm(pb2.close), 0.0, []) is None
+        ema9_2 = engine.continuation_detector._ema9
+        r2_1 = _candle(t_clear + timedelta(minutes=1), close=ema9_2 + 6.0, vwap=24100.0, open_=ema15_2, volume=150_000)
+        sig = engine.tick(r2_1, [], _atm(r2_1.close), 0.0, [])
         assert sig is not None
         assert sig.setup_type == SetupType.TREND_CONTINUATION
     finally:
@@ -388,36 +395,80 @@ def test_opening_warmup_uses_observe_and_preserves_continuation_regime_into_0930
     _disable_unrelated_detectors(engine)
     try:
         start = datetime(2026, 12, 8, 9, 15, tzinfo=IST)  # Tuesday expiry
-        # 10 regime + 1 pullback + 2 resume = 13 bars (09:15..09:27 < 09:30 IST)
+        # 1 seed + 10 regime = 11 bars (09:15..09:25 < 09:30 IST), then pullback + 1-bar resume
         bars = [
-            _candle(start + timedelta(minutes=m), close=24102.0 + m * 0.5, vwap=24100.0)
-            for m in range(10)
-        ] + [
-            _candle(start + timedelta(minutes=10), close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0),
-            _candle(start + timedelta(minutes=11), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000),
-            _candle(start + timedelta(minutes=12), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000),
+            _candle(start + timedelta(minutes=m), close=24101.5 + m * 0.5, vwap=24100.0)
+            for m in range(11)
         ]
         with patch.object(engine.continuation_detector, "update", wraps=engine.continuation_detector.update) as upd_spy:
             for c in bars:
-                assert engine.tick(c, [], _atm(c.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
+                assert engine.tick(c, [], _atm(c.close), 0.0, []) is None
+            assert engine.continuation_detector.state.armed is True
+            ema15 = engine.continuation_detector._ema15
+            pb_warm = _candle(start + timedelta(minutes=11), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+            assert engine.tick(pb_warm, [], _atm(pb_warm.close), 0.0, []) is None
+            ema9 = engine.continuation_detector._ema9
+            r_warm = _candle(start + timedelta(minutes=12), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+            assert engine.tick(r_warm, [], _atm(r_warm.close), 0.0, []) is None
         upd_spy.assert_not_called()
 
         state = engine.continuation_detector.state
         assert state is not None
         assert state.armed is True
         assert state.in_pullback is False
-        assert state.resume_pending is False
 
-        # First pullback at 09:30 fires immediately without spending another 10 bars
+        # First pullback at 09:30 fires immediately on 1-bar resume without spending another 10 bars
         t_open = datetime(2026, 12, 8, 9, 30, tzinfo=IST)
-        pb = _candle(t_open, close=24098.0, vwap=24100.0, open_=24104.0, low=24096.0)
-        r1 = _candle(t_open + timedelta(minutes=1), close=24110.0, vwap=24100.0, open_=24099.0, volume=150_000)
-        r2 = _candle(t_open + timedelta(minutes=2), close=24115.0, vwap=24100.0, open_=24108.0, volume=150_000)
-        assert engine.tick(pb, [], _atm(pb.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
-        assert engine.tick(r1, [], _atm(r1.close), 0.0, [], pdh=24200.0, pdl=24000.0) is None
-        sig = engine.tick(r2, [], _atm(r2.close), 0.0, [], pdh=24200.0, pdl=24000.0)
+        ema15_open = engine.continuation_detector._ema15
+        pb = _candle(t_open, close=ema15_open + 0.5, vwap=24100.0, open_=ema15_open + 2.0, low=ema15_open - 1.0)
+        assert engine.tick(pb, [], _atm(pb.close), 0.0, []) is None
+        ema9_open = engine.continuation_detector._ema9
+        r1 = _candle(t_open + timedelta(minutes=1), close=ema9_open + 6.0, vwap=24100.0, open_=ema15_open, volume=150_000)
+        sig = engine.tick(r1, [], _atm(r1.close), 0.0, [])
         assert sig is not None
         assert sig.setup_type == SetupType.TREND_CONTINUATION
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def _drive_bull_continuation_resumption(engine: AresEngine) -> AresSignal | None:
+    t0 = datetime(2026, 12, 3, 9, 15, tzinfo=IST)
+    engine.tick(_candle(t0, close=24109.5, vwap=24100.0), [], _atm(24109.5), 0.0, [])
+    for m in range(1, 16):
+        px = 24110.0 + m * 0.5
+        engine.tick(_candle(t0 + timedelta(minutes=m), close=px, vwap=24100.0), [], _atm(px), 0.0, [])
+    ema15 = engine.continuation_detector._ema15
+    pb = _candle(t0 + timedelta(minutes=16), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+    assert engine.tick(pb, [], _atm(pb.close), 0.0, []) is None
+    ema9 = engine.continuation_detector._ema9
+    confirm = _candle(t0 + timedelta(minutes=17), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+    return engine.tick(confirm, [], _atm(confirm.close), 0.0, [])
+
+
+def test_continuation_leg_lock_rolls_back_on_rr_rejection():
+    """Engine R:R suppression must release continuation leg lock via quota rollback."""
+    settings.apply_profile(replace(NON_EXPIRY_CONFIG, min_rr_ratio=99.0))
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        out = _drive_bull_continuation_resumption(engine)
+        assert out is None
+        assert engine.continuation_detector._leg_traded_bull is False
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_continuation_leg_lock_rolls_back_on_iv_gate_rejection():
+    """Engine IV-gate suppression must release continuation leg lock via quota rollback."""
+    settings.apply_profile(replace(NON_EXPIRY_CONFIG, iv_option_gate_enabled=True))
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        blocked = IVOptionGateResult(allowed=False, reason_code="TEST_IV_BLOCK", summary="blocked")
+        with patch("engine.evaluate_iv_option_gate", return_value=blocked):
+            out = _drive_bull_continuation_resumption(engine)
+        assert out is None
+        assert engine.continuation_detector._leg_traded_bull is False
     finally:
         settings.apply_profile(NON_EXPIRY_CONFIG)
 

@@ -11,6 +11,8 @@ from typesafe_sdk import Choice, Noul, RetryPolicy, Score, TypeSafeClient
 
 from oi_watch_context import CONTEXT_VERSION, _timestamp
 
+from . import PINNED_JEV_MODEL
+
 QUESTION_VERSION = "oi-watch-questions-v1"
 FIELD_NAME = "🧠 JEV Prediction"
 OUTLOOKS = {
@@ -136,7 +138,7 @@ def invoke_watch_jev(state, *, timeout=5.0, dispatch_deadline=None):
         if not isinstance(dispatch_deadline, (int, float)) or not math.isfinite(dispatch_deadline) or dispatch_deadline <= start:
             raise ValueError("watch invocation dispatch window elapsed")
         timeout = min(timeout, dispatch_deadline-start)
-    with TypeSafeClient(model=os.environ.get("TYPESAFE_MODEL", "jev-1.13.0"),
+    with TypeSafeClient(model=os.environ.get("TYPESAFE_MODEL", PINNED_JEV_MODEL),
                         retry=RetryPolicy(max_retries=0), timeout=timeout) as client:
         if dispatch_deadline is not None:
             remaining = dispatch_deadline-time.monotonic()

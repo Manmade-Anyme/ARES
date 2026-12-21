@@ -195,6 +195,17 @@ class TuningConfig:
     # into observation-only alerts or suppressing them outright.
     min_rr_ratio: float = 1.0
 
+    # Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
+    # Evaluates same-strike IV velocity + 1m flip validation + real-time option
+    # delta-capture across all 7 setup types right before signal emission.
+    iv_option_gate_enabled: bool = True
+    iv_gate_vega_bleed_15m_pts: float = -2.5
+    iv_gate_flat_spot_bleed_pts: float = -3.5
+    iv_gate_min_expected_d_ltp: float = 2.0
+    iv_gate_session_high_anchor_ist: str = "09:30"
+    iv_gate_pullback_excess_bleed_pts: float = -2.0
+    iv_gate_late_expiry_override_ist: str = "13:00"
+
     # Cadence for tick-driven exit checks against the WebSocket feed between
     # the 60s REST poll cycles (TASK-173 audit item 18).
     tick_exit_check_interval_seconds: float = 2.0
@@ -213,11 +224,16 @@ class TuningConfig:
     # off-switch (independent of the removed observation gate, TASK-182).
     continuation_enabled: bool = True
     continuation_regime_min_candles: int = 15
-    continuation_pullback_vwap_pts: float = 10.0
     continuation_pullback_max_candles: int = 10
     continuation_resume_volume_ratio: float = 1.2
     continuation_min_score: int = 2
-    continuation_max_vwap_extension_pts: float = 55.0
+    continuation_min_session_efficiency: float = 0.35
+    continuation_chop_er_window: int = 30
+    continuation_min_chop_er: float = 0.15
+    continuation_require_vwap_alignment: bool = True
+    continuation_require_5m_ema_alignment: bool = True
+    continuation_one_trade_per_leg: bool = True
+    continuation_latest_entry_ist: str = "14:15"
 
     # IV-Gated Dynamic Breakout Detector
     iv_breakout_enabled: bool = True
@@ -333,11 +349,16 @@ EXPIRY_CONFIG = TuningConfig(
 
     # Trend Continuation — faster candles on expiry
     continuation_regime_min_candles=10,
-    continuation_pullback_vwap_pts=8.0,
     continuation_pullback_max_candles=8,
 
-    # Option SL — tighter 0DTE noise buffer, no stale-IV surcharge, and 25% premium loss cap
-    option_sl_noise_buffer_pts=2.0,
+    # Option SL & sizing — tighter 0DTE noise buffer, 20% premium loss cap, and lower risk-per-trade
+    risk_per_trade_pct=2.5,
+    option_sl_noise_buffer_pts=1.5,
     option_sl_stale_iv_buffer_pts=0.0,
-    option_sl_max_loss_pct=0.25,
+    option_sl_max_loss_pct=0.20,
+
+    # IV & Option Responsiveness Gate — tighter 0DTE vega/premium bleed thresholds
+    iv_gate_vega_bleed_15m_pts=-2.0,
+    iv_gate_flat_spot_bleed_pts=-2.5,
+    iv_gate_pullback_excess_bleed_pts=-1.75,
 )

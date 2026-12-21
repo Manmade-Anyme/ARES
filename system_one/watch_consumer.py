@@ -24,6 +24,18 @@ from .watch_prediction import FIELD_NAME, format_watch_prediction, invoke_watch_
 logger = logging.getLogger("system_one.watch_consumer")
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 IST = timezone(timedelta(hours=5, minutes=30))
+WATCH_ACTIVE_POLL_SEC = float(os.environ.get("OI_WATCH_ACTIVE_POLL_SEC", "0.5"))
+WATCH_IDLE_POLL_SEC = float(os.environ.get("OI_WATCH_IDLE_POLL_SEC", "2.0"))
+WATCH_OFF_HOURS_POLL_SEC = float(os.environ.get("OI_WATCH_OFF_HOURS_POLL_SEC", "60.0"))
+
+
+def _is_watch_market_hours(now: datetime | None = None) -> bool:
+    """Return True during NSE cash/F&O hours (Mon-Fri 09:00-15:45 IST)."""
+    current = now.astimezone(IST) if now is not None else datetime.now(IST)
+    if current.weekday() >= 5:
+        return False
+    minutes = current.hour * 60 + current.minute
+    return 9 * 60 <= minutes <= 15 * 60 + 45
 
 
 def _rows(client: Any, name: str, params: dict | None = None) -> list[dict]:
@@ -183,7 +195,7 @@ def _watch_loop(stop: Event, client_factory: Callable[[], Any], *, inference: bo
     recovered = False
     poll = "poll_oi_watch_inference" if inference else "poll_oi_watch_delivery"
     while not stop.is_set():
-        delay = 0.5
+        delay = WATCH_IDLE_POLL_SEC if _is_watch_market_hours() else WATCH_OFF_HOURS_POLL_SEC
         try:
             if client is None:
                 client = client_factory()
@@ -195,6 +207,8 @@ def _watch_loop(stop: Event, client_factory: Callable[[], Any], *, inference: bo
                 recovered = True
                 logger.info("Watch %s startup recovery completed", "inference" if inference else "delivery")
             rows = _rows(client, poll)
+            if rows:
+                delay = WATCH_ACTIVE_POLL_SEC
             # Check stop between items. Cancellation recovery still runs after
             # session close; the database gates new watch inference/delivery.
             for row in rows:

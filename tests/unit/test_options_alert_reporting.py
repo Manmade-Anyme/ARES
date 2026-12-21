@@ -101,7 +101,7 @@ async def test_execution_status_never_changes_visible_option_fields(reason, show
         assert await send_discord(signal, 24000)
     fields = {field['name']: field['value'] for field in client.post.call_args.kwargs['json']['embeds'][0]['fields']}
     assert '100.50' in fields['✅ Option Entry']
-    assert fields['🛑 Stop Loss'] == '₹ 95.50'
+    assert fields['🛑 Stop Loss'] == '₹ 95.50 (Floor | Spot: 23990.00)'
     assert '110.00' in fields['🎯 Target 1']
     assert '122.00' in fields['🎯 Target 2']
     assert fields['📐 Sizing'] == f'{lots} Lots ({lots * 65} qty)'
@@ -179,7 +179,7 @@ async def test_valid_discord_bracket_separates_limits_from_spot_levels(show_deta
     assert "LTP: ₹ 100.00" in fields["✅ Option Entry"]
     assert "24018.00" in fields["🎯 Target 1"]
     assert "122.00" in fields["🎯 Target 2"]
-    assert fields["🛑 Stop Loss"] == "₹ 95.50"
+    assert fields["🛑 Stop Loss"] == "₹ 95.50 (Floor | Spot: 23990.00)"
     assert fields["🛑 SL"] == "**23990.00** (Spot Ref)"
     assert '⚡ Order Type' not in fields
     for name in ("📊 Option Greeks", "💰 Risk Budget"):
@@ -367,3 +367,6 @@ async def test_trade_4163_end_to_end_supabase_discord_and_telegram_match_25650_c
 
     tg = telegram_alerts.format_telegram_signal(signal, 25612.30)
     assert '<b>25650 CE</b>' in tg
+    assert f"₹ {signal.bracket.entry_limit:.2f}" in tg
+    assert f"₹ {signal.bracket.catastrophic_opt_sl:.2f}" in tg
+    assert f"T1=₹ {signal.bracket.target_1:.2f} | T2=₹ {signal.bracket.target_2:.2f}" in tg

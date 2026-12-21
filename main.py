@@ -642,6 +642,62 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
             elapsed = max(elapsed + step, monotonic() - start_time)
 
 
+def _pre_market_sleep_seconds(now: datetime, max_step: float = 30.0) -> float:
+    """Sleep up to `max_step` seconds, clamping so wakeup hits 09:15:00 sharp."""
+    if not isinstance(now, datetime_module.datetime):
+        return float(max_step)
+    remaining = (now.replace(hour=9, minute=15, second=0, microsecond=0) - now).total_seconds()
+    return min(float(max_step), max(0.0, remaining))
+
+
+_SAME_MINUTE_RETRY_BACKOFF = (5.0, 10.0, 15.0)
+
+
+def _aligned_poll_delay(
+    now: datetime,
+    poll_interval: float,
+    *,
+    retry_attempt: Optional[int] = None,
+    offset_seconds: float = 1.5,
+) -> float:
+    """Target wall-clock :01.5 past each minute, or bounded same-minute retry when behind."""
+    if not isinstance(now, datetime_module.datetime) or float(poll_interval) < 60.0:
+        return float(poll_interval)
+    minute_start = now.replace(second=0, microsecond=0)
+    next_boundary = minute_start + timedelta(minutes=1, seconds=offset_seconds)
+    until_next = max(0.5, (next_boundary - now).total_seconds())
+    if retry_attempt is not None and now.time() >= time(9, 16):
+        current_target = minute_start + timedelta(seconds=offset_seconds)
+        if now < current_target:
+            return max(0.1, (current_target - now).total_seconds())
+        attempt_idx = int(retry_attempt)
+        if 0 <= attempt_idx < len(_SAME_MINUTE_RETRY_BACKOFF):
+            return min(_SAME_MINUTE_RETRY_BACKOFF[attempt_idx], until_next)
+    return until_next
+
+
+def _cycle_poll_sleep(
+    now: datetime,
+    cycle_start_mono: float,
+    poll_interval: float,
+    retry_attempt: int,
+    *,
+    retrying: bool,
+) -> tuple[float, int]:
+    """Compute wall-clock sleep delay using elapsed monotonic time since cycle start."""
+    if not isinstance(now, datetime_module.datetime):
+        return float(poll_interval), retry_attempt
+    now_after = now + timedelta(seconds=max(0.0, monotonic() - cycle_start_mono))
+    active_retry = retrying and now_after.time() >= time(9, 16)
+    delay = _aligned_poll_delay(
+        now_after,
+        poll_interval,
+        retry_attempt=retry_attempt if active_retry else None,
+    )
+    next_retry = retry_attempt + 1 if (active_retry and int(retry_attempt) < len(_SAME_MINUTE_RETRY_BACKOFF)) else 0
+    return delay, next_retry
+
+
 def _session_now():
     return datetime.now(IST)
 
@@ -1407,6 +1463,7 @@ async def run(shutdown_started=None):
     buffers_full_printed = False
     last_error_msg = None
     last_heartbeat_time = None
+    candle_retry_attempt = 0
     report_sent = {"weekly": False, "monthly": False}
     report_scheduler_task = None
     if _session_now().time() < time(15, 40):
@@ -1417,11 +1474,13 @@ async def run(shutdown_started=None):
     try:
         while True:
             await _retry_option_lifecycle_outbox(position_manager)
+            cycle_start_mono = monotonic()
             now = datetime.now(IST)
             current_time = now.time()
             finalizing = False
             session_closed = False
             final_exit_checked = False
+            cycle_failed = False
             if time(9, 15) <= current_time < time(15, 40):
                 session_activity_date = now.date()
         
@@ -1429,6 +1488,7 @@ async def run(shutdown_started=None):
             if current_time >= time(9, 15) and now.date() != last_vwap_reset_date:
                 price_fetcher.reset_vwap()
                 last_vwap_reset_date = now.date()
+                candle_retry_attempt = 0
                 print(f"{C}[{now.strftime('%H:%M:%S')}] 🔄 VWAP reset for the new session.{RESET}")
             
             # Session gate: only run between 09:15 and 15:40
@@ -1461,7 +1521,7 @@ async def run(shutdown_started=None):
                 if not waiting_printed:
                     print(f"{Y}[{now.strftime('%H:%M:%S')}] ⏸️ Pre-market (09:15 start). Sleeping...{RESET}")
                     waiting_printed = True
-                await asyncio.sleep(30)
+                await asyncio.sleep(_pre_market_sleep_seconds(now))
                 continue
             
             if waiting_printed:
@@ -1469,6 +1529,7 @@ async def run(shutdown_started=None):
                 waiting_printed = False
             
             candle_fetched = False
+            candle_acked = False
             try:
                 await _retry_reference_entries(position_manager)
                 # Fetch latest price candle
@@ -1506,8 +1567,15 @@ async def run(shutdown_started=None):
                         )
                     if _session_now().time() >= time(15, 40):
                         continue
+                    delay, candle_retry_attempt = _cycle_poll_sleep(
+                        now,
+                        cycle_start_mono,
+                        settings.poll_interval_seconds,
+                        candle_retry_attempt,
+                        retrying=True,
+                    )
                     await _sleep_with_tick_exits(
-                        settings.poll_interval_seconds, tick_feed, position_manager,
+                        delay, tick_feed, position_manager,
                         engine, order_dispatcher, respect_close=True, price_fetcher=price_fetcher,
                     )
                     continue
@@ -1598,6 +1666,7 @@ async def run(shutdown_started=None):
                 # Once prerequisites succeed, consume before the stateful engine:
                 # a detector exception can occur after its rolling buffers mutate.
                 price_fetcher.acknowledge_candle(candle)
+                candle_acked = True
                 signal = engine.tick(candle, full_chain, atm, iv_change_pct, levels, pdh, pdl, pdc)
 
                 # Close expired watches before publishing fresh watches, retrying failures.
@@ -1763,6 +1832,7 @@ async def run(shutdown_started=None):
                         getattr(signal, "trade_binding_status", "UNRESOLVED")
                         if signal else "NOT_APPLICABLE"
                     ),
+                    iv_gate_result=engine.latest_iv_gate_result,
                 )
 
                 # Update active trades with new spot price. Candle high/low enable
@@ -1787,6 +1857,7 @@ async def run(shutdown_started=None):
                     last_error_msg = None
                 
             except Exception as e:
+                cycle_failed = True
                 current_error = str(e) or type(e).__name__
                 error_str = current_error.lower()
 
@@ -1841,8 +1912,15 @@ async def run(shutdown_started=None):
                 break
             if session_closed or _session_now().time() >= time(15, 40):
                 continue
+            delay, candle_retry_attempt = _cycle_poll_sleep(
+                now,
+                cycle_start_mono,
+                settings.poll_interval_seconds,
+                candle_retry_attempt,
+                retrying=cycle_failed and not candle_acked,
+            )
             await _sleep_with_tick_exits(
-                settings.poll_interval_seconds, tick_feed, position_manager,
+                delay, tick_feed, position_manager,
                 engine, order_dispatcher, respect_close=True, price_fetcher=price_fetcher,
             )
     finally:

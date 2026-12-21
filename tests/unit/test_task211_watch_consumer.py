@@ -294,6 +294,8 @@ def test_current_run_watch_arriving_after_recovery_is_delivered(monkeypatch):
         delivered.append(row["event_id"])
         stop.set()
 
+    monkeypatch.setattr(worker, "WATCH_IDLE_POLL_SEC", 0.05)
+    monkeypatch.setattr(worker, "WATCH_OFF_HOURS_POLL_SEC", 0.05)
     monkeypatch.setattr(worker, "deliver_watch", deliver)
     threads = worker.start_watch_workers(stop, ArrivingDB)
     for thread in threads:
@@ -326,6 +328,39 @@ def test_workers_own_clients_and_independent_loops(monkeypatch):
     threads=worker.start_watch_workers(stop,factory)
     for thread in threads: thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
+
+
+def test_watch_loop_uses_adaptive_active_idle_and_off_hours_delays(monkeypatch):
+    from datetime import datetime
+
+    # 1. Market-hours check excludes weekends and off-hours
+    assert worker._is_watch_market_hours(datetime(2026, 12, 14, 10, 0, tzinfo=worker.IST)) is True   # Monday 10:00 IST
+    assert worker._is_watch_market_hours(datetime(2026, 12, 13, 10, 0, tzinfo=worker.IST)) is False  # Sunday 10:00 IST
+    assert worker._is_watch_market_hours(datetime(2026, 12, 14, 20, 0, tzinfo=worker.IST)) is False  # Monday 20:00 IST
+
+    # 2. Empty poll uses market-hours idle (5s) vs off-hours (60s), active poll stays 0.5s
+    recorded = []
+    polls = [[watch()], [], []]
+    stop = Event()
+
+    class TimedDB(FakeDB):
+        def rpc(self, name, params=None):
+            if name == "restart_oi_watches":
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data=[]))
+            rows = polls.pop(0) if polls else []
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=rows))
+
+    def fake_wait(delay):
+        recorded.append(delay)
+        if not polls:
+            stop.set()
+        return stop.is_set()
+
+    monkeypatch.setattr(stop, "wait", fake_wait)
+    monkeypatch.setattr(worker, "process_watch_inference", lambda *a: "COMPLETED")
+    monkeypatch.setattr(worker, "_is_watch_market_hours", lambda now=None: len(recorded) < 2)
+    worker._watch_loop(stop, TimedDB, inference=True, producer_run_id=RUN_ID, producer_started_at="2026-10-09T03:45:00+00:00")
+    assert recorded == [worker.WATCH_ACTIVE_POLL_SEC, worker.WATCH_IDLE_POLL_SEC, worker.WATCH_OFF_HOURS_POLL_SEC]
     assert set(clients)=={"jev-watch-inference","jev-watch-delivery"}
     assert len({id(db) for db in clients.values()})==2
     assert len(processed)==2
@@ -353,10 +388,45 @@ def test_stop_after_poll_does_not_dispatch(monkeypatch):
                 if self.polls==1: return SimpleNamespace(data=[])
                 stop.set(); return SimpleNamespace(data=[watch()])
             return SimpleNamespace(execute=execute)
+    monkeypatch.setattr(worker, "WATCH_IDLE_POLL_SEC", 0.05)
+    monkeypatch.setattr(worker, "WATCH_OFF_HOURS_POLL_SEC", 0.05)
     monkeypatch.setattr(worker,"process_watch_inference",lambda *a:pytest.fail("inference"))
     monkeypatch.setattr(worker,"deliver_watch",lambda *a:pytest.fail("delivery"))
     threads=worker.start_watch_workers(stop,StoppingDB)
     for thread in threads: thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
+
+
+def test_watch_loop_uses_adaptive_active_idle_and_off_hours_delays(monkeypatch):
+    from datetime import datetime
+
+    # 1. Market-hours check excludes weekends and off-hours
+    assert worker._is_watch_market_hours(datetime(2026, 12, 14, 10, 0, tzinfo=worker.IST)) is True   # Monday 10:00 IST
+    assert worker._is_watch_market_hours(datetime(2026, 12, 13, 10, 0, tzinfo=worker.IST)) is False  # Sunday 10:00 IST
+    assert worker._is_watch_market_hours(datetime(2026, 12, 14, 20, 0, tzinfo=worker.IST)) is False  # Monday 20:00 IST
+
+    # 2. Empty poll uses market-hours idle (5s) vs off-hours (60s), active poll stays 0.5s
+    recorded = []
+    polls = [[watch()], [], []]
+    stop = Event()
+
+    class TimedDB(FakeDB):
+        def rpc(self, name, params=None):
+            if name == "restart_oi_watches":
+                return SimpleNamespace(execute=lambda: SimpleNamespace(data=[]))
+            rows = polls.pop(0) if polls else []
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=rows))
+
+    def fake_wait(delay):
+        recorded.append(delay)
+        if not polls:
+            stop.set()
+        return stop.is_set()
+
+    monkeypatch.setattr(stop, "wait", fake_wait)
+    monkeypatch.setattr(worker, "process_watch_inference", lambda *a: "COMPLETED")
+    monkeypatch.setattr(worker, "_is_watch_market_hours", lambda now=None: len(recorded) < 2)
+    worker._watch_loop(stop, TimedDB, inference=True, producer_run_id=RUN_ID, producer_started_at="2026-10-09T03:45:00+00:00")
+    assert recorded == [worker.WATCH_ACTIVE_POLL_SEC, worker.WATCH_IDLE_POLL_SEC, worker.WATCH_OFF_HOURS_POLL_SEC]
 
 

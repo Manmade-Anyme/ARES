@@ -1,8 +1,12 @@
 """Shared fetcher package utilities, including the bounded Dhan executor."""
 from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 from typing import Any, Optional
 
 _DHAN_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_DHAN_PACE_LOCK = threading.Lock()
+_DHAN_LAST_REQUEST_AT: Optional[float] = None
 
 
 def get_dhan_executor() -> ThreadPoolExecutor:
@@ -14,6 +18,26 @@ def get_dhan_executor() -> ThreadPoolExecutor:
             thread_name_prefix="ares-dhan",
         )
     return _DHAN_EXECUTOR
+
+
+def note_dhan_request(now_mono: Optional[float] = None) -> None:
+    """Record a Dhan REST call timestamp so subsequent calls can pace cleanly."""
+    global _DHAN_LAST_REQUEST_AT
+    stamp = time.monotonic() if now_mono is None else float(now_mono)
+    with _DHAN_PACE_LOCK:
+        if _DHAN_LAST_REQUEST_AT is None or stamp > _DHAN_LAST_REQUEST_AT:
+            _DHAN_LAST_REQUEST_AT = stamp
+
+
+def remaining_dhan_pace(min_interval: float = 1.05, now_mono: Optional[float] = None) -> float:
+    """Return seconds remaining until `min_interval` has elapsed since the last Dhan call."""
+    if min_interval <= 0:
+        return 0.0
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    with _DHAN_PACE_LOCK:
+        if _DHAN_LAST_REQUEST_AT is None:
+            return 0.0
+        return max(0.0, _DHAN_LAST_REQUEST_AT + min_interval - now)
 
 
 def format_dhan_api_error(

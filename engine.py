@@ -15,6 +15,7 @@ from detectors.exhaustion import ExhaustionDetector
 from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
+from iv_option_gate import ContractHistoryTracker, evaluate_iv_option_gate
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
 
@@ -99,6 +100,13 @@ class AresEngine:
         self.last_signal_time: Optional[datetime] = None
         self._latest_oi_wall_context: Optional[Dict[str, Any]] = None
         self._oi_wall_session_date = None
+        self.iv_option_tracker = ContractHistoryTracker()
+        self._latest_iv_gate_result: Optional[Dict[str, Any]] = None
+
+    @property
+    def latest_iv_gate_result(self) -> Optional[Dict[str, Any]]:
+        """Latest serialized IV & option responsiveness gate outcome for ML audit."""
+        return self._latest_iv_gate_result
 
     @property
     def latest_oi_wall_context(self) -> Optional[Dict[str, Any]]:
@@ -126,6 +134,20 @@ class AresEngine:
         """Keep detector priority aligned with terminal filter decisions."""
         if decision.status in ("CONSUMED", "EXPIRED"):
             self.oi_wall_detector.release_terminal_wall(decision.wall_key)
+
+    def _release_suppressed_detector_quota(self, signal: AresSignal) -> None:
+        """Release detector daily quotas or directional leg locks when an engine gate vetoes emission."""
+        if signal.setup_type == SetupType.IV_GATED_BREAKOUT:
+            self.iv_breakout_detector.fired_today = False
+        elif signal.setup_type in (
+            SetupType.TREND_EXPANSION_RECLAIM,
+            SetupType.TREND_EXPANSION_BREAKOUT,
+        ):
+            self.trend_expansion_detector._trades_today = max(
+                0, self.trend_expansion_detector._trades_today - 1
+            )
+        elif signal.setup_type == SetupType.TREND_CONTINUATION:
+            self.continuation_detector.release_leg_lock(signal.direction)
 
     def _sync_oi_wall_interaction(self, decision: OIWallEntryDecision) -> None:
         """Keep detector priority informed of confirmed filter interaction state."""
@@ -173,6 +195,7 @@ class AresEngine:
         Returns:
             An AresSignal if a detector triggers and cooldown is clear, otherwise None.
         """
+        self._latest_iv_gate_result = None
         candle_date = candle.timestamp.date()
         if self._oi_wall_session_date is None:
             self._oi_wall_session_date = candle_date
@@ -192,6 +215,13 @@ class AresEngine:
                 candle=candle,
                 iv_current=atm.ce.iv if (atm and atm.ce) else None,
                 strike=atm.ce.strike if (atm and atm.ce) else None,
+            )
+        if isinstance(candle, OHLCVCandle):
+            self.iv_option_tracker.observe(
+                timestamp=candle.timestamp,
+                spot=atm.spot_price if atm else candle.close,
+                full_chain=full_chain,
+                atm=atm,
             )
 
         # 2. Cooldown state measured against candle time so historical replays
@@ -412,7 +442,34 @@ class AresEngine:
                     ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_RR")
                     self._release_terminal_oi_wall(ack)
                     self._latest_oi_wall_context = ack.telemetry.to_dict()
+                self._release_suppressed_detector_quota(signal)
                 signal = None
+
+        # 6a. Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
+        if signal and getattr(settings, "iv_option_gate_enabled", True):
+            gate_res = evaluate_iv_option_gate(
+                signal=signal,
+                full_chain=full_chain,
+                atm=atm,
+                tracker=self.iv_option_tracker,
+                config=settings,
+            )
+            self._latest_iv_gate_result = gate_res.to_dict()
+            if not gate_res.allowed:
+                print(
+                    f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) "
+                    f"signal. Reason: [IV_GATE:{gate_res.reason_code}] {gate_res.summary}"
+                )
+                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
+                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_IV_GATE")
+                    self._release_terminal_oi_wall(ack)
+                    self._latest_oi_wall_context = ack.telemetry.to_dict()
+                self._release_suppressed_detector_quota(signal)
+                signal = None
+            else:
+                signal.market_context["iv_option_gate"] = gate_res.to_dict()
+                if gate_res.reason_code in ("IV_SUDDEN_REBOUND_OVERRIDE", "OPTION_RESPONSIVE_OVERRIDE"):
+                    signal.reasons.append(f"IV Gate confirmed ({gate_res.reason_code}): {gate_res.summary}")
 
         # Acknowledge emission for OI wall setup
         if signal and signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":

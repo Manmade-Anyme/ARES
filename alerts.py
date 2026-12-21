@@ -86,7 +86,7 @@ def _option_bracket_fields(signal, *, for_discord=False):
         {"name": "📊 Option Greeks", "value": f"Δ {_number(greeks.delta, '+.3f')} | Γ {_number(greeks.gamma, '.4f')} | Θ {_number(greeks.theta, '.1f')}/day | Vega {_number(greeks.vega)} | IV {_number(greeks.iv, '.1f')}%", "inline": False},
         {"name": "🎯 Target 1", "value": f"₹ {_number(bracket.target_1)} (Spot: {_number(signal.target_1)})", "inline": True},
         {"name": "🎯 Target 2", "value": f"₹ {_number(bracket.target_2)} (Reference | Spot: {_number(signal.target_2)})", "inline": True},
-        {"name": "🛑 Stop Loss", "value": f"₹ {_number(bracket.catastrophic_opt_sl)}" if for_discord else f"Layer 1 (Synthetic Invalidation): Spot {_number(bracket.synthetic_spot_sl)}\nLayer 2 (Broker Emergency Floor): ₹ {_number(bracket.catastrophic_opt_sl)}", "inline": False},
+        {"name": "🛑 Stop Loss", "value": f"₹ {_number(bracket.catastrophic_opt_sl)} (Floor | Spot: {_number(bracket.synthetic_spot_sl)})" if for_discord else f"Layer 1 (Synthetic Invalidation): Spot {_number(bracket.synthetic_spot_sl)}\nLayer 2 (Broker Emergency Floor): ₹ {_number(bracket.catastrophic_opt_sl)}", "inline": False},
         {"name": "📐 Sizing", "value": f"{bracket.lots} Lots ({bracket.lots * lot_size} qty)", "inline": True},
         {"name": "💰 Risk Budget", "value": f"₹{_number(risk, '.0f')} ({_number(risk_pct, '.1f')}% of ₹{_number(capital, '.0f')} | Uncapped Suggestion: {_number(uncapped, '.0f')} lots)", "inline": False},
     ]
@@ -624,6 +624,10 @@ def trade_update_action_text(update_type: str, trade: dict) -> str:
         return "Target 1 Reached! Stop Loss trailed to Entry."
     if update_type in ("T2_HIT", "T2_REACHED"):
         if is_option_atr:
+            if opt_ctx.get("protection_mode") == "ATR":
+                return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). 20% Runner active; ATR Trailing SL retained."
+            if opt_ctx.get("protection_mode") == "T1_FLOOR":
+                return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). Stop Loss moved to T1; 20% Runner active."
             return "Target 2 Reached! Cumulative 80% model-booked (Score: 2). 20% Runner active."
         return "Target 2 Reached! Trade Closed with Full Profit."
     if update_type == "ATR_ACTIVE":
@@ -644,6 +648,8 @@ def trade_update_action_text(update_type: str, trade: dict) -> str:
         return "5-minute close crossed ATR Stop Loss. Runner exit triggered."
     if update_type == "OPTION_SL_FLOOR_HIT":
         if is_option_atr and opt_ctx.get("policy_version") == "option_premium_protection_v2":
+            if opt_ctx.get("premium_stop_source") == "T1_FLOOR" or (opt_ctx.get("exit") or {}).get("stop_source") == "T1_FLOOR":
+                return "T1 Trailing Stop Loss Hit. Final 20% Runner Closed (Score: 2 retained)."
             return "Option SL Floor Hit. Final 20% Runner Closed (Score: 2 retained)."
         return "Option SL Floor Hit on 5-Minute Close. Final 20% Runner Closed (Score: 2 retained)."
     if update_type == "T2_TOUCHED":
@@ -795,6 +801,11 @@ def _option_lifecycle_estimate(trade, spot, update_type, event_time=None):
     )
     if update_type == "T1_HIT":
         text += f"\n🛡️ **SL Status**: Break-Even Spot {_number(trade.get('entry_price'))}; entry premium reference ₹ {_number(entry)}. 50% partial-booking model."
+    elif update_type in ("T2_HIT", "T2_REACHED") and is_versioned:
+        if opt_ctx.get("protection_mode") == "ATR" and opt_ctx.get("locked_option_sl") is not None:
+            text += f"\n🛡️ **SL Status**: ATR Trailing Option SL ₹ {_number(opt_ctx.get('locked_option_sl'))} retained (above T1 ₹ {_number(t1)})."
+        elif opt_ctx.get("protection_mode") == "T1_FLOOR" and opt_ctx.get("locked_option_sl") is not None:
+            text += f"\n🛡️ **SL Status**: Moved to T1 Spot {_number(trade.get('target_1'))}; Option SL ₹ {_number(opt_ctx.get('locked_option_sl'))} (ATR activates above this level)."
     show_blended_pnl = update_type == "STOPPED_OUT_AT_BE" or (
         is_versioned
         and opt_ctx.get("phase") == "CLOSED"
@@ -856,6 +867,9 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
     entry_str = f"**{entry_val}**" if entry_val != "unavailable" else "unavailable"
     sl_val = _number(trade.get("stop_loss"))
     sl_str = f"**{sl_val}**" if sl_val != "unavailable" else "unavailable"
+    # T2_TOUCHED is a non-terminal ATR runner milestone whose DB state stays T1_HIT;
+    # display T2_TOUCHED in the alert status line so it does not contradict Action.
+    display_status = "T2_TOUCHED" if update_type == "T2_TOUCHED" else trade.get("state", "OPEN")
 
     description = f"""
 🕒 **Time**    : {display_time}
@@ -863,7 +877,7 @@ def format_trade_update_payload(trade: dict, spot: float, update_type: str, even
 ⚡ **Action**  : **{action_text}**
 ✅ **Entry**   : {entry_str}
 🛑 **New SL**  : {sl_str}
-⭐ **Status**  : **{trade.get('state', 'OPEN')}**
+⭐ **Status**  : **{display_status}**
 """
     opt_trailing = (trade.get("market_context") or {}).get("option_trailing")
     if update_type in {"ATR_SL_UPDATED", "ATR_SL_HIT"} and not (
