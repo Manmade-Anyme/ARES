@@ -588,7 +588,7 @@ def test_delivery_loop_waits_and_survives_boundary_failures(flow, monkeypatch, c
         flow.rpc_errors['poll_jev_alert_jobs'] = ConnectionError('delivery query offline')
     monkeypatch.setattr(consumer, '_create_supabase_client', client)
     consumer._delivery_loop(stop)
-    assert waits == [30 if closed else consumer.POLL_INTERVAL]
+    assert waits == [30 if closed else consumer.IDLE_POLL_INTERVAL]
     if closed:
         client.assert_not_called()
         flow.db.rpc.assert_not_called()

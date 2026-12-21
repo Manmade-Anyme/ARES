@@ -664,7 +664,7 @@ def test_delivery_loop_caches_supabase_client(mock_trading, mock_recover, mock_c
 @patch('system_one.consumer.time.sleep')
 def test_run_catches_general_exception(mock_sleep, mock_poll, mock_bootstrap, mock_create, mock_logger,
                                       mock_trading, mock_thread):
-    from system_one.consumer import POLL_INTERVAL, run
+    from system_one.consumer import IDLE_POLL_INTERVAL, run
     mock_bootstrap.return_value = {"live_from": "2026-01-01T00:00:00Z", "max_signal_age_seconds": 3600}
     # Exercise the polling exception path at any wall-clock time. Bound sleeps
     # too: a regression into the off-hours branch must fail instead of hang CI.
@@ -685,7 +685,7 @@ def test_run_catches_general_exception(mock_sleep, mock_poll, mock_bootstrap, mo
     from unittest.mock import ANY
     mock_logger.error.assert_any_call("Consumer loop error: %s", ANY)
     assert mock_poll.call_count == 2
-    mock_sleep.assert_called_once_with(POLL_INTERVAL)
+    mock_sleep.assert_called_once_with(IDLE_POLL_INTERVAL)
     mock_thread.return_value.start.assert_called_once()
     mock_thread.return_value.join.assert_called_once_with(timeout=1)
 
@@ -770,3 +770,62 @@ def test_jev_create_supabase_client_configures_http1_on_real_client(monkeypatch)
         assert session.timeout == httpx.Timeout(30.0, connect=10.0)
     finally:
         session.close()
+
+
+def test_trading_session_excludes_weekends():
+    from datetime import datetime
+    from system_one.consumer import IST, _is_trading_session
+
+    assert _is_trading_session(datetime(2026, 12, 14, 10, 0, tzinfo=IST)) is True   # Monday
+    assert _is_trading_session(datetime(2026, 12, 12, 10, 0, tzinfo=IST)) is False  # Saturday
+    assert _is_trading_session(datetime(2026, 12, 13, 10, 0, tzinfo=IST)) is False  # Sunday
+
+
+@patch('system_one.consumer.Thread')
+@patch('system_one.consumer._create_supabase_client')
+@patch('system_one.consumer._bootstrap_consumer_state')
+def test_consumer_run_uses_idle_backoff_and_throttles_recovery(mock_bootstrap, mock_create, mock_thread, monkeypatch):
+    from system_one import consumer as mod
+
+    mock_bootstrap.return_value = {"live_from": "2026-01-01T00:00:00Z", "max_signal_age_seconds": 60}
+    clock = {"t": 100.0}
+    sleeps = []
+
+    def fake_sleep(sec):
+        sleeps.append(sec)
+        clock["t"] += 65.0 if len(sleeps) == 2 else 5.0
+
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(mod.time, "sleep", fake_sleep)
+
+    with patch('system_one.consumer._is_trading_session', return_value=True), \
+         patch('system_one.consumer._expire_stale_jobs') as mock_recover, \
+         patch('system_one.consumer._poll_eligible_signals', side_effect=[[], [], [], KeyboardInterrupt()]):
+        mod.run()
+
+    # Recovery called on iteration 1 (t=100) and iteration 3 (t=170, +70s >= 60s), skipped at t=105
+    assert mock_recover.call_count == 2
+    assert sleeps == [mod.IDLE_POLL_INTERVAL, mod.IDLE_POLL_INTERVAL, mod.IDLE_POLL_INTERVAL]
+
+
+def test_delivery_loop_uses_active_vs_idle_delay(monkeypatch):
+    from threading import Event
+    from system_one import consumer as mod
+
+    delays = []
+    stop = Event()
+    results = [True, False]
+
+    def fake_wait(delay):
+        delays.append(delay)
+        if not results:
+            stop.set()
+        return stop.is_set()
+
+    monkeypatch.setattr(stop, "wait", fake_wait)
+    with patch('system_one.consumer._create_supabase_client', return_value=MagicMock()), \
+         patch('system_one.consumer._is_trading_session', return_value=True), \
+         patch('system_one.consumer._recover_pending_alerts', side_effect=lambda _sb: results.pop(0)):
+        mod._delivery_loop(stop)
+
+    assert delays == [mod.POLL_INTERVAL, mod.IDLE_POLL_INTERVAL]
