@@ -2,6 +2,11 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-21 · Delta and Gamma for initial option stops (`TASK-20261221a`)
+
+- Reused the target pricing helper with a signed adverse spot move. Retained the effective spot distance and linear sizing floor. Beyond the quadratic turning point, fall back to linear loss.
+- Reconstructed signal #763 with a 16-point move, 0.25 spread and 3-point buffer. The stop rises from ₹62.35 to ₹62.65 at a ₹73.35 entry. Tests cover both directions, zero Gamma, extreme Gamma and existing expiry protections.
+
 ## 2026-12-21 · Fix Weekly ML Discord Webhook Multipart Parsing (`TASK-20261221`)
 
 - Following the Supabase migration to `ixpyfgpufufysojmnadm`, Fly.io (`ares-xzy-gq` `v247`) and GitHub Actions (`SUPABASE_URL`, `SUPABASE_KEY` set to `service_role`) were restored and verified live.

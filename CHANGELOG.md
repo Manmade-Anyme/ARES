@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Option stop pricing (`TASK-20261221a`)** — Include Gamma in the adverse premium projection for calls and puts. Keep existing buffers, expiry caps, spot exits and lot-sizing rules.
+
 - **Fix Discord Multipart Payload in Weekly ML Workflow (`TASK-20261221`):**
   - Switched `curl -F "payload_json=$PAYLOAD"` to `--form-string "payload_json=$PAYLOAD"` in `.github/workflows/ml_training.yml` so semicolons in `GATE_REASONS` do not truncate the JSON payload and trigger HTTP `400` (`curl exit 22`) on Discord report delivery.
   - Added a regression assertion in `tests/unit/test_task205_ml_workflow.py`.
