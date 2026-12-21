@@ -325,7 +325,14 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     noise_buffer = float(noise_buffer_base) + (
         float(stale_iv_buffer_pts) if bracket.iv_feed_warning == 'IV_FEED_STALE' else 0.0
     )
-    raw_opt_sl_drop = abs(greeks.delta) * effective_spot_sl_dist + spread + noise_buffer
+    adverse_move = -effective_spot_sl_dist if bullish else effective_spot_sl_dist
+    linear_loss = abs(greeks.delta) * effective_spot_sl_dist
+    # Beyond the quadratic turning point a larger adverse move would predict
+    # a smaller loss. Fall back to the linear estimate outside that range.
+    projected_loss = linear_loss
+    if greeks.gamma * effective_spot_sl_dist <= abs(greeks.delta):
+        projected_loss = -calculate_greek_premium_translation(adverse_move, greeks.delta, greeks.gamma)
+    raw_opt_sl_drop = projected_loss + spread + noise_buffer
     sl_raw = max(0.05, premium - raw_opt_sl_drop)
     projected_targets = [
         premium + calculate_greek_premium_translation(level - spot, greeks.delta, greeks.gamma)
@@ -359,9 +366,9 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
                       spot_entry=signal.trigger_price, spot_target_1=signal.target_1,
                       spot_target_2=signal.target_2, reference_premium=premium,
                       expected_move_straddle=_straddle_expected_move(full_chain, spot, row['expiry_date']))
-    # The theoretical gamma benefit may never enlarge allocation. Include the
+    # Keep linear loss as a sizing floor. Include the
     # entry premium uplift and adverse executable exit spread before sizing.
-    risk_loss = max(abs(greeks.delta) * effective_spot_sl_dist, entry - sl + spread)
+    risk_loss = max(linear_loss, entry - sl + spread)
     projected_t1 = premium + project_option_premium(signal.target_1 - spot, greeks, horizon / 375.0)
     bracket = replace(bracket, risk_loss_pts=risk_loss,
                       projected_target_1=projected_t1 if _finite(projected_t1) else None)
