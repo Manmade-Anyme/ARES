@@ -76,6 +76,8 @@ def test_ml_workflow_structure():
     assert 'rm -f "$METRICS_PATH"' in content
     assert "continue-on-error: true" in content
     assert "active-trading-day" in content
+    # Use --form-string so semicolons in GATE_REASONS do not break curl multipart parsing.
+    assert '--form-string "payload_json=$PAYLOAD"' in content
 
 
 def test_promoted_model_commits_runtime_calibration_evidence():

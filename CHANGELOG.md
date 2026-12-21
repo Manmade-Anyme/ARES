@@ -4,6 +4,10 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Fix Discord Multipart Payload in Weekly ML Workflow (`TASK-20261221`):**
+  - Switched `curl -F "payload_json=$PAYLOAD"` to `--form-string "payload_json=$PAYLOAD"` in `.github/workflows/ml_training.yml` so semicolons in `GATE_REASONS` do not truncate the JSON payload and trigger HTTP `400` (`curl exit 22`) on Discord report delivery.
+  - Added a regression assertion in `tests/unit/test_task205_ml_workflow.py`.
+
 - **Prediction Training and Jev Reliability (`TASK-20261218`):**
   - Fixed candidate calibration reports overwriting the active model's evidence, including rejected and research-only runs. Calibrator training excludes labels unresolved at the held-out boundary.
   - Weekly ML training keeps the existing promotion thresholds, verifies the promoted artifact and record versions before publication, and reports training counts, Brier score and raw probability tiers. Feature retrieval uses 500-row pages.

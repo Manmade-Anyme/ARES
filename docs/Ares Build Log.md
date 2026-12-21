@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-21 · Fix Weekly ML Discord Webhook Multipart Parsing (`TASK-20261221`)
+
+- Following the Supabase migration to `ixpyfgpufufysojmnadm`, Fly.io (`ares-xzy-gq` `v247`) and GitHub Actions (`SUPABASE_URL`, `SUPABASE_KEY` set to `service_role`) were restored and verified live.
+- Dispatched `ml_training.yml` on `staging` (run `50724915760`), which passed in `1m49s` (`v12` unpromoted on Brier `0.2406` / recent `0.2459` vs `<= 0.23` gate). The non-blocking Discord report step failed with HTTP `400` (`curl exit 22`) because `curl -F "payload_json=$PAYLOAD"` treats `;` inside `GATE_REASONS` as a MIME option delimiter.
+- Changed `.github/workflows/ml_training.yml` to use `--form-string "payload_json=$PAYLOAD"` and added a regression assertion in `tests/unit/test_task205_ml_workflow.py`.
+
 ## 2026-12-19 · PR #251 Review Corrections (`TASK-20261218`)
 
 - Restored the archived pre-reset ML dataset from the private GitHub Release, verified that both downloaded CSVs match the local archive, and made requested backups mandatory. The isolated combined run used 29,760 snapshots and 442 eligible resolved trades (333 archived, 109 post-reset).
