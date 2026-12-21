@@ -1139,3 +1139,93 @@ class TestTask20261221bHardenedFilters:
         res_other = evaluate_iv_option_gate(sig, other_chain, None, t_other, EXPIRY_CONFIG)
         assert res_other.allowed is False
         assert res_other.reason_code == "DEEP_SESSION_IV_CRUSH"
+
+    def test_two_pass_reeval_clears_low_delta_capture_on_valid_3m_rebound(self):
+        """prelim_crush=True triggers OPTION_LOW_DELTA_CAPTURE on pass 1, then sustained_3m_flip clears it on pass 2."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "ce_ltp": 90.0}]
+        for _ in range(12):
+            steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "ce_ltp": 60.0})
+        # -3m: spot=25900, iv=14.7, ltp=60.0
+        steps.append({"spot": 25900.0, "ce_iv": 14.7, "pe_iv": 14.7, "ce_ltp": 60.0})
+        # -2m
+        steps.append({"spot": 25905.0, "ce_iv": 15.2, "pe_iv": 15.0, "ce_ltp": 61.0})
+        # -1m: iv=15.4, ltp=61.4
+        steps.append({"spot": 25908.0, "ce_iv": 15.4, "pe_iv": 15.1, "ce_ltp": 61.4})
+        # now: spot=25910 (+10 vs 3m, exp~+4.9, actual=+1.5 -> capture~0.31 < 0.40),
+        #      iv=15.0 (d3=+0.30 >= 0.25, d1=-0.40 <= -0.35), ltp=61.5 (d1_price=+0.10 >= 0.0)
+        steps.append({"spot": 25910.0, "ce_iv": 15.0, "pe_iv": 15.0, "ce_ltp": 61.5})
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "IV_SUDDEN_REBOUND_OVERRIDE"
+        assert res.metrics["iv_rebounding"] is True
+        assert res.metrics["resp_3m"]["capture_ratio"] < 0.40
+
+    def test_high_capture_big_move_not_vetoed_by_sharp_1m_iv_dump(self):
+        """+30 spot (exp +15, actual +12.5 -> capture 0.83 >= 0.75, excess -2.5) with d1_iv=-0.30 passes."""
+        tracker = ContractHistoryTracker()
+        steps = [
+            {"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0},
+            {"spot": 25910.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 104.0},
+            {"spot": 25920.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 108.5},
+            {"spot": 25930.0, "ce_iv": 15.7, "pe_iv": 15.7, "ce_ltp": 112.5},  # d1=-0.30, d1_price=+4.0, capture~0.84
+        ]
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25930.0, ts=ts), chain, atm, tracker, NON_EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "OPTION_RESPONSIVE_OVERRIDE"
+        assert res.metrics["resp_3m"]["excess_d_ltp"] <= -1.0
+        assert res.metrics["strong_option_response"] is True
+
+    def test_detached_orderbook_quote_falls_back_to_ltp(self):
+        from iv_option_gate import _effective_option_price
+        assert _effective_option_price(100.0, bid=20.0, ask=22.0) == pytest.approx(100.0)
+
+    def test_atm_avg_iv_retains_post_0930_peak_beyond_450_polls(self):
+        tracker = ContractHistoryTracker()
+        peak_ts = datetime(2026, 12, 15, 9, 35, tzinfo=IST)
+        tracker.observe(peak_ts, 25900.0, [_chain_row(25900, 25900.0, ce_iv=20.0, pe_iv=20.0)])
+        # Feed 460 sub-minute post-09:30 observations (lower IV)
+        for i in range(1, 461):
+            ts = peak_ts + timedelta(seconds=30 * i)
+            tracker.observe(ts, 25900.0, [_chain_row(25900, 25900.0, ce_iv=16.0, pe_iv=16.0)])
+        check_ts = datetime(2026, 12, 15, 15, 15, tzinfo=IST)
+        assert tracker.session_drop_pct(16.0, timestamp=check_ts) == pytest.approx(-20.0)
+
+    def test_fallback_d1_avg_iv_normalizes_by_elapsed_seconds(self):
+        tracker = ContractHistoryTracker()
+        t0 = BASE_TS
+        tracker.observe(t0, 25900.0, [_chain_row(25900, 25900.0, ce_iv=16.0, pe_iv=16.0, ce_ltp=100.0)], atm=None)
+        ts = t0 + timedelta(seconds=35)
+        # Missing PE quote forces fallback to atm_avg_iv_sample_ago(ts, 1)
+        row = _chain_row(25900, 25900.0, ce_iv=16.35, pe_iv=0.0, ce_ltp=102.0, pe_ltp=0.0)
+        atm = _make_atm(25900.0, strike=25950, ce_iv=16.35, pe_iv=16.35, ce_ltp=102.0, pe_ltp=100.0)
+        tracker.observe(ts, 25900.0, [row], atm=atm)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25900.0, ts=ts), [row], atm, tracker, NON_EXPIRY_CONFIG)
+        assert res.metrics["d1_avg_iv"] == pytest.approx(0.35 / (35.0 / 60.0), abs=0.001)
+
+    def test_malformed_expiry_string_fails_open_to_deep_session_crush(self):
+        late_start = datetime(2026, 12, 15, 13, 0, tzinfo=IST)
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
+        for _ in range(12):
+            steps.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
+        steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})
+        steps.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})
+        steps.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})
+        for idx, step in enumerate(steps):
+            t_i = late_start + timedelta(minutes=idx)
+            row = _chain_row(25900, step["spot"], ce_iv=step["ce_iv"], pe_iv=step["pe_iv"], pe_ltp=step["pe_ltp"], expiry="INVALID-DATE")
+            tracker.observe(t_i, step["spot"], [row], atm=None)
+        final_ts = late_start + timedelta(minutes=len(steps) - 1)
+        # Use ATM fallback where expiry resolves via row? No, pass invalid expiry row via tracker & monkeypatch _resolve_target_contract
+        # so malformed expiry reaches date.fromisoformat(expiry) inside evaluate_iv_option_gate.
+        sig = _make_signal(Direction.BEARISH, spot=25888.0, ts=final_ts)
+        with patch(
+            "iv_option_gate._resolve_target_contract",
+            return_value=("INVALID-DATE", 25900, "PE", 14.4, 66.0, -0.50, 4.0, 25888.0, -50.0),
+        ):
+            res = evaluate_iv_option_gate(sig, [], None, tracker, EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.reason_code == "DEEP_SESSION_IV_CRUSH"

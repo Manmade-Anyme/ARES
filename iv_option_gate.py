@@ -35,6 +35,8 @@ FLAT_SPOT_BLEED_PCT = -0.06
 FLAT_SPOT_IV_DROP_5M = -0.20
 STRIKE_BAND_PTS = 300.0
 HISTORY_MAXLEN = 45
+# shortcut: 1500 slots (~3.9x a 385-bar 1m IST session) keeps full post-anchor history without evicting 09:30 peaks
+ATM_AVG_IV_MAXLEN = 1500
 SAMPLE_TOLERANCE_SECONDS = 45
 
 
@@ -99,8 +101,11 @@ def _effective_option_price(
     ask_val = _safe_float(ask)
     if bid_val is not None and ask_val is not None and 0.0 < bid_val <= ask_val:
         max_spread = max(5.0, 0.15 * ltp_val) if ltp_val is not None else 5.0
-        if (ask_val - bid_val) <= max_spread:
-            return 0.5 * (bid_val + ask_val)
+        mid = 0.5 * (bid_val + ask_val)
+        if (ask_val - bid_val) <= max_spread and (
+            ltp_val is None or abs(mid - ltp_val) <= max_spread
+        ):
+            return mid
     return ltp_val
 
 
@@ -183,7 +188,7 @@ class ContractHistoryTracker:
     def __init__(self) -> None:
         self._session_date: Optional[date] = None
         self._contracts: dict[tuple[str, int, str], deque[ContractSnapshot]] = {}
-        self._atm_avg_iv: deque[tuple[datetime, float]] = deque(maxlen=400)
+        self._atm_avg_iv: deque[tuple[datetime, float]] = deque(maxlen=ATM_AVG_IV_MAXLEN)
         self._session_high_avg_iv: Optional[float] = None
 
     def reset_session(self, session_date: Optional[date]) -> None:
@@ -345,6 +350,17 @@ class ContractHistoryTracker:
             buf or (), timestamp, minutes, tolerance_seconds, lambda snap: snap.timestamp
         )
 
+    def atm_avg_iv_sample_ago(
+        self,
+        timestamp: datetime,
+        minutes: int = 1,
+        tolerance_seconds: int = SAMPLE_TOLERANCE_SECONDS,
+    ) -> Optional[tuple[datetime, float]]:
+        """Return closest strictly prior `(sample_ts, avg_iv)` near `minutes` ago."""
+        return _closest_prior(
+            self._atm_avg_iv, timestamp, minutes, tolerance_seconds, lambda item: item[0]
+        )
+
     def atm_avg_iv_ago(
         self,
         timestamp: datetime,
@@ -352,9 +368,7 @@ class ContractHistoryTracker:
         tolerance_seconds: int = SAMPLE_TOLERANCE_SECONDS,
     ) -> Optional[float]:
         """Return closest strictly prior ATM average IV near `minutes` ago."""
-        hit = _closest_prior(
-            self._atm_avg_iv, timestamp, minutes, tolerance_seconds, lambda item: item[0]
-        )
+        hit = self.atm_avg_iv_sample_ago(timestamp, minutes, tolerance_seconds)
         return hit[1] if hit is not None else None
 
     def smoothed_iv_drift_15m(
@@ -557,7 +571,7 @@ def _evaluate_pillar_2_responsiveness(
     delta_now: Optional[float],
     theta_now: Optional[float],
     ts: datetime,
-    s1: Optional[ContractSnapshot],
+    d1_price: Optional[float],
     s3: Optional[ContractSnapshot],
     s5: Optional[ContractSnapshot],
     d1_iv: Optional[float],
@@ -640,6 +654,13 @@ def _evaluate_pillar_2_responsiveness(
                 and excess_d_ltp <= -1.0
                 and d1_iv is not None
                 and d1_iv <= -0.25
+                and (capture_ratio is None or capture_ratio < RESPONSIVE_OVERRIDE_CAPTURE_RATIO)
+                and (
+                    iv_crushing
+                    or d3_iv is None
+                    or d3_iv <= 0.0
+                    or (d1_price is not None and d1_price < 0.0)
+                )
             ):
                 veto_code = "OPTION_LOW_DELTA_CAPTURE"
                 veto_summary = (
@@ -772,12 +793,14 @@ def evaluate_iv_option_gate(
         )
         d1_avg_iv = raw_d1_avg / (dt_pair_1 / 60.0) if dt_pair_1 > 0.0 else raw_d1_avg
     else:
-        prev_1m_avg = tracker.atm_avg_iv_ago(ts, 1)
-        d1_avg_iv = (
-            (current_avg_iv - prev_1m_avg)
-            if (current_avg_iv is not None and prev_1m_avg is not None)
-            else None
-        )
+        prev_avg_sample = tracker.atm_avg_iv_sample_ago(ts, 1)
+        if current_avg_iv is not None and prev_avg_sample is not None:
+            prev_ts, prev_1m_avg = prev_avg_sample
+            raw_d1_avg = current_avg_iv - prev_1m_avg
+            dt_avg_1 = (ts - prev_ts).total_seconds()
+            d1_avg_iv = raw_d1_avg / (dt_avg_1 / 60.0) if dt_avg_1 > 0.0 else raw_d1_avg
+        else:
+            d1_avg_iv = None
 
     if all(v is None for v in (d1_iv, d3_iv, d5_iv, tr15_iv)):
         return IVOptionGateResult(
@@ -833,22 +856,25 @@ def evaluate_iv_option_gate(
     crush_candidate = sustained_bleed or deep_session_crush or fake_single_side_flip or acute_iv_crush
     prelim_crush = (not genuine_1m_flip) and crush_candidate
 
+    p2_kwargs: dict[str, Any] = {
+        "option_type": opt_type,
+        "spot_now": spot_now,
+        "ltp_now": ltp_now,
+        "delta_now": delta_now,
+        "theta_now": theta_now,
+        "ts": ts,
+        "d1_price": d1_price,
+        "s3": s3,
+        "s5": s5,
+        "d1_iv": d1_iv,
+        "d3_iv": d3_iv,
+        "d5_iv": d5_iv,
+        "tr15_iv": tr15_iv,
+        "config": config,
+    }
     p2_code, p2_summary, strong_response, resp_metrics = _evaluate_pillar_2_responsiveness(
-        option_type=opt_type,
-        spot_now=spot_now,
-        ltp_now=ltp_now,
-        delta_now=delta_now,
-        theta_now=theta_now,
-        ts=ts,
-        s1=s1,
-        s3=s3,
-        s5=s5,
-        d1_iv=d1_iv,
-        d3_iv=d3_iv,
-        d5_iv=d5_iv,
-        tr15_iv=tr15_iv,
+        **p2_kwargs,
         iv_crushing=prelim_crush,
-        config=config,
     )
 
     sustained_3m_flip = (
@@ -866,21 +892,8 @@ def evaluate_iv_option_gate(
     iv_crushing = (not iv_rebounding) and crush_candidate
     if not iv_crushing and prelim_crush and p2_code == "OPTION_LOW_DELTA_CAPTURE":
         p2_code, p2_summary, strong_response, resp_metrics = _evaluate_pillar_2_responsiveness(
-            option_type=opt_type,
-            spot_now=spot_now,
-            ltp_now=ltp_now,
-            delta_now=delta_now,
-            theta_now=theta_now,
-            ts=ts,
-            s1=s1,
-            s3=s3,
-            s5=s5,
-            d1_iv=d1_iv,
-            d3_iv=d3_iv,
-            d5_iv=d5_iv,
-            tr15_iv=tr15_iv,
+            **p2_kwargs,
             iv_crushing=False,
-            config=config,
         )
 
     metrics: dict[str, Any] = {
