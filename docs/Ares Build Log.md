@@ -2,6 +2,10 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-22 · Quote cleanup (TASK-20261222-log-usage)
+
+ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.
+
 ## 2026-12-21 · Harden IV Crush & Option Responsiveness Filters (`TASK-20261221b`)
 
 - Upgraded `config_profiles.py`, `iv_option_gate.py`, `options_math.py`, `detectors/iv_breakout.py`, and `detectors/trend_expansion.py` to harden real-time IV velocity and option responsiveness checks based on the 90-day empirical audit (292 trades / 66 sessions + 29 live post-Dec-15 gate events).

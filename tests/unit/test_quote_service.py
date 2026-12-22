@@ -736,6 +736,28 @@ class TestQuotePersistenceService:
         assert svc._clear_option_pending is True
 
     @pytest.mark.asyncio
+    async def test_empty_reconciliation_deletes_only_on_startup_and_transition(self):
+        client = MagicMock()
+        table = client.table.return_value
+        svc = QuotePersistenceService(supabase_client=client, throttle_seconds=0.0)
+        assert svc.reconcile_selected_contract(None)
+        await svc.flush()
+        for price in (23300.0, 23301.0, 23302.0):
+            assert not svc.reconcile_selected_contract(None)
+            svc.record_spot_quote(price, "2026-11-02T05:00:00Z")
+            assert await svc.flush()
+        assert table.upsert.call_count == 3
+        table.delete.assert_called_once()
+
+        contract = {"expiry": "2026-11-05", "strike": 23300, "option_type": "CE", "security_id": "53940"}
+        svc.record_option_quote(contract, 125.0, "2026-11-02T05:00:00Z")
+        await svc.flush()
+        assert svc.reconcile_selected_contract(None)
+        await svc.flush()
+        assert not svc.reconcile_selected_contract(None)
+        assert table.delete.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_reconcile_selected_contract_deletes_unknown_persisted_quote_once(self):
         """Startup removes a persisted old selection until a quote for the restored contract arrives."""
         old_row = {
