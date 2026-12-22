@@ -50,6 +50,17 @@ class PendingOIWallPullback:
     candles_elapsed: int = 0
 
 
+def _overextended_on_stale_wall(bias: OIWallBias, candle: OHLCVCandle) -> bool:
+    vwap = getattr(candle, "vwap", None)
+    if not isinstance(vwap, (int, float)) or isinstance(vwap, bool) or vwap <= 0:
+        return False
+    extension = vwap - candle.close if bias.direction == Direction.BEARISH else candle.close - vwap
+    return (
+        extension > settings.oi_wall_max_favorable_vwap_extension_pts
+        and (bias.wall_oi_change_pct or 0.0) < settings.oi_wall_stale_oi_change_floor_pct
+    )
+
+
 def is_extended_oi_wall_entry(
     candidate_spot: float,
     wall_strike: float,
@@ -75,7 +86,13 @@ def _directional_efficiency_and_move(
     needed = max(2, int(er_window)) + 1
     if not candles or len(candles) < needed:
         return False, None, None, "insufficient_candle_history"
-    window_closes = [float(c.close) for c in candles[-needed:]]
+    window = candles[-needed:]
+    times = [_normalize_ist_timestamp(c.timestamp) for c in window]
+    if times[0].date() != times[-1].date() or any(
+        b - a != timedelta(minutes=1) for a, b in zip(times, times[1:])
+    ):
+        return False, None, None, "non_contiguous_momentum_history"
+    window_closes = [float(c.close) for c in window]
     path = sum(abs(window_closes[i] - window_closes[i - 1]) for i in range(1, len(window_closes)))
     if not isfinite(path) or path <= 0.0:
         return False, None, None, "flat_price_path"
@@ -306,29 +323,22 @@ class OIWallEntryFilter:
         bias: OIWallBias,
         candle: OHLCVCandle,
         reason: str,
-        *,
-        release_for_fresh_setup: bool,
     ) -> OIWallEntryDecision:
-        """Expire an active pullback wait and optionally release the wall for a fresh setup."""
+        """Expire the pending episode and require a fresh setup on this wall."""
         pending = self._pending_pullback
         bars = pending.candles_elapsed if pending is not None else 0
         logger.info(
-            "OI_WALL_PULLBACK_EXPIRED wall=%s bars=%d reason=%s released=%s",
-            bias.wall_key, bars, reason, release_for_fresh_setup,
+            "OI_WALL_PULLBACK_EXPIRED wall=%s bars=%d reason=%s",
+            bias.wall_key, bars, reason,
         )
         self._cancel_delivered_watch(reason, candle)
         telemetry = self._build_telemetry(
             bias, entry_status="EXPIRED", filter_state="EXPIRED",
             candle=candle, rejection_reason=reason,
         )
-        if release_for_fresh_setup:
-            self._reset_candidate()
-            self.current_wall_key = None
-            self._expired_pullback_guard = (bias.wall_key, _normalize_ist_timestamp(candle.timestamp))
-        else:
-            self._pending_pullback = None
-            self.state = "EXPIRED"
-            self.rejection_reason = reason
+        self._reset_candidate()
+        self.current_wall_key = None
+        self._expired_pullback_guard = (bias.wall_key, _normalize_ist_timestamp(candle.timestamp))
         return OIWallEntryDecision(
             status="EXPIRED",
             wall_key=bias.wall_key,
@@ -598,6 +608,7 @@ class OIWallEntryFilter:
         contract_key: Optional[Tuple[str, int, str]] = None,
         option_premium: Optional[float] = None,
         option_entry_limit: Optional[float] = None,
+        in_cooldown: bool = False,
     ) -> OIWallEntryDecision:
         self.latest_watchlist_event = None
         self.latest_expired_decision = None
@@ -797,6 +808,10 @@ class OIWallEntryFilter:
 
         # Evaluate an active extended-entry pullback wait before normal RETEST_READY logic.
         if self.state == "PENDING_PULLBACK" and self._pending_pullback is not None:
+            if in_cooldown:
+                return self._expire_pending_pullback(
+                    bias, candle, "Signal cooldown during pullback wait",
+                )
             pending = self._pending_pullback
             if (
                 pending.contract_key is not None
@@ -806,7 +821,6 @@ class OIWallEntryFilter:
                 return self._expire_pending_pullback(
                     bias, candle,
                     "Selected option contract changed during pullback wait",
-                    release_for_fresh_setup=True,
                 )
 
             candle_ts = _normalize_ist_timestamp(candle.timestamp)
@@ -828,7 +842,6 @@ class OIWallEntryFilter:
                 return self._expire_pending_pullback(
                     bias, candle,
                     f"Adaptive pullback absolute deadline expired ({pending.max_candles}m)",
-                    release_for_fresh_setup=True,
                 )
 
             elapsed = pending.candles_elapsed + 1
@@ -857,15 +870,6 @@ class OIWallEntryFilter:
                 and pending.original_entry_limit is not None
                 and curr_limit < pending.original_entry_limit
             )
-            vwap = getattr(candle, "vwap", None)
-            max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
-            stale_oi_floor = settings.oi_wall_stale_oi_change_floor_pct
-            oi_change_pct = bias.wall_oi_change_pct if bias.wall_oi_change_pct is not None else 0.0
-            overextended_vwap = False
-            if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
-                vwap_ext = (vwap - candle.close) if is_bearish else (candle.close - vwap)
-                if vwap_ext > max_vwap_ext and oi_change_pct < stale_oi_floor:
-                    overextended_vwap = True
             within_retest_cap = abs(candle.close - strike) <= settings.oi_wall_retest_distance_pts
 
             if (
@@ -874,7 +878,7 @@ class OIWallEntryFilter:
                 and defended
                 and rejected
                 and cheaper_premium
-                and not overextended_vwap
+                and not _overextended_on_stale_wall(bias, candle)
                 and within_retest_cap
             ):
                 logger.info(
@@ -903,7 +907,6 @@ class OIWallEntryFilter:
                 return self._expire_pending_pullback(
                     bias, candle,
                     f"Adaptive pullback window expired ({pending.max_candles} candles)",
-                    release_for_fresh_setup=True,
                 )
 
             telemetry = self._build_telemetry(
@@ -976,17 +979,7 @@ class OIWallEntryFilter:
                 rejected = (candle.close < candle.open) if is_bearish else (candle.close > candle.open)
                 
                 if retested and defended and rejected:
-                    vwap = getattr(candle, "vwap", None)
-                    max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
-                    stale_oi_floor = settings.oi_wall_stale_oi_change_floor_pct
-                    oi_change_pct = bias.wall_oi_change_pct if bias.wall_oi_change_pct is not None else 0.0
-                    overextended_vwap = False
-                    if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
-                        vwap_ext = (vwap - candle.close) if is_bearish else (candle.close - vwap)
-                        if vwap_ext > max_vwap_ext and oi_change_pct < stale_oi_floor:
-                            overextended_vwap = True
-
-                    if overextended_vwap:
+                    if _overextended_on_stale_wall(bias, candle):
                         too_far_reason = "Overextended beyond VWAP on stale wall"
                     elif abs(candle.close - strike) > retest_dist:
                         # Do not chase: keep the watch armed for a closer retest.

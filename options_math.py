@@ -266,6 +266,15 @@ def _expected_move_diagnostics(signal: AresSignal, full_chain: list) -> dict:
     return {'expected_move_straddle': straddle, 'expected_move_iv': iv_move, 'iv_feed_warning': warning}
 
 
+def _chain_spot_stale(spot, trigger, stop, target, bullish: bool) -> bool:
+    """Reject drift halfway to either SL or T1, including the exact boundary."""
+    if not _finite(spot) or spot <= 0:
+        return True
+    price, entry, sl, t1 = (Decimal(str(v)) for v in (spot, trigger, stop, target))
+    adverse = entry - price if bullish else price - entry
+    return 2 * adverse >= abs(entry - sl) or -2 * adverse >= abs(t1 - entry)
+
+
 def _calculate_entry_limit(premium: float, ask: Optional[float], buffer: float) -> Optional[float]:
     """Compute tick-floored buy entry limit matching build_option_bracket."""
     entry_raw = min(ask, premium + buffer) if ask is not None else premium + buffer
@@ -317,15 +326,8 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     geometry = (signal.stop_loss < signal.trigger_price < signal.target_1 < signal.target_2
                 if bullish else signal.stop_loss > signal.trigger_price > signal.target_1 > signal.target_2)
     spot_sl_dist = abs(signal.trigger_price - signal.stop_loss)
-    if geometry:
-        d_spot, d_trig = Decimal(str(spot)), Decimal(str(signal.trigger_price))
-        d_adverse = (d_trig - d_spot) if bullish else (d_spot - d_trig)
-        d_sl_dist = abs(d_trig - Decimal(str(signal.stop_loss)))
-        d_t1_dist = abs(Decimal(str(signal.target_1)) - d_trig)
-        # Reject stale chains whether spot drifted halfway toward SL or halfway toward T1.
-        if ((d_sl_dist > 0 and d_adverse >= Decimal('0.5') * d_sl_dist)
-                or (d_t1_dist > 0 and -d_adverse >= Decimal('0.5') * d_t1_dist)):
-            return replace(bracket, rejection_reason='INVALID_BRACKET_STALE_SPOT')
+    if geometry and _chain_spot_stale(spot, signal.trigger_price, signal.stop_loss, signal.target_1, bullish):
+        return replace(bracket, rejection_reason='INVALID_BRACKET_STALE_SPOT')
     side = option_type.lower()
     ask, bid = row.get(f'{side}_ask'), row.get(f'{side}_bid')
     # A missing ask can use the documented LTP cap, but a crossed or malformed

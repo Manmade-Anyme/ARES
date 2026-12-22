@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- OI wall pullbacks now expire during a competing signal’s cooldown. Momentum overrides require consecutive one-minute candles, and adaptive entries reject option-chain spot drift at the sizing thresholds. The global R:R and IV gates still apply at the final entry.
+
 - OI wall entries now wait for a pullback when an intermediate strike is missing from the option chain, even if a distant support or resistance level is known.
 
 - **OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`):**

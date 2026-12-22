@@ -4,6 +4,8 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## 2026-12-22 · OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`)
 
+- PR #263 follow-up cancels a pending setup before cooldown suppression can return it to retest-ready state. Momentum history must be consecutive within the same IST session. Shared sizing checks reject stale chain spots before adaptive entry, including the exact halfway-to-SL and halfway-to-T1 boundaries. A fresh quote can still confirm within the original window when a valid original reference exists.
+- Both retest paths use one VWAP and stale-OI guard. Removed the unused expiry switch. Regression tests cover gaps, duplicate bars, cooldown, quote drift and the global IV veto after pullback. No IV thresholds or override rules changed.
 - PR #263 checks every configured strike strictly between spot and the minimum continuation distance. Bullish and bearish regression tests confirm that an omitted strike blocks immediate entry while explicitly reported zero OI counts as observed.
 
 - Implemented adaptive entry gating immediately after `OI_WALL_REJECTION` qualification and before signal emission (`config_profiles.py`, `detectors/oi_wall_entry.py`, `engine.py`).

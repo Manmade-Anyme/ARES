@@ -21,7 +21,7 @@ from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from iv_option_gate import ContractHistoryTracker, evaluate_iv_option_gate
-from options_math import _calculate_entry_limit, _select_contract
+from options_math import _calculate_entry_limit, _chain_spot_stale, _select_contract
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
 logger = logging.getLogger(__name__)
@@ -281,6 +281,7 @@ class AresEngine:
                     "contract_key": pb_contract_key,
                     "option_premium": pb_option_premium,
                     "option_entry_limit": pb_option_entry_limit,
+                    "in_cooldown": in_cooldown,
                 }
                 if self.oi_wall_filter.state == "PENDING_PULLBACK"
                 else {}
@@ -400,22 +401,23 @@ class AresEngine:
                     levels=levels,
                     config=settings,
                 )
-                if cont.allowed:
+                c_key, c_prem, c_limit = self._resolve_oi_wall_contract_quote(
+                    oi_wall_decision.bias.direction, cand_spot, candle.timestamp, full_chain,
+                )
+                if cont.allowed and c_limit is not None:
                     logger.info(
                         "OI_WALL_ENTRY_MOMENTUM_OVERRIDE wall=%s spot=%.2f dist=%.2f body=%.2f metrics=%s",
                         oi_wall_decision.wall_key, cand_spot, wall_dist, candle_body, cont.metrics,
                     )
                 else:
-                    c_key, c_prem, c_limit = self._resolve_oi_wall_contract_quote(
-                        oi_wall_decision.bias.direction, cand_spot, candle.timestamp, full_chain,
-                    )
                     ack = self.oi_wall_filter.enter_pending_pullback(
                         oi_wall_decision,
                         candle,
                         contract_key=c_key,
                         option_premium=c_prem,
                         option_entry_limit=c_limit,
-                        reason=f"Extended entry awaiting pullback ({cont.reason})",
+                        reason=(f"Extended entry awaiting pullback ({cont.reason})" if c_limit is not None
+                                else "Extended entry missing fresh option quote"),
                     )
                     self._latest_oi_wall_context = ack.telemetry.to_dict()
                     oi_wall_decision = ack
@@ -615,13 +617,24 @@ class AresEngine:
         expiry = str(row.get("expiry_date") or "").strip()
         if not expiry:
             return None, None, None
+        key = (expiry, int(strike), str(opt_type).upper())
+        levels = settings.per_type_levels.get(SetupType.OI_WALL_REJECTION.value)
+        if levels is None:
+            return key, None, None
+        bullish = direction == Direction.BULLISH
+        sign = 1 if bullish else -1
+        if _chain_spot_stale(
+            row.get("underlying_spot"), spot, spot - sign * levels.stop_pts,
+            spot + sign * levels.target_1_pts, bullish,
+        ):
+            return key, None, None
         side = str(opt_type).lower()
         entry_limit = _calculate_entry_limit(
             float(ref_premium), row.get(f"{side}_ask"), float(settings.options_slippage_buffer_pts),
         )
         if entry_limit is None:
             return None, None, None
-        return (expiry, int(strike), str(opt_type).upper()), float(ref_premium), float(entry_limit)
+        return key, float(ref_premium), float(entry_limit)
 
     def _warm_detectors_without_signal(
         self,

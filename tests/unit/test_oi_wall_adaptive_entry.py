@@ -592,8 +592,7 @@ def test_engine_signal_5825_reproduction_waits_then_expires_on_breach():
     assert engine.oi_wall_filter.pending_pullback is None
 
 
-def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
-    """After pullback wait, entry uses fresh spot price, fresh timestamp, fresh SL/T1/T2, and emits once."""
+def _pending_engine():
     engine = AresEngine()
     t0 = datetime(2026, 12, 22, 9, 40)
     def chain(spot, pe_ltp):
@@ -622,6 +621,66 @@ def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
     assert engine.tick(c_q, chain(25432.0, 60.0), _atm(25432.0, pe_ltp=60.0), 0.0, levels) is None
     assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
 
+    return engine, t_q, chain, levels
+
+
+def test_cooldown_cancels_pullback_and_requires_new_interaction():
+    engine, t_q, chain, levels = _pending_engine()
+    engine.last_signal_time = t_q  # Competing setup emitted at qualification.
+    t = t_q + timedelta(minutes=1)
+    assert engine.tick(_candle(t, 25444, 25445, 25441, 25442), chain(25442, 55),
+                       _atm(25442, pe_ltp=55), 0, levels) is None
+    assert engine.oi_wall_filter.pending_pullback is None
+    assert engine.oi_wall_filter.initial_interaction_timestamp is None
+    t = t_q + timedelta(minutes=settings.signal_cooldown_minutes)
+    assert engine.tick(_candle(t, 25441, 25445, 25435, 25436), chain(25436, 61),
+                       _atm(25436, pe_ltp=61), 0, levels) is None
+
+
+@pytest.mark.parametrize("drift", [8, 9, -12.5])
+def test_stale_pullback_does_not_consume_wall(drift):
+    engine, t_q, chain, levels = _pending_engine()
+    for minute, offset in [(1, drift), (2, 0)]:
+        t = t_q + timedelta(minutes=minute)
+        sig = engine.tick(_candle(t, 25444, 25445, 25441, 25442), chain(25442 + offset, 55),
+                          _atm(25442, pe_ltp=55), 0, levels)
+        if minute == 1:
+            assert sig is None
+            assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
+            assert engine.last_signal_time is None
+        else:
+            assert sig and sig.timestamp == t
+
+
+@pytest.mark.parametrize("drift,valid", [(-8, False), (12.5, False), (-7.95, True), (12.45, True)])
+def test_bullish_quote_uses_same_half_sl_and_t1_boundaries_as_sizing(drift, valid):
+    engine = AresEngine()
+    key, price, limit = engine._resolve_oi_wall_contract_quote(
+        Direction.BULLISH, 25450, datetime(2026, 12, 22, 10),
+        [_chain_row(25450, spot=25450 + drift)],
+    )
+    assert key == ("2026-12-29", 25450, "CE")
+    assert (price is not None) == valid
+    assert (limit is not None) == valid
+
+
+def test_pullback_still_requires_global_iv_approval(monkeypatch):
+    from unittest.mock import Mock
+    engine, t_q, chain, levels = _pending_engine()
+    gate = Mock(return_value=Mock(allowed=False, reason_code="ACUTE_IV_CRUSH"))
+    monkeypatch.setattr("engine.evaluate_iv_option_gate", gate)
+    t = t_q + timedelta(minutes=1)
+    assert engine.tick(_candle(t, 25444, 25445, 25441, 25442), chain(25442, 55),
+                       _atm(25442, pe_ltp=55), 0, levels) is None
+    gate.assert_called_once()
+    assert gate.call_args.kwargs["signal"].timestamp == t
+    assert gate.call_args.kwargs["signal"].stop_loss == 25458
+    assert not engine.oi_wall_filter.consumed_wall_keys
+    assert engine.last_signal_time is None
+
+
+def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
+    engine, t_q, chain, levels = _pending_engine()
     # Pullback bar 1: close >= 25441.0 (25442.0), rejects bearish, cheaper LTP + entry limit (55.0 < 60.0)
     t_pb = t_q + timedelta(minutes=1)
     c_pb = _candle(t_pb, 25444.0, 25445.0, 25441.5, 25442.0)
@@ -638,7 +697,8 @@ def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
     assert engine.tick(_candle(t_next, 25442.0, 25445.0, 25438.0, 25439.0), chain(25439.0, 56.0), _atm(25439.0, pe_ltp=56.0), 0.0, levels) is None
 
 
-def test_engine_momentum_override_allows_immediate_extended_entry():
+@pytest.mark.parametrize("shift,drift", [(0, 0), (-9, 0), (1, 0), (-1440, 0), (0, 9)])
+def test_engine_momentum_override_allows_immediate_extended_entry(shift, drift):
     """Extended entry emits immediately when momentum, responsiveness, and structural room all pass."""
     engine = AresEngine()
     t0 = datetime(2026, 12, 22, 10, 0)
@@ -672,7 +732,13 @@ def test_engine_momentum_override_allows_immediate_extended_entry():
     ]
     last_sig = None
     for m, o, h, lo, c, ltp in seq:
-        last_sig = engine.tick(_candle(t0 + timedelta(minutes=m), o, h, lo, c), chain(c, ltp), _atm(c, pe_ltp=ltp), 0.0, levels)
+        timestamp = t0 + timedelta(minutes=m + (shift if m < 2 else 0))
+        rows = chain(c + (drift if m == 5 else 0), ltp)
+        last_sig = engine.tick(_candle(timestamp, o, h, lo, c), rows, _atm(c, pe_ltp=ltp), 0.0, levels)
+    if shift or drift:
+        assert last_sig is None
+        assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
+        return
     assert last_sig is not None
     assert last_sig.setup_type == SetupType.OI_WALL_REJECTION
     assert last_sig.trigger_price == 25431.0
