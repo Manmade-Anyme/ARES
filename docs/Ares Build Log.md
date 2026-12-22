@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-22 · NIFTY option expansion (TASK-20261222-option-expansion)
+
+The worker keeps a bounded in-memory chain history. It observes NIFTY during 09:15–15:30 IST and publishes the first complete pair within two minutes of each ten-minute boundary, starting at 09:25 after warm-up. One retry on a new sample is allowed within that window. Both rows use the chain receipt time as `updated_at`. Missing history, invalid quotes or a failed write leave the prior snapshot unchanged.
+
+Only a valid positive underlying price supplied with the option chain enters expansion history. Other consumers keep the existing candle fallback. Lookbacks use the current three strikes and expiry, with a 30-second tolerance at three and five minutes. Both sides use the supplied synthetic, basket, capture and acceleration rules. Suppression takes precedence, then expansion, then neutral. A flat market with unchanged premiums can score 88 on both sides. This dashboard metric does not trigger trades.
+
+Apply `migrations/20261222_option_expansion_state.sql` before deploying ARES and Relay. Configure server-side service role credentials on both. Verify two matching timestamps for NIFTY:CE and NIFTY:PE after warm-up and a new pair in the next interval. Relay reads the table on demand. To roll back, revert the worker and leave the two rows to age out in the UI.
+
 ## 2026-12-22 · Quote cleanup (TASK-20261222-log-usage)
 
 ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.
