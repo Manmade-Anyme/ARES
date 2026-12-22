@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from math import isfinite
+from math import ceil, floor, isfinite
 from types import SimpleNamespace
 from typing import Optional, List, Dict, Any, Sequence, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
@@ -186,6 +186,14 @@ def _structural_room_for_continuation(
         valid_chain_rows.append((strike_val, oi_val))
     if not valid_levels and not valid_chain_rows:
         return False, None, "structural_data_unavailable"
+
+    # An omitted strike is just as unknown as an explicit null OI value.
+    step = config.strike_interval
+    lower, upper = sorted((candidate_spot, candidate_spot + sign * min_room))
+    first = (floor(lower / step) + 1) * step
+    covered = {strike for strike, _ in valid_chain_rows}
+    if any(strike not in covered for strike in range(first, ceil(upper), step)):
+        return False, None, "incomplete_forward_oi_coverage"
 
     opposing_distances: List[float] = []
     for price in valid_levels:

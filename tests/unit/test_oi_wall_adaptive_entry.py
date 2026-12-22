@@ -7,6 +7,7 @@ from config import settings
 from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
 from detectors.oi_wall_entry import (
     OIWallEntryFilter,
+    _structural_room_for_continuation,
     evaluate_oi_wall_continuation,
     is_extended_oi_wall_entry,
 )
@@ -201,6 +202,7 @@ def test_continuation_all_three_pass_allows_immediate_entry():
     t0 = datetime(2026, 12, 22, 10, 10)
     candles = _build_momentum_candles(t0 - timedelta(minutes=5), [25468, 25462, 25456, 25450, 25444, 25432])
     tracker, chain = _setup_tracker_and_chain(t0, spot_then=25456.0, spot_now=25432.0, ltp_then=48.0, ltp_now=60.0)
+    chain.append(_chain_row(25400, spot=25432.0, pe_oi=0, pe_delta=-0.3))
     levels = [ResistanceLevel(price=25370.0, source="PDL", strength=3)]
     res = evaluate_oi_wall_continuation(
         direction=Direction.BEARISH,
@@ -224,6 +226,7 @@ def test_continuation_strong_momentum_weak_premium_waits():
     candles = _build_momentum_candles(t0 - timedelta(minutes=5), [25468, 25462, 25456, 25450, 25444, 25432])
     # Spot moved +24 pts favorably (expected ~12.0), option moved only +4.0 (0.33 capture ratio)
     tracker, chain = _setup_tracker_and_chain(t0, spot_then=25456.0, spot_now=25432.0, ltp_then=48.0, ltp_now=52.0)
+    chain.append(_chain_row(25400, spot=25432.0, pe_oi=0, pe_delta=-0.3))
     levels = [ResistanceLevel(price=25370.0, source="PDL", strength=3)]
     res = evaluate_oi_wall_continuation(
         direction=Direction.BEARISH,
@@ -653,7 +656,8 @@ def test_engine_momentum_override_allows_immediate_extended_entry():
                 ce_oi_chg=14.0,
                 pe_oi=1_000_000,
                 pe_oi_chg=1.0,
-            )
+            ),
+            _chain_row(25400, spot=spot, pe_oi=0, ce_oi=0, pe_delta=-0.3),
         ]
 
     # Bar 5 retests inside the 20-pt cap (dist=19 >= 16, body=10 >= 8) with strong momentum,
@@ -823,6 +827,19 @@ def test_finding2_wick_only_50pct_touch_does_not_qualify_bearish_and_bullish():
         _bias(25400.0, "PE", t2, 6), _candle(t2, 25406.0, 25410.0, 25405.5, 25409.0), [],
         contract_key=("2026-12-29", 25400, "CE"), option_premium=64.0, option_entry_limit=64.5,
     ).status == "QUALIFIED"
+
+
+@pytest.mark.parametrize("direction,spot,level,strike,side", [
+    (Direction.BEARISH, 25432, 25370, 25400, "pe_oi"),
+    (Direction.BULLISH, 25418, 25480, 25450, "ce_oi"),
+])
+def test_missing_intermediate_strike_blocks_override(direction, spot, level, strike, side):
+    levels = [ResistanceLevel(price=level, source="ROUND", strength=2)]
+    chain = [{"strike": 25450 if direction == Direction.BEARISH else 25400, side: 0}]
+    result = _structural_room_for_continuation(direction, spot, levels, chain, settings)
+    assert result == (False, None, "incomplete_forward_oi_coverage")
+    chain.append({"strike": strike, side: 0})
+    assert _structural_room_for_continuation(direction, spot, levels, chain, settings)[0]
 
 
 def test_finding3_incomplete_forward_structural_coverage_fails_closed():

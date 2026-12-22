@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- OI wall entries now wait for a pullback when an intermediate strike is missing from the option chain, even if a distant support or resistance level is known.
+
 - **OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`):**
   - Added extended-entry evaluation after `OI_WALL_REJECTION` qualification and before signal emission (`wall_distance >= 16.0` pts or `confirmation_body >= 8.0` pts). Normal entries retain existing behavior unchanged.
   - Added `evaluate_oi_wall_continuation()` in `detectors/oi_wall_entry.py` reusing existing ARES indicators and constants (fail-closed on missing/stale/mismatched data): (A) signed directional 5-bar efficiency ratio `>= 0.35` with positive 3-bar move, (B) same-contract option delta-capture ratio `>= 0.75` via `ContractHistoryTracker` / `_resolve_target_contract` (zero extra polling), and (C) nearest opposing structural level or qualifying OI wall distance `>= 40.0` pts (`OI_WALL_REJECTION` `target_2_fallback_pts`).
