@@ -12,6 +12,14 @@ A chronological log of session updates, technical decisions, and validation step
 - Verification: `ruff check` clean on all touched files; `detectors/oi_wall_entry.py` at `98%` statement coverage (`114` OI Wall tests passed); `system_one` `100.00%` statement+branch coverage (`464 passed, 35 subtests passed`); full suite `3,195 passed, 9 warnings, 48 subtests passed`. SQL migrations untouched (`pglite` not installed locally; CI runs the 4 SQL checks).
 - PR #263 review fixes: extracted `options_math._calculate_entry_limit()` to compare same-contract sizing reference LTP and buy `entry_limit` instead of bid-ask midpoint; required completed candle `close` to retain the 50% retracement; failed closed on missing opposing levels or incomplete forward OI coverage within required room; released non-breach expired pending pullbacks via `_expire_pending_pullback()` with a same-candle guard (no immediate revival, fresh same-wall lifecycle allowed); enforced absolute 3-minute deadline before qualification even with missing candles while keeping duplicate timestamps idempotent. Added bullish/bearish regression tests for all five findings.
 
+## 2026-12-22 · NIFTY option expansion (TASK-20261222-option-expansion)
+
+The worker keeps a bounded in-memory chain history. It observes NIFTY during 09:15–15:30 IST and publishes the first complete pair within two minutes of each ten-minute boundary, starting at 09:25 after warm-up. One retry on a new sample is allowed within that window. Both rows use the chain receipt time as `updated_at`. Missing history, invalid quotes or a failed write leave the prior snapshot unchanged.
+
+Only a valid positive underlying price supplied with the option chain enters expansion history. Other consumers keep the existing candle fallback. Lookbacks use the current three strikes and expiry, with a 30-second tolerance at three and five minutes. Both sides use the supplied synthetic, basket, capture and acceleration rules. Suppression takes precedence, then expansion, then neutral. A flat market with unchanged premiums can score 88 on both sides. This dashboard metric does not trigger trades.
+
+Apply `migrations/20261222_option_expansion_state.sql` before deploying ARES and Relay. Configure server-side service role credentials on both. Verify two matching timestamps for NIFTY:CE and NIFTY:PE after warm-up and a new pair in the next interval. Relay reads the table on demand. To roll back, revert the worker and leave the two rows to age out in the UI.
+
 ## 2026-12-22 · Quote cleanup (TASK-20261222-log-usage)
 
 ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.

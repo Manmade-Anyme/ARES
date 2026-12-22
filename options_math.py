@@ -582,3 +582,70 @@ def select_iv_velocity_samples(
         history, timestamp, strike, tolerance_seconds
     )
     return iv_1m, iv_3m
+
+
+def compute_3strike_expansion(
+    symbol: str, spot_now: float, spot_3m: float, atm_strike: float, strike_step: float,
+    side: int, strikes_now: dict, strikes_3m: dict, basket_now: float, basket_5m: float,
+    actual_dt_sec: float = 180.0,
+) -> dict:
+    """Score validated same-expiry quotes keyed by absolute strike. Theta is daily."""
+    if side not in (-1, 1) or not 150 <= actual_dt_sec <= 210:
+        raise ValueError('Invalid option side or three-minute sample age')
+    leg = 'ce' if side == 1 else 'pe'
+
+    def synthetic(quotes: dict) -> float:
+        atm = quotes[atm_strike]
+        return atm_strike + atm['ce_mid'] - atm['pe_mid']
+
+    d_spot = (spot_now - spot_3m) * side
+    d_synth = (synthetic(strikes_now) - synthetic(strikes_3m)) * side
+    sync = 1.0
+    if d_spot >= 5.0 * actual_dt_sec / 180.0:
+        sync = min(1.3, max(0.0, d_synth / d_spot))
+
+    pulse = (basket_now - basket_5m) / basket_5m * 100 if basket_5m > 0 else 0.0
+    basket_score = min(1.0, max(0.0, 1.0 + pulse / 3.5))
+
+    cap, gain = {}, {}
+    for k in (-1, 0, 1):
+        strike = atm_strike + side * k * strike_step
+        now, old = strikes_now[strike], strikes_3m[strike]
+        prior = old[leg + '_mid']
+        change = now[leg + '_mid'] - prior
+        delta = (abs(now[leg + '_delta']) + abs(old[leg + '_delta'])) / 2
+        theta_cost = abs(now.get(leg + '_theta', 0.0)) * (3.0 / 1440.0)
+        expected = delta * max(d_synth, 0.0) - theta_cost
+        cap[k] = 0.70
+        if d_synth >= 5.0 and expected >= 1.5:
+            cap[k] = min(1.5, max(0.0, change / expected))
+        gain[k] = change / prior if prior > 0 else 0.0
+
+    accel = gain[1] / gain[-1] if d_synth >= 5.0 and gain[-1] > 0.01 else 1.0
+    accel_score = min(1.0, max(0.0, accel / 1.15))
+    score = round(min(sum(cap.values()) / 3, 1.0) * 35 + min(sync, 1.0) * 30
+                  + basket_score * 20 + accel_score * 15)
+
+    if score < 45 or sync < 0.70:
+        status, color = 'SUPPRESSED', 'rose'
+    elif score >= 75 and sync >= 0.85:
+        status, color = 'EXPANSION', 'emerald'
+    else:
+        status, color = 'NEUTRAL', 'amber'
+
+    if status == 'SUPPRESSED':
+        best = 'SKIP (SUPPRESSED)'
+    elif cap[1] >= 0.75 and accel >= 1.10:
+        best = 'ATM / ATM+1'
+    elif cap[-1] >= 0.70:
+        best = 'ATM-1 ONLY'
+    else:
+        best = 'ATM'
+
+    return {
+        'id': f'{symbol}:{leg.upper()}', 'symbol': symbol, 'option_type': leg.upper(),
+        'score': score, 'status': status, 'border_color': color, 'best_strike': best,
+        'synth_sync': round(sync, 2), 'basket_chg_pct': round(pulse, 2),
+        'cap_itm1': round(cap[-1], 2), 'cap_atm': round(cap[0], 2),
+        'cap_otm1': round(cap[1], 2), 'otm_accel': round(accel, 2),
+    }
