@@ -9,6 +9,7 @@ from math import isfinite
 from inspect import iscoroutinefunction
 from typing import Optional, Tuple
 
+from option_expansion import ExpansionPublisher
 from engine import AresEngine
 from fetchers.price_fetcher import PriceFetcher, ReferencePriceDeferred
 from fetchers.oi_fetcher import OIFetcher
@@ -1368,6 +1369,7 @@ async def run(shutdown_started=None):
     engine = AresEngine()
     price_fetcher = PriceFetcher()
     oi_fetcher = OIFetcher()
+    expansion = ExpansionPublisher()
     level_fetcher = LevelFetcher()
     storage = Storage()
     position_manager = PositionManager(candle_source=price_fetcher)
@@ -1595,13 +1597,19 @@ async def run(shutdown_started=None):
                     atm, full_chain = await asyncio.wait_for(
                         oi_fetcher.fetch_chain(spot, expiry=expiry_date), timeout=15.0,
                     )
-                    session_closed = session_closed or _session_now().time() >= time(15, 40)
+                    observed_at = _session_now()
+                    session_closed = session_closed or observed_at.time() >= time(15, 40)
                     if not session_closed:
                         await order_dispatcher.on_snapshot(full_chain, spot)
 
                 try:
                     from quote_service import get_quote_service
                     qs = get_quote_service()
+                    if not session_closed:
+                        try:
+                            expansion.observe(observed_at, full_chain, settings.strike_interval, qs.supabase)
+                        except Exception as exc:
+                            logger.warning("Option expansion sample failed (%s)", type(exc).__name__)
                     qs.record_spot_quote(
                         spot,
                         candle.timestamp,
