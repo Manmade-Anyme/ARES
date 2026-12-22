@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`):**
+  - Added extended-entry evaluation after `OI_WALL_REJECTION` qualification and before signal emission (`wall_distance >= 16.0` pts or `confirmation_body >= 8.0` pts). Normal entries retain existing behavior unchanged.
+  - Added `evaluate_oi_wall_continuation()` in `detectors/oi_wall_entry.py` reusing existing ARES indicators and constants (fail-closed on missing/stale/mismatched data): (A) signed directional 5-bar efficiency ratio `>= 0.35` with positive 3-bar move, (B) same-contract option delta-capture ratio `>= 0.75` via `ContractHistoryTracker` / `_resolve_target_contract` (zero extra polling), and (C) nearest opposing structural level or qualifying OI wall distance `>= 40.0` pts (`OI_WALL_REJECTION` `target_2_fallback_pts`).
+  - Added `PENDING_PULLBACK` state to `OIWallEntryFilter` waiting up to 3 completed 1-minute candles for a `>= 50%` retracement toward the defended wall, improved actual close price, strictly cheaper same-contract option premium, fresh directional rejection, and existing safety guards. Invalidates on breach, disappearance, wall roll, contract change, or session reset; expires without looping and never emits stale prices/timestamps.
+  - Wired into `engine.py` before emission without modifying detection, persistence, retest, wall rolling, cooldowns, IV/R:R gates, SL/T1/T2 math, Delta+Gamma option stops, lot sizing, or other setups.
+  - Added 6 minimal config fields to `TuningConfig` in `config_profiles.py` (no expiry divergence).
+  - Read-only verification across 109 recorded trades (67 `OI_WALL_REJECTION`, 2026-11-17..2026-12-22): extended entries were `20` trades (`18` SL hits, `-142.25` opt pts; negative in all 6 calendar weeks W47–W52). Under the calibrated thresholds, `0/20` qualified for momentum override (including `#5825`, blocked by `38.15 < 40.0` pts structural room and breached at `09:34`), `2` produced causal pullbacks, and `18` expired/skipped (max recorded option DD drops `131.62 -> 69.50` pts on skip-extended comparison).
+  - Added `tests/unit/test_oi_wall_adaptive_entry.py` (incl. `#5825` fixture) and aligned `tests/unit/test_engine_oi_wall_entry.py` mock trigger distance from `25` pts to `10` pts inside wall.
+
 - **Quote cleanup (TASK-20261222-log-usage)** ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.
 
 - **Global Rules Migration:** Switched `.agents/AGENTS.md` and `.agents/CLAUDE.md` from `Global Development Pipeline` to the self-contained `Global Development Rules` skill (`~/.agents/skills/global-rules/SKILL.md`) to prevent redundant nested skill reads.

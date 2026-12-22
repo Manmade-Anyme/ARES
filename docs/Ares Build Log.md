@@ -2,6 +2,13 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-22 · OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`)
+
+- Implemented adaptive entry gating immediately after `OI_WALL_REJECTION` qualification and before signal emission (`config_profiles.py`, `detectors/oi_wall_entry.py`, `engine.py`).
+- Normal entries (`wall_distance < 16.0` pts and `confirmation_body < 8.0` pts) remain untouched. Extended entries require all three fail-closed continuation checks (5-bar signed directional ER `>= 0.35` with positive 3-bar move, same-contract 3m/5m delta-capture ratio `>= 0.75`, and opposing structural/OI wall room `>= 40.0` pts) to emit immediately; otherwise they wait up to 3 completed 1m candles in `PENDING_PULLBACK` for a `>= 50%` retracement toward the defended wall with improved close, cheaper same-contract premium, fresh rejection candle, and existing guards.
+- Independently verified Nov 17–Dec 22, 2026 Supabase + Dhan 1m data (109 total trades, 67 `OI_WALL_REJECTION`, 20 extended: 18 SL hits, `-142.25` opt pts, negative every week W47–W52). `#5825` (`11.85` pt dist, `14.55` pt body, `38.15` pt room) triggers extended evaluation, waits for pullback, and expires on the `09:34` wall breach (`25458.05 > 25450`).
+- Verification: `ruff check` clean on all touched files; `detectors/oi_wall_entry.py` at `98%` statement coverage (`114` OI Wall tests passed); `system_one` `100.00%` statement+branch coverage (`464 passed, 35 subtests passed`); full suite `3,195 passed, 9 warnings, 48 subtests passed`. SQL migrations untouched (`pglite` not installed locally; CI runs the 4 SQL checks).
+
 ## 2026-12-22 · Quote cleanup (TASK-20261222-log-usage)
 
 ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.

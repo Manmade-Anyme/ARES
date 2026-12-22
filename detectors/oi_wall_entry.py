@@ -1,9 +1,254 @@
+import logging
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from dataclasses import replace
-from typing import Optional, List, Dict, Any, Set, Tuple
+from math import isfinite
+from types import SimpleNamespace
+from typing import Optional, List, Dict, Any, Sequence, Set, Tuple
 from models import OHLCVCandle, ResistanceLevel, Direction, OIWallBias, OIWallTelemetry, OIWallEntryDecision, OIWallWatchCancellation, OIWallWatchObservation, OIWallWatchLifecycle
 from config import settings
+from iv_option_gate import (
+    ContractHistoryTracker,
+    MIN_SPOT_MOVE_PTS,
+    RESPONSIVE_OVERRIDE_CAPTURE_RATIO,
+    SAMPLE_TOLERANCE_SECONDS,
+    _resolve_target_contract,
+    _safe_float,
+    _safe_pos_float,
+)
 from oi_watch_context import normalize_ist_timestamp as _normalize_ist_timestamp
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OIWallContinuationResult:
+    """Outcome of the three-part continuation check for extended OI wall entries."""
+    allowed: bool
+    momentum_ok: bool
+    premium_ok: bool
+    room_ok: bool
+    reason: str
+    metrics: Dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PendingOIWallPullback:
+    """Immutable reference snapshot for an extended candidate awaiting pullback."""
+    wall_key: str
+    wall_strike: float
+    direction: Direction
+    original_candidate_price: float
+    original_distance_pts: float
+    original_body_pts: float
+    pullback_level: float
+    contract_key: Optional[Tuple[str, int, str]]
+    original_option_premium: Optional[float]
+    created_timestamp: datetime
+    last_evaluated_timestamp: datetime
+    max_candles: int
+    candles_elapsed: int = 0
+
+
+def is_extended_oi_wall_entry(
+    candidate_spot: float,
+    wall_strike: float,
+    candle: OHLCVCandle,
+    config: Any = None,
+) -> bool:
+    """Return True when entry distance or confirmation body triggers adaptive evaluation."""
+    cfg = config if config is not None else settings
+    max_dist = float(getattr(cfg, "oi_wall_extended_distance_pts", 16.0))
+    max_body = float(getattr(cfg, "oi_wall_extended_body_pts", 8.0))
+    wall_distance = abs(float(candidate_spot) - float(wall_strike))
+    confirmation_body = abs(float(candle.close) - float(candle.open))
+    return wall_distance >= max_dist or confirmation_body >= max_body
+
+
+def _directional_efficiency_and_move(
+    candles: Sequence[OHLCVCandle],
+    direction: Direction,
+    er_window: int,
+) -> Tuple[bool, Optional[float], Optional[float], str]:
+    """Reuse Kaufman-style efficiency ratio signed in trade direction over completed 1m bars."""
+    sign = 1.0 if direction == Direction.BULLISH else -1.0
+    needed = max(2, int(er_window)) + 1
+    if not candles or len(candles) < needed:
+        return False, None, None, "insufficient_candle_history"
+    window_closes = [float(c.close) for c in candles[-needed:]]
+    path = sum(abs(window_closes[i] - window_closes[i - 1]) for i in range(1, len(window_closes)))
+    if not isfinite(path) or path <= 0.0:
+        return False, None, None, "flat_price_path"
+    signed_er = ((window_closes[-1] - window_closes[0]) * sign) / path
+    move_3m = (
+        (float(candles[-1].close) - float(candles[-4].close)) * sign
+        if len(candles) >= 4
+        else None
+    )
+    min_er = float(getattr(settings, "oi_wall_continuation_min_er", 0.35))
+    if move_3m is None:
+        return False, round(signed_er, 4), None, "insufficient_3m_history"
+    if signed_er < min_er or move_3m <= 0.0:
+        return False, round(signed_er, 4), round(move_3m, 2), "weak_directional_momentum"
+    return True, round(signed_er, 4), round(move_3m, 2), "strong_directional_momentum"
+
+
+def _option_responsiveness_for_continuation(
+    direction: Direction,
+    candidate_spot: float,
+    timestamp: datetime,
+    full_chain: Optional[Sequence[Dict[str, Any]]],
+    atm: Any,
+    tracker: Optional[ContractHistoryTracker],
+    config: Any,
+) -> Tuple[bool, Optional[float], str]:
+    """Compare same-contract actual vs expected delta-adjusted premium move (fail closed)."""
+    if tracker is None or not isinstance(timestamp, datetime):
+        return False, None, "premium_tracker_unavailable"
+
+    probe = SimpleNamespace(direction=direction, trigger_price=candidate_spot, timestamp=timestamp)
+    resolved = _resolve_target_contract(probe, full_chain, atm, config)
+    if resolved is None:
+        return False, None, "contract_unresolved"
+
+    expiry, strike, opt_type, _iv_now, ltp_now, delta_now, _vega, spot_now, _theta = resolved
+    if not expiry:
+        # Never risk cross-expiry comparison when expiry identity is absent.
+        return False, None, "contract_expiry_missing"
+    ltp_val = _safe_pos_float(ltp_now)
+    spot_val = _safe_pos_float(spot_now)
+    delta_val = _safe_float(delta_now)
+    if ltp_val is None or spot_val is None or delta_val is None or abs(delta_val) <= 0.0:
+        return False, None, "invalid_quote_or_delta"
+
+    key = (expiry, int(strike), str(opt_type).upper())
+    expected_sign = 1.0 if opt_type == "CE" else -1.0
+    if (delta_val > 0.0) != (expected_sign > 0.0):
+        return False, None, "delta_sign_mismatch"
+
+    ts_norm = _normalize_ist_timestamp(timestamp)
+    min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
+    for lookback in (3, 5):
+        snap = tracker.sample_ago(key, ts_norm, lookback, tolerance_seconds=SAMPLE_TOLERANCE_SECONDS)
+        if snap is None or snap.ltp <= 0.0 or snap.spot <= 0.0:
+            continue
+        signed_d_spot = (spot_val - snap.spot) * expected_sign
+        if signed_d_spot < MIN_SPOT_MOVE_PTS:
+            continue
+        expected_move = signed_d_spot * abs(delta_val)
+        if expected_move < min_exp or expected_move <= 0.0:
+            continue
+        actual_move = ltp_val - snap.ltp
+        if actual_move <= 0.0:
+            return False, round(actual_move / expected_move, 3), "option_non_responsive"
+        ratio = actual_move / expected_move
+        if ratio >= RESPONSIVE_OVERRIDE_CAPTURE_RATIO:
+            return True, round(ratio, 3), "option_responsive"
+        return False, round(ratio, 3), "option_low_capture_ratio"
+
+    return False, None, "missing_or_stale_same_contract_history"
+
+
+def _structural_room_for_continuation(
+    direction: Direction,
+    candidate_spot: float,
+    levels: Optional[Sequence[ResistanceLevel]],
+    full_chain: Optional[Sequence[Dict[str, Any]]],
+    config: Any,
+) -> Tuple[bool, Optional[float], str]:
+    """Verify sufficient room before the nearest opposing structural level or OI wall."""
+    per_type = getattr(config, "per_type_levels", None) or {}
+    oiw_levels = per_type.get("OI_WALL_REJECTION")
+    min_room = float(getattr(oiw_levels, "target_2_fallback_pts", 40.0))
+    min_oi = float(getattr(config, "oi_wall_min_oi", 4_000_000))
+    sign = 1.0 if direction == Direction.BULLISH else -1.0
+    opposing_key = "pe_oi" if direction == Direction.BEARISH else "ce_oi"
+
+    valid_levels = [
+        float(lvl.price)
+        for lvl in (levels or ())
+        if lvl is not None and _safe_pos_float(getattr(lvl, "price", None)) is not None
+    ]
+    valid_chain_rows = [
+        row for row in (full_chain or ())
+        if isinstance(row, dict)
+        and _safe_pos_float(row.get("strike")) is not None
+        and _safe_float(row.get(opposing_key)) is not None
+    ]
+    if not valid_levels and not valid_chain_rows:
+        return False, None, "structural_data_unavailable"
+
+    opposing_distances: List[float] = []
+    for price in valid_levels:
+        ahead = (price - candidate_spot) * sign
+        if ahead > 0.0:
+            opposing_distances.append(ahead)
+    for row in valid_chain_rows:
+        strike = float(row["strike"])
+        oi_val = float(row[opposing_key])
+        ahead = (strike - candidate_spot) * sign
+        if ahead > 0.0 and oi_val > min_oi:
+            opposing_distances.append(ahead)
+
+    if not opposing_distances:
+        return True, None, "no_opposing_structure_ahead"
+    nearest_room = min(opposing_distances)
+    if nearest_room < min_room:
+        return False, round(nearest_room, 2), "insufficient_structural_room"
+    return True, round(nearest_room, 2), "sufficient_structural_room"
+
+
+def evaluate_oi_wall_continuation(
+    *,
+    direction: Direction,
+    candidate_spot: float,
+    timestamp: datetime,
+    candles: Sequence[OHLCVCandle],
+    full_chain: Optional[Sequence[Dict[str, Any]]],
+    atm: Any,
+    tracker: Optional[ContractHistoryTracker],
+    levels: Optional[Sequence[ResistanceLevel]],
+    config: Any = None,
+) -> OIWallContinuationResult:
+    """Require momentum, same-contract premium responsiveness, and structural room."""
+    cfg = config if config is not None else settings
+    er_window = int(getattr(cfg, "oi_wall_continuation_er_window", 5))
+    mom_ok, signed_er, move_3m, mom_reason = _directional_efficiency_and_move(
+        candles, direction, er_window
+    )
+    prem_ok, capture_ratio, prem_reason = _option_responsiveness_for_continuation(
+        direction, candidate_spot, timestamp, full_chain, atm, tracker, cfg
+    )
+    room_ok, nearest_room, room_reason = _structural_room_for_continuation(
+        direction, candidate_spot, levels, full_chain, cfg
+    )
+    allowed = bool(mom_ok and prem_ok and room_ok)
+    if allowed:
+        reason = "All continuation checks passed"
+    else:
+        failed = [
+            label for ok, label in (
+                (mom_ok, f"momentum:{mom_reason}"),
+                (prem_ok, f"premium:{prem_reason}"),
+                (room_ok, f"room:{room_reason}"),
+            ) if not ok
+        ]
+        reason = ", ".join(failed)
+    return OIWallContinuationResult(
+        allowed=allowed,
+        momentum_ok=mom_ok,
+        premium_ok=prem_ok,
+        room_ok=room_ok,
+        reason=reason,
+        metrics={
+            "signed_er": signed_er,
+            "move_3m": move_3m,
+            "capture_ratio": capture_ratio,
+            "nearest_room_pts": nearest_room,
+            "momentum_reason": mom_reason,
+            "premium_reason": prem_reason,
+            "room_reason": room_reason,
+        },
+    )
 
 
 class OIWallEntryFilter:
@@ -36,6 +281,86 @@ class OIWallEntryFilter:
         self._last_candle: Optional[OHLCVCandle] = None
         self._watch_observation: Optional[OIWallWatchObservation] = None
         self._pending_watch_lifecycle: List[OIWallWatchLifecycle] = []
+        self._pending_pullback: Optional[PendingOIWallPullback] = None
+        self._last_pullback_confirmed: bool = False
+
+    @property
+    def pending_pullback(self) -> Optional[PendingOIWallPullback]:
+        """Active extended-entry pullback reference, if awaiting a better entry."""
+        return self._pending_pullback
+
+    @property
+    def last_pullback_confirmed(self) -> bool:
+        """True when the most recent QUALIFIED decision came from a confirmed pullback."""
+        return self._last_pullback_confirmed
+
+    def enter_pending_pullback(
+        self,
+        decision: OIWallEntryDecision,
+        candle: OHLCVCandle,
+        *,
+        contract_key: Optional[Tuple[str, int, str]],
+        option_premium: Optional[float],
+        reason: str,
+    ) -> OIWallEntryDecision:
+        """Hold a newly qualified extended candidate in PENDING_PULLBACK without consuming it."""
+        if decision.status != "QUALIFIED" or decision.bias is None:
+            return decision
+        bias = decision.bias
+        candidate_price = float(decision.trigger_price if decision.trigger_price is not None else candle.close)
+        strike = float(bias.wall_strike)
+        original_distance = abs(candidate_price - strike)
+        original_body = abs(float(candle.close) - float(candle.open))
+        fraction = float(getattr(settings, "oi_wall_pullback_fraction", 0.50))
+        max_candles = int(getattr(settings, "oi_wall_pullback_max_candles", 3))
+        if bias.direction == Direction.BEARISH:
+            pullback_level = candidate_price + (original_distance * fraction)
+        else:
+            pullback_level = candidate_price - (original_distance * fraction)
+        self._pending_pullback = PendingOIWallPullback(
+            wall_key=bias.wall_key,
+            wall_strike=strike,
+            direction=bias.direction,
+            original_candidate_price=candidate_price,
+            original_distance_pts=original_distance,
+            original_body_pts=original_body,
+            pullback_level=pullback_level,
+            contract_key=contract_key,
+            original_option_premium=_safe_pos_float(option_premium),
+            created_timestamp=candle.timestamp,
+            last_evaluated_timestamp=candle.timestamp,
+            max_candles=max_candles,
+            candles_elapsed=0,
+        )
+        self.state = "PENDING_PULLBACK"
+        self.retest_timestamp = None
+        self.rejection_reason = reason
+        self._last_pullback_confirmed = False
+        logger.info(
+            "OI_WALL_PULLBACK_WAIT wall=%s cand=%.2f dist=%.2f body=%.2f pb_level=%.3f "
+            "orig_opt=%s contract=%s max_bars=%d reason=%s",
+            bias.wall_key, candidate_price, original_distance, original_body, pullback_level,
+            f"{option_premium:.2f}" if option_premium is not None else "None",
+            contract_key, max_candles, reason,
+        )
+        telemetry = self._build_telemetry(
+            bias,
+            entry_status="WAITING",
+            filter_state="PENDING_PULLBACK",
+            candle=candle,
+            rejection_reason=reason,
+        )
+        return OIWallEntryDecision(
+            status="WAITING",
+            wall_key=bias.wall_key,
+            decision_id=None,
+            bias=bias,
+            telemetry=telemetry,
+            trigger_price=None,
+            retest_timestamp=None,
+            rejection_reason=reason,
+            reference_price=strike,
+        )
 
     def acknowledge_watchlist(self, wall_key: str) -> None:
         """Mark a watchlist heads-up delivered only after the webhook succeeds."""
@@ -170,6 +495,8 @@ class OIWallEntryFilter:
         self.latest_watchlist_event = None
         self._watch_observation = None
         self._episode_wall_keys.clear()
+        self._pending_pullback = None
+        self._last_pullback_confirmed = False
         self.state = "NO_WALL"
 
     def _build_telemetry(
@@ -206,9 +533,13 @@ class OIWallEntryFilter:
         candle: OHLCVCandle,
         levels: List[ResistanceLevel],
         no_bias_reason: Optional[str] = None,
+        *,
+        contract_key: Optional[Tuple[str, int, str]] = None,
+        option_premium: Optional[float] = None,
     ) -> OIWallEntryDecision:
         self.latest_watchlist_event = None
         self.latest_expired_decision = None
+        self._last_pullback_confirmed = False
         self._last_candle = candle
 
         if bias is None:
@@ -216,6 +547,14 @@ class OIWallEntryFilter:
                 previous_bias = self._latest_bias
                 self.state = "EXPIRED"
                 self.rejection_reason = no_bias_reason or "No qualifying wall in latest OI snapshot"
+                if self._pending_pullback is not None:
+                    logger.info(
+                        "OI_WALL_PULLBACK_INVALIDATED wall=%s bars=%d reason=%s",
+                        self._pending_pullback.wall_key,
+                        self._pending_pullback.candles_elapsed,
+                        self.rejection_reason,
+                    )
+                    self._pending_pullback = None
                 self._cancel_delivered_watch(self.rejection_reason, candle)
                 telemetry = self._build_telemetry(
                     previous_bias,
@@ -355,6 +694,14 @@ class OIWallEntryFilter:
             if self.state != "EXPIRED":
                 self.state = "EXPIRED"
                 self.rejection_reason = "Price closed beyond wall strike (breach)"
+                if self._pending_pullback is not None:
+                    logger.info(
+                        "OI_WALL_PULLBACK_INVALIDATED wall=%s bars=%d reason=%s",
+                        self._pending_pullback.wall_key,
+                        self._pending_pullback.candles_elapsed,
+                        self.rejection_reason,
+                    )
+                    self._pending_pullback = None
                 self._cancel_delivered_watch(self.rejection_reason, candle)
             telemetry = self._build_telemetry(bias, entry_status="EXPIRED", filter_state="EXPIRED", candle=candle, rejection_reason=self.rejection_reason)
             return OIWallEntryDecision(
@@ -367,6 +714,143 @@ class OIWallEntryFilter:
                 retest_timestamp=None,
                 rejection_reason=self.rejection_reason,
                 reference_price=strike,
+            )
+
+        # Evaluate an active extended-entry pullback wait before normal RETEST_READY logic.
+        if self.state == "PENDING_PULLBACK" and self._pending_pullback is not None:
+            pending = self._pending_pullback
+            if (
+                pending.contract_key is not None
+                and contract_key is not None
+                and contract_key != pending.contract_key
+            ):
+                reason = "Selected option contract changed during pullback wait"
+                logger.info(
+                    "OI_WALL_PULLBACK_INVALIDATED wall=%s bars=%d old_contract=%s new_contract=%s reason=%s",
+                    pending.wall_key, pending.candles_elapsed, pending.contract_key, contract_key, reason,
+                )
+                self._pending_pullback = None
+                self.state = "EXPIRED"
+                self.rejection_reason = reason
+                self._cancel_delivered_watch(reason, candle)
+                telemetry = self._build_telemetry(
+                    bias, entry_status="EXPIRED", filter_state="EXPIRED",
+                    candle=candle, rejection_reason=reason,
+                )
+                return OIWallEntryDecision(
+                    status="EXPIRED", wall_key=bias.wall_key, decision_id=None,
+                    bias=bias, telemetry=telemetry, trigger_price=None,
+                    retest_timestamp=None, rejection_reason=reason, reference_price=strike,
+                )
+
+            candle_ts = _normalize_ist_timestamp(candle.timestamp)
+            last_ts = _normalize_ist_timestamp(pending.last_evaluated_timestamp)
+            if candle_ts <= last_ts:
+                telemetry = self._build_telemetry(
+                    bias, entry_status="WAITING", filter_state="PENDING_PULLBACK",
+                    candle=candle, rejection_reason=self.rejection_reason,
+                )
+                return OIWallEntryDecision(
+                    status="WAITING", wall_key=bias.wall_key, decision_id=None,
+                    bias=bias, telemetry=telemetry, trigger_price=None,
+                    retest_timestamp=None, rejection_reason=self.rejection_reason, reference_price=strike,
+                )
+
+            elapsed = pending.candles_elapsed + 1
+            pending = replace(pending, candles_elapsed=elapsed, last_evaluated_timestamp=candle.timestamp)
+            self._pending_pullback = pending
+
+            retraced = (
+                (candle.high >= pending.pullback_level - 1e-9)
+                if is_bearish
+                else (candle.low <= pending.pullback_level + 1e-9)
+            )
+            improved_spot = (
+                (candle.close > pending.original_candidate_price)
+                if is_bearish
+                else (candle.close < pending.original_candidate_price)
+            )
+            defended = (candle.close <= strike) if is_bearish else (candle.close >= strike)
+            rejected = (candle.close < candle.open) if is_bearish else (candle.close > candle.open)
+            curr_prem = _safe_pos_float(option_premium)
+            cheaper_premium = (
+                curr_prem is not None
+                and pending.original_option_premium is not None
+                and curr_prem < pending.original_option_premium
+            )
+            vwap = getattr(candle, "vwap", None)
+            max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
+            stale_oi_floor = settings.oi_wall_stale_oi_change_floor_pct
+            oi_change_pct = bias.wall_oi_change_pct if bias.wall_oi_change_pct is not None else 0.0
+            overextended_vwap = False
+            if isinstance(vwap, (int, float)) and not isinstance(vwap, bool) and vwap > 0:
+                vwap_ext = (vwap - candle.close) if is_bearish else (candle.close - vwap)
+                if vwap_ext > max_vwap_ext and oi_change_pct < stale_oi_floor:
+                    overextended_vwap = True
+            within_retest_cap = abs(candle.close - strike) <= settings.oi_wall_retest_distance_pts
+
+            if (
+                retraced
+                and improved_spot
+                and defended
+                and rejected
+                and cheaper_premium
+                and not overextended_vwap
+                and within_retest_cap
+            ):
+                logger.info(
+                    "OI_WALL_PULLBACK_CONFIRMED wall=%s bars=%d orig_spot=%.2f new_spot=%.2f "
+                    "orig_opt=%.2f new_opt=%.2f pb_level=%.3f",
+                    pending.wall_key, elapsed, pending.original_candidate_price, candle.close,
+                    pending.original_option_premium, curr_prem, pending.pullback_level,
+                )
+                self._pending_pullback = None
+                self._last_pullback_confirmed = True
+                decision_id = f"{bias.wall_key}:{int(candle.timestamp.timestamp())}"
+                self.retest_timestamp = candle.timestamp
+                self.rejection_reason = None
+                self.state = "QUALIFIED"
+                telemetry = self._build_telemetry(
+                    bias, entry_status="QUALIFIED", filter_state="QUALIFIED", candle=candle,
+                )
+                return OIWallEntryDecision(
+                    status="QUALIFIED", wall_key=bias.wall_key, decision_id=decision_id,
+                    bias=bias, telemetry=telemetry, trigger_price=candle.close,
+                    retest_timestamp=candle.timestamp, rejection_reason=None, reference_price=strike,
+                )
+
+            if elapsed >= pending.max_candles:
+                reason = f"Adaptive pullback window expired ({pending.max_candles} candles)"
+                logger.info(
+                    "OI_WALL_PULLBACK_EXPIRED wall=%s bars=%d orig_spot=%.2f orig_opt=%s "
+                    "curr_opt=%s pb_level=%.3f",
+                    pending.wall_key, elapsed, pending.original_candidate_price,
+                    f"{pending.original_option_premium:.2f}" if pending.original_option_premium is not None else "None",
+                    f"{curr_prem:.2f}" if curr_prem is not None else "None",
+                    pending.pullback_level,
+                )
+                self._pending_pullback = None
+                self.state = "EXPIRED"
+                self.rejection_reason = reason
+                self._cancel_delivered_watch(reason, candle)
+                telemetry = self._build_telemetry(
+                    bias, entry_status="EXPIRED", filter_state="EXPIRED",
+                    candle=candle, rejection_reason=reason,
+                )
+                return OIWallEntryDecision(
+                    status="EXPIRED", wall_key=bias.wall_key, decision_id=None,
+                    bias=bias, telemetry=telemetry, trigger_price=None,
+                    retest_timestamp=None, rejection_reason=reason, reference_price=strike,
+                )
+
+            telemetry = self._build_telemetry(
+                bias, entry_status="WAITING", filter_state="PENDING_PULLBACK",
+                candle=candle, rejection_reason=self.rejection_reason,
+            )
+            return OIWallEntryDecision(
+                status="WAITING", wall_key=bias.wall_key, decision_id=None,
+                bias=bias, telemetry=telemetry, trigger_price=None,
+                retest_timestamp=None, rejection_reason=self.rejection_reason, reference_price=strike,
             )
 
         # Track initial interaction (can happen on snapshot 1, 2, or later)
