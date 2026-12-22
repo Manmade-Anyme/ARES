@@ -4,7 +4,7 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
-- **NIFTY option expansion (TASK-20261222-option-expansion)** ARES uses existing chain samples to publish a paired CE and PE dashboard snapshot every ten minutes. Apply `migrations/20261222_option_expansion_state.sql` before rollout. Signal generation and orders are unchanged.
+- **NIFTY option expansion (TASK-20261222-option-expansion)** ARES uses existing chain samples to publish a paired CE and PE dashboard snapshot every ten minutes. The widget skips samples that would substitute a candle close for missing chain spot. Apply `migrations/20261222_option_expansion_state.sql` before rollout. Signal generation and orders are unchanged.
 
 - **Quote cleanup (TASK-20261222-log-usage)** ARES clears OPTION:SELECTED at startup and when the selected quote is removed or replaced. Repeated empty checks no longer issue redundant Supabase deletes. Spot updates and failed-delete retries retain their existing cadence. OI Watch skips inference reads outside the SQL window of 09:15 to 15:30 IST and wakes at open. Startup recovery and cancellation delivery remain active.
 

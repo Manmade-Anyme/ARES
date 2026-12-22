@@ -53,7 +53,7 @@ class ExpansionPublisher:
         if not rows or not time(9, 15) <= at.time() < time(15, 30):
             return
         spot, expiry = rows[0].get('underlying_spot'), rows[0].get('expiry_date')
-        if not _positive(spot) or not expiry:
+        if rows[0].get('spot_from_chain') is not True or not _positive(spot) or not expiry:
             return
         if self.history and at <= self.history[-1][0]:
             return
