@@ -1,5 +1,6 @@
 """Public worker contracts with isolated RPC/HTTP/inference substitutes."""
 from copy import deepcopy
+from datetime import datetime
 from dataclasses import replace
 from types import SimpleNamespace
 from threading import Barrier, Event, Lock, current_thread
@@ -14,6 +15,12 @@ RUN_ID = "bf7b7c18-c9f3-4f11-9d73-dde0619975e1"
 
 @pytest.fixture(autouse=True)
 def launcher_run(monkeypatch):
+    class SessionClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 14, 10, tzinfo=worker.IST).astimezone(tz)
+
+    monkeypatch.setattr(worker, "datetime", SessionClock)
     monkeypatch.setenv("ARES_WATCH_RUN_ID", RUN_ID)
     monkeypatch.setenv("ARES_WATCH_RUN_STARTED_AT", "2026-10-09T03:45:00+00:00")
 
@@ -430,3 +437,32 @@ def test_watch_loop_uses_adaptive_active_idle_and_off_hours_delays(monkeypatch):
     assert recorded == [worker.WATCH_ACTIVE_POLL_SEC, worker.WATCH_IDLE_POLL_SEC, worker.WATCH_OFF_HOURS_POLL_SEC]
 
 
+def test_inference_pause_matches_daily_sql_window():
+    def pause(hour, minute, second=0):
+        return worker._inference_pause(datetime(2026, 12, 13, hour, minute, second, tzinfo=worker.IST))
+
+    assert pause(9, 14, 59) == 1
+    assert pause(9, 15) == pause(15, 29, 59) == 0
+    assert pause(15, 30) == 17.75 * 3600
+
+
+@pytest.mark.parametrize("inference", [True, False])
+def test_preopen_recovery_delivery_and_inference_wake(monkeypatch, inference):
+    times = iter([1.0, 0.0])
+    monkeypatch.setattr(worker, "_inference_pause", lambda now: next(times))
+    stop = Event()
+    db = FakeDB()
+    waits = []
+
+    def wait(delay):
+        waits.append(delay)
+        if len(waits) == 2:
+            stop.set()
+
+    monkeypatch.setattr(stop, "wait", wait)
+    worker._watch_loop(stop, lambda: db, inference=inference, producer_run_id=RUN_ID,
+                       producer_started_at="2026-10-09T03:45:00+00:00")
+    polls = ["poll_oi_watch_inference"] if inference else ["poll_oi_watch_delivery"] * 2
+    assert [name for name, _ in db.calls] == ["restart_oi_watches", *polls]
+    if inference:
+        assert waits[0] == min(worker.WATCH_IDLE_POLL_SEC, 1.0)

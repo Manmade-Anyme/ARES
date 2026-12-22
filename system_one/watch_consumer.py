@@ -38,6 +38,17 @@ def _is_watch_market_hours(now: datetime | None = None) -> bool:
     return 9 * 60 <= minutes <= 15 * 60 + 45
 
 
+def _inference_pause(now: datetime) -> float:
+    """Mirror oi_watch_in_session in IST, including weekends. Recheck at open."""
+    opening = now.replace(hour=9, minute=15, second=0, microsecond=0)
+    closing = now.replace(hour=15, minute=30, second=0, microsecond=0)
+    if opening <= now < closing:
+        return 0.0
+    if now >= closing:
+        opening += timedelta(days=1)
+    return (opening - now).total_seconds()
+
+
 def _rows(client: Any, name: str, params: dict | None = None) -> list[dict]:
     data = client.rpc(name, params or {}).execute().data
     return [data] if isinstance(data, dict) else (data or [])
@@ -206,6 +217,12 @@ def _watch_loop(stop: Event, client_factory: Callable[[], Any], *, inference: bo
                     "p_producer_started_at": producer_started_at})
                 recovered = True
                 logger.info("Watch %s startup recovery completed", "inference" if inference else "delivery")
+            # Delivery also handles cancellations outside the inference window.
+            if inference:
+                pause = _inference_pause(datetime.now(IST))
+                if pause:
+                    stop.wait(min(delay, pause))
+                    continue
             rows = _rows(client, poll)
             if rows:
                 delay = WATCH_ACTIVE_POLL_SEC

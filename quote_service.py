@@ -470,7 +470,7 @@ class QuotePersistenceService:
         """Reconcile cached option quote with current active trade selection.
 
         If selected_contract is None:
-            Clears cached option quote and schedules deletion of OPTION:SELECTED.
+            Clear a cached quote once. An already empty selection needs no new delete.
         If selected_contract differs from the cached option contract:
             Clears the previous quote and schedules deletion so closed/replaced
             contracts are not persisted or served.
@@ -484,7 +484,7 @@ class QuotePersistenceService:
             self._selection_reconciled = True
 
             if validated_selected is None:
-                if self._latest_option is not None or not self._clear_option_pending:
+                if self._latest_option is not None or (startup_cache_unknown and not self._clear_option_pending):
                     self._latest_option = None
                     self._clear_option_pending = True
                     self._dirty = True
