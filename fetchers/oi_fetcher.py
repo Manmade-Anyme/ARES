@@ -186,7 +186,8 @@ class OIFetcher:
         # Prefer the underlying quote captured with the option chain. Older
         # provider responses omit it; retain the caller's spot reference then.
         snapshot_spot = _parse_float(chain_snapshot.get("last_price"))
-        if snapshot_spot is None or snapshot_spot <= 0:
+        spot_from_chain = snapshot_spot is not None and snapshot_spot > 0
+        if not spot_from_chain:
             snapshot_spot = spot_price
 
         # Calculate ATM strike using the configured strike interval
@@ -275,6 +276,7 @@ class OIFetcher:
                 "strike": strike,
                 "expiry_date": expiry,
                 "underlying_spot": snapshot_spot,
+                "spot_from_chain": spot_from_chain,
                 "ce_security_id": str(ce_data["security_id"]) if ce_data.get("security_id") is not None else None,
                 "pe_security_id": str(pe_data["security_id"]) if pe_data.get("security_id") is not None else None,
                 "ce_ask": _parse_float(ce_data.get("top_ask_price")),
