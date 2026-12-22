@@ -266,6 +266,21 @@ def _expected_move_diagnostics(signal: AresSignal, full_chain: list) -> dict:
     return {'expected_move_straddle': straddle, 'expected_move_iv': iv_move, 'iv_feed_warning': warning}
 
 
+def _calculate_entry_limit(premium: float, ask: Optional[float], buffer: float) -> Optional[float]:
+    """Compute tick-floored buy entry limit matching build_option_bracket."""
+    entry_raw = min(ask, premium + buffer) if ask is not None else premium + buffer
+    if not _finite(entry_raw):
+        return None
+    try:
+        entry = round_to_tick(entry_raw)
+        if entry > entry_raw:
+            entry = float((Decimal(str(entry_raw)) / Decimal('.05')).quantize(
+                Decimal('1'), rounding=ROUND_FLOOR) * Decimal('.05'))
+    except ValueError:
+        return None
+    return entry
+
+
 def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional[float],
                          config: TuningConfig) -> OptionOrderBracket:
     """Price independently of capital; only positive allocations permit execution."""
@@ -340,12 +355,11 @@ def build_option_bracket(signal: AresSignal, full_chain: list, capital: Optional
     ]
     if not all(_finite(value) for value in (entry_raw, spread, sl_raw, *projected_targets)):
         return replace(bracket, rejection_reason='INVALID_DATA')
+    entry = _calculate_entry_limit(premium, ask, buffer)
+    if entry is None:
+        return replace(bracket, rejection_reason='INVALID_DATA')
     try:
-        entry, sl, t1, t2 = [round_to_tick(value) for value in (entry_raw, sl_raw, *projected_targets)]
-        # Buy limits may never round above the ask/slippage ceiling.
-        if entry > entry_raw:
-            entry = float((Decimal(str(entry_raw)) / Decimal('.05')).quantize(
-                Decimal('1'), rounding=ROUND_FLOOR) * Decimal('.05'))
+        sl, t1, t2 = [round_to_tick(value) for value in (sl_raw, *projected_targets)]
     except ValueError:
         return replace(bracket, rejection_reason='INVALID_DATA')
     d_entry = Decimal(str(entry))

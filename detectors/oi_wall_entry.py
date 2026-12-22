@@ -43,6 +43,7 @@ class PendingOIWallPullback:
     pullback_level: float
     contract_key: Optional[Tuple[str, int, str]]
     original_option_premium: Optional[float]
+    original_entry_limit: Optional[float]
     created_timestamp: datetime
     last_evaluated_timestamp: datetime
     max_candles: int
@@ -168,12 +169,21 @@ def _structural_room_for_continuation(
         for lvl in (levels or ())
         if lvl is not None and _safe_pos_float(getattr(lvl, "price", None)) is not None
     ]
-    valid_chain_rows = [
-        row for row in (full_chain or ())
-        if isinstance(row, dict)
-        and _safe_pos_float(row.get("strike")) is not None
-        and _safe_float(row.get(opposing_key)) is not None
-    ]
+    valid_chain_rows: List[Tuple[float, float]] = []
+    for row in (full_chain or ()):
+        if not isinstance(row, dict):
+            continue
+        strike_val = _safe_pos_float(row.get("strike"))
+        if strike_val is None:
+            continue
+        ahead = (strike_val - candidate_spot) * sign
+        oi_val = _safe_float(row.get(opposing_key))
+        if oi_val is None or oi_val < 0.0:
+            # Incomplete forward OI coverage within the required room must fail closed.
+            if 0.0 < ahead < min_room:
+                return False, None, "incomplete_forward_oi_coverage"
+            continue
+        valid_chain_rows.append((strike_val, oi_val))
     if not valid_levels and not valid_chain_rows:
         return False, None, "structural_data_unavailable"
 
@@ -182,15 +192,13 @@ def _structural_room_for_continuation(
         ahead = (price - candidate_spot) * sign
         if ahead > 0.0:
             opposing_distances.append(ahead)
-    for row in valid_chain_rows:
-        strike = float(row["strike"])
-        oi_val = float(row[opposing_key])
+    for strike, oi_val in valid_chain_rows:
         ahead = (strike - candidate_spot) * sign
         if ahead > 0.0 and oi_val > min_oi:
             opposing_distances.append(ahead)
 
     if not opposing_distances:
-        return True, None, "no_opposing_structure_ahead"
+        return False, None, "opposing_structure_unavailable"
     nearest_room = min(opposing_distances)
     if nearest_room < min_room:
         return False, round(nearest_room, 2), "insufficient_structural_room"
@@ -283,6 +291,47 @@ class OIWallEntryFilter:
         self._pending_watch_lifecycle: List[OIWallWatchLifecycle] = []
         self._pending_pullback: Optional[PendingOIWallPullback] = None
         self._last_pullback_confirmed: bool = False
+        self._expired_pullback_guard: Optional[Tuple[str, datetime]] = None
+
+    def _expire_pending_pullback(
+        self,
+        bias: OIWallBias,
+        candle: OHLCVCandle,
+        reason: str,
+        *,
+        release_for_fresh_setup: bool,
+    ) -> OIWallEntryDecision:
+        """Expire an active pullback wait and optionally release the wall for a fresh setup."""
+        pending = self._pending_pullback
+        bars = pending.candles_elapsed if pending is not None else 0
+        logger.info(
+            "OI_WALL_PULLBACK_EXPIRED wall=%s bars=%d reason=%s released=%s",
+            bias.wall_key, bars, reason, release_for_fresh_setup,
+        )
+        self._cancel_delivered_watch(reason, candle)
+        telemetry = self._build_telemetry(
+            bias, entry_status="EXPIRED", filter_state="EXPIRED",
+            candle=candle, rejection_reason=reason,
+        )
+        if release_for_fresh_setup:
+            self._reset_candidate()
+            self.current_wall_key = None
+            self._expired_pullback_guard = (bias.wall_key, _normalize_ist_timestamp(candle.timestamp))
+        else:
+            self._pending_pullback = None
+            self.state = "EXPIRED"
+            self.rejection_reason = reason
+        return OIWallEntryDecision(
+            status="EXPIRED",
+            wall_key=bias.wall_key,
+            decision_id=None,
+            bias=bias,
+            telemetry=telemetry,
+            trigger_price=None,
+            retest_timestamp=None,
+            rejection_reason=reason,
+            reference_price=bias.wall_strike,
+        )
 
     @property
     def pending_pullback(self) -> Optional[PendingOIWallPullback]:
@@ -301,6 +350,7 @@ class OIWallEntryFilter:
         *,
         contract_key: Optional[Tuple[str, int, str]],
         option_premium: Optional[float],
+        option_entry_limit: Optional[float] = None,
         reason: str,
     ) -> OIWallEntryDecision:
         """Hold a newly qualified extended candidate in PENDING_PULLBACK without consuming it."""
@@ -327,6 +377,7 @@ class OIWallEntryFilter:
             pullback_level=pullback_level,
             contract_key=contract_key,
             original_option_premium=_safe_pos_float(option_premium),
+            original_entry_limit=_safe_pos_float(option_entry_limit),
             created_timestamp=candle.timestamp,
             last_evaluated_timestamp=candle.timestamp,
             max_candles=max_candles,
@@ -338,9 +389,10 @@ class OIWallEntryFilter:
         self._last_pullback_confirmed = False
         logger.info(
             "OI_WALL_PULLBACK_WAIT wall=%s cand=%.2f dist=%.2f body=%.2f pb_level=%.3f "
-            "orig_opt=%s contract=%s max_bars=%d reason=%s",
+            "orig_opt=%s orig_limit=%s contract=%s max_bars=%d reason=%s",
             bias.wall_key, candidate_price, original_distance, original_body, pullback_level,
             f"{option_premium:.2f}" if option_premium is not None else "None",
+            f"{option_entry_limit:.2f}" if option_entry_limit is not None else "None",
             contract_key, max_candles, reason,
         )
         telemetry = self._build_telemetry(
@@ -483,6 +535,7 @@ class OIWallEntryFilter:
         self.consumed_wall_timestamps.clear()
         self._watchlist_emitted_keys.clear()
         self._episode_wall_keys.clear()
+        self._expired_pullback_guard = None
         self._last_candle = None
 
     def _reset_candidate(self) -> None:
@@ -536,6 +589,7 @@ class OIWallEntryFilter:
         *,
         contract_key: Optional[Tuple[str, int, str]] = None,
         option_premium: Optional[float] = None,
+        option_entry_limit: Optional[float] = None,
     ) -> OIWallEntryDecision:
         self.latest_watchlist_event = None
         self.latest_expired_decision = None
@@ -716,6 +770,23 @@ class OIWallEntryFilter:
                 reference_price=strike,
             )
 
+        # Prevent immediate replay of the exact expiry candle from re-arming the same wall.
+        if self._expired_pullback_guard is not None:
+            guard_key, guard_ts = self._expired_pullback_guard
+            candle_ts_guard = _normalize_ist_timestamp(candle.timestamp)
+            if bias.wall_key == guard_key and candle_ts_guard <= guard_ts:
+                telemetry = self._build_telemetry(
+                    bias, entry_status="WAITING", filter_state="TRACKING",
+                    candle=candle, rejection_reason="Awaiting fresh post-expiry candle",
+                )
+                return OIWallEntryDecision(
+                    status="WAITING", wall_key=bias.wall_key, decision_id=None,
+                    bias=bias, telemetry=telemetry, trigger_price=None,
+                    retest_timestamp=None, rejection_reason="Awaiting fresh post-expiry candle",
+                    reference_price=bias.wall_strike,
+                )
+            self._expired_pullback_guard = None
+
         # Evaluate an active extended-entry pullback wait before normal RETEST_READY logic.
         if self.state == "PENDING_PULLBACK" and self._pending_pullback is not None:
             pending = self._pending_pullback
@@ -724,23 +795,10 @@ class OIWallEntryFilter:
                 and contract_key is not None
                 and contract_key != pending.contract_key
             ):
-                reason = "Selected option contract changed during pullback wait"
-                logger.info(
-                    "OI_WALL_PULLBACK_INVALIDATED wall=%s bars=%d old_contract=%s new_contract=%s reason=%s",
-                    pending.wall_key, pending.candles_elapsed, pending.contract_key, contract_key, reason,
-                )
-                self._pending_pullback = None
-                self.state = "EXPIRED"
-                self.rejection_reason = reason
-                self._cancel_delivered_watch(reason, candle)
-                telemetry = self._build_telemetry(
-                    bias, entry_status="EXPIRED", filter_state="EXPIRED",
-                    candle=candle, rejection_reason=reason,
-                )
-                return OIWallEntryDecision(
-                    status="EXPIRED", wall_key=bias.wall_key, decision_id=None,
-                    bias=bias, telemetry=telemetry, trigger_price=None,
-                    retest_timestamp=None, rejection_reason=reason, reference_price=strike,
+                return self._expire_pending_pullback(
+                    bias, candle,
+                    "Selected option contract changed during pullback wait",
+                    release_for_fresh_setup=True,
                 )
 
             candle_ts = _normalize_ist_timestamp(candle.timestamp)
@@ -756,14 +814,23 @@ class OIWallEntryFilter:
                     retest_timestamp=None, rejection_reason=self.rejection_reason, reference_price=strike,
                 )
 
+            # Enforce absolute deadline from original qualification BEFORE evaluating qualification.
+            deadline_ts = _normalize_ist_timestamp(pending.created_timestamp) + timedelta(minutes=pending.max_candles)
+            if candle_ts > deadline_ts:
+                return self._expire_pending_pullback(
+                    bias, candle,
+                    f"Adaptive pullback absolute deadline expired ({pending.max_candles}m)",
+                    release_for_fresh_setup=True,
+                )
+
             elapsed = pending.candles_elapsed + 1
             pending = replace(pending, candles_elapsed=elapsed, last_evaluated_timestamp=candle.timestamp)
             self._pending_pullback = pending
 
             retraced = (
-                (candle.high >= pending.pullback_level - 1e-9)
+                (candle.close >= pending.pullback_level - 1e-9)
                 if is_bearish
-                else (candle.low <= pending.pullback_level + 1e-9)
+                else (candle.close <= pending.pullback_level + 1e-9)
             )
             improved_spot = (
                 (candle.close > pending.original_candidate_price)
@@ -773,10 +840,14 @@ class OIWallEntryFilter:
             defended = (candle.close <= strike) if is_bearish else (candle.close >= strike)
             rejected = (candle.close < candle.open) if is_bearish else (candle.close > candle.open)
             curr_prem = _safe_pos_float(option_premium)
+            curr_limit = _safe_pos_float(option_entry_limit)
             cheaper_premium = (
                 curr_prem is not None
                 and pending.original_option_premium is not None
                 and curr_prem < pending.original_option_premium
+                and curr_limit is not None
+                and pending.original_entry_limit is not None
+                and curr_limit < pending.original_entry_limit
             )
             vwap = getattr(candle, "vwap", None)
             max_vwap_ext = settings.oi_wall_max_favorable_vwap_extension_pts
@@ -800,9 +871,10 @@ class OIWallEntryFilter:
             ):
                 logger.info(
                     "OI_WALL_PULLBACK_CONFIRMED wall=%s bars=%d orig_spot=%.2f new_spot=%.2f "
-                    "orig_opt=%.2f new_opt=%.2f pb_level=%.3f",
+                    "orig_opt=%.2f new_opt=%.2f orig_limit=%.2f new_limit=%.2f pb_level=%.3f",
                     pending.wall_key, elapsed, pending.original_candidate_price, candle.close,
-                    pending.original_option_premium, curr_prem, pending.pullback_level,
+                    pending.original_option_premium, curr_prem,
+                    pending.original_entry_limit, curr_limit, pending.pullback_level,
                 )
                 self._pending_pullback = None
                 self._last_pullback_confirmed = True
@@ -820,27 +892,10 @@ class OIWallEntryFilter:
                 )
 
             if elapsed >= pending.max_candles:
-                reason = f"Adaptive pullback window expired ({pending.max_candles} candles)"
-                logger.info(
-                    "OI_WALL_PULLBACK_EXPIRED wall=%s bars=%d orig_spot=%.2f orig_opt=%s "
-                    "curr_opt=%s pb_level=%.3f",
-                    pending.wall_key, elapsed, pending.original_candidate_price,
-                    f"{pending.original_option_premium:.2f}" if pending.original_option_premium is not None else "None",
-                    f"{curr_prem:.2f}" if curr_prem is not None else "None",
-                    pending.pullback_level,
-                )
-                self._pending_pullback = None
-                self.state = "EXPIRED"
-                self.rejection_reason = reason
-                self._cancel_delivered_watch(reason, candle)
-                telemetry = self._build_telemetry(
-                    bias, entry_status="EXPIRED", filter_state="EXPIRED",
-                    candle=candle, rejection_reason=reason,
-                )
-                return OIWallEntryDecision(
-                    status="EXPIRED", wall_key=bias.wall_key, decision_id=None,
-                    bias=bias, telemetry=telemetry, trigger_price=None,
-                    retest_timestamp=None, rejection_reason=reason, reference_price=strike,
+                return self._expire_pending_pullback(
+                    bias, candle,
+                    f"Adaptive pullback window expired ({pending.max_candles} candles)",
+                    release_for_fresh_setup=True,
                 )
 
             telemetry = self._build_telemetry(

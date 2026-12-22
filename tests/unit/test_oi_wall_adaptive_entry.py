@@ -121,17 +121,19 @@ def _arm_to_retest_ready(f, side, strike, t0):
     assert f.state == "RETEST_READY"
 
 
-def _qualify_extended(f, side, strike, t0, o, h, lo, c, *, contract_key=("2026-12-29", 25450, "PE"), opt_px=60.0):
+def _qualify_extended(f, side, strike, t0, o, h, lo, c, *, contract_key=("2026-12-29", 25450, "PE"), opt_px=60.0, opt_limit=None):
     _arm_to_retest_ready(f, side, strike, t0)
     t_q = t0 + timedelta(minutes=2)
     qc = _candle(t_q, o, h, lo, c)
     decision = f.update(_bias(strike, side, t_q, persistence=4), qc, [])
     assert decision.status == "QUALIFIED"
+    eff_limit = (opt_px + 0.5) if opt_limit is None else opt_limit
     pending = f.enter_pending_pullback(
         decision,
         qc,
         contract_key=contract_key,
         option_premium=opt_px,
+        option_entry_limit=eff_limit,
         reason="Test extended entry",
     )
     assert pending.status == "WAITING"
@@ -373,16 +375,17 @@ def test_valid_bearish_pullback_exact_50pct_boundary_and_cheaper_premium():
     assert abs(f.pending_pullback.pullback_level - 25444.075) < 1e-6
 
     t1 = t_q + timedelta(minutes=1)
-    # High touches exact 50% level (25444.075), bearish close improved (25442.0 > 25438.15), cheaper premium (56.5 < 60.0)
+    # Close sits at exact 50% level (25444.075), bearish rejection, cheaper LTP + entry limit
     d1 = f.update(
         _bias(25450.0, "CE", t1, persistence=5),
-        _candle(t1, 25443.8, 25444.075, 25441.5, 25442.0),
+        _candle(t1, 25445.5, 25446.5, 25443.5, 25444.075),
         [],
         contract_key=("2026-12-29", 25450, "PE"),
         option_premium=56.5,
+        option_entry_limit=57.0,
     )
     assert d1.status == "QUALIFIED"
-    assert d1.trigger_price == 25442.0
+    assert d1.trigger_price == 25444.075
     assert d1.retest_timestamp == t1
     assert f.pending_pullback is None
 
@@ -398,13 +401,14 @@ def test_valid_bullish_pullback():
     t1 = t_q + timedelta(minutes=1)
     d1 = f.update(
         _bias(25400.0, "PE", t1, persistence=5),
-        _candle(t1, 25410.0, 25414.0, 25408.5, 25413.0),
+        _candle(t1, 25407.0, 25409.5, 25406.5, 25409.0),
         [],
         contract_key=("2026-12-29", 25400, "CE"),
         option_premium=64.0,
+        option_entry_limit=64.5,
     )
     assert d1.status == "QUALIFIED"
-    assert d1.trigger_price == 25413.0
+    assert d1.trigger_price == 25409.0
     assert d1.retest_timestamp == t1
 
 
@@ -417,19 +421,18 @@ def test_pullback_rejects_insufficient_retrace_missing_rejection_and_higher_prem
     )
     # Bar 1: insufficient retracement (high 25443.0 < 25444.075)
     t1 = t_q + timedelta(minutes=1)
-    d1 = f.update(_bias(25450.0, "CE", t1, 5), _candle(t1, 25442.0, 25443.0, 25439.0, 25440.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=55.0)
+    d1 = f.update(_bias(25450.0, "CE", t1, 5), _candle(t1, 25442.0, 25443.0, 25439.0, 25440.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=55.0, option_entry_limit=55.5)
     assert d1.status == "WAITING"
 
     # Bar 2: cheaper premium + retraced, but bullish close (no rejection)
     t2 = t_q + timedelta(minutes=2)
-    d2 = f.update(_bias(25450.0, "CE", t2, 6), _candle(t2, 25440.0, 25446.0, 25439.5, 25445.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=54.0)
+    d2 = f.update(_bias(25450.0, "CE", t2, 6), _candle(t2, 25440.0, 25446.0, 25439.5, 25445.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=54.0, option_entry_limit=54.5)
     assert d2.status == "WAITING"
 
     # Bar 3: retraced + bearish rejection, but premium NOT cheaper (60.5 >= 60.0) -> expires!
     t3 = t_q + timedelta(minutes=3)
-    d3 = f.update(_bias(25450.0, "CE", t3, 7), _candle(t3, 25446.0, 25447.0, 25441.0, 25442.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=60.5)
+    d3 = f.update(_bias(25450.0, "CE", t3, 7), _candle(t3, 25446.0, 25447.0, 25444.0, 25444.5), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=60.5, option_entry_limit=61.0)
     assert d3.status == "EXPIRED"
-    assert f.state == "EXPIRED"
     assert f.pending_pullback is None
 
 
@@ -442,21 +445,21 @@ def test_pullback_valid_on_third_candle_and_duplicate_candle_does_not_advance_ti
     )
     t1 = t_q + timedelta(minutes=1)
     c1 = _candle(t1, 25439.0, 25441.0, 25437.0, 25438.0)
-    assert f.update(_bias(25450.0, "CE", t1, 5), c1, [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0).status == "WAITING"
+    assert f.update(_bias(25450.0, "CE", t1, 5), c1, [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0, option_entry_limit=59.5).status == "WAITING"
     assert f.pending_pullback.candles_elapsed == 1
     # Replaying identical candle timestamp must NOT advance timer!
-    assert f.update(_bias(25450.0, "CE", t1, 5), c1, [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0).status == "WAITING"
+    assert f.update(_bias(25450.0, "CE", t1, 5), c1, [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0, option_entry_limit=59.5).status == "WAITING"
     assert f.pending_pullback.candles_elapsed == 1
 
     t2 = t_q + timedelta(minutes=2)
-    assert f.update(_bias(25450.0, "CE", t2, 6), _candle(t2, 25439.0, 25441.0, 25437.0, 25438.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0).status == "WAITING"
+    assert f.update(_bias(25450.0, "CE", t2, 6), _candle(t2, 25439.0, 25441.0, 25437.0, 25438.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=59.0, option_entry_limit=59.5).status == "WAITING"
     assert f.pending_pullback.candles_elapsed == 2
 
-    # Valid pullback on 3rd candle succeeds
+    # Valid pullback on 3rd candle succeeds (close retained >= 25444.075)
     t3 = t_q + timedelta(minutes=3)
-    d3 = f.update(_bias(25450.0, "CE", t3, 7), _candle(t3, 25445.0, 25446.5, 25441.0, 25442.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=55.5)
+    d3 = f.update(_bias(25450.0, "CE", t3, 7), _candle(t3, 25446.5, 25447.0, 25444.0, 25445.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=55.5, option_entry_limit=56.0)
     assert d3.status == "QUALIFIED"
-    assert d3.trigger_price == 25442.0
+    assert d3.trigger_price == 25445.0
 
 
 def test_pullback_expiry_cannot_be_revived_by_fourth_candle():
@@ -465,14 +468,15 @@ def test_pullback_expiry_cannot_be_revived_by_fourth_candle():
     t_q = _qualify_extended(f, "CE", 25450.0, t0, 25452.70, 25453.25, 25437.30, 25438.15)
     for m in (1, 2, 3):
         tm = t_q + timedelta(minutes=m)
-        d = f.update(_bias(25450.0, "CE", tm, 4 + m), _candle(tm, 25438.0, 25440.0, 25435.0, 25437.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=61.0)
+        d = f.update(_bias(25450.0, "CE", tm, 4 + m), _candle(tm, 25438.0, 25440.0, 25435.0, 25437.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=61.0, option_entry_limit=61.5)
     assert d.status == "EXPIRED"
 
-    # 4th candle with perfect pullback CANNOT revive expired candidate
+    # 4th candle with perfect pullback CANNOT immediately revive expired candidate (starts fresh instead)
     t4 = t_q + timedelta(minutes=4)
-    d4 = f.update(_bias(25450.0, "CE", t4, 8), _candle(t4, 25447.0, 25449.0, 25441.0, 25442.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=50.0)
-    assert d4.status == "EXPIRED"
-    assert f.state == "EXPIRED"
+    d4 = f.update(_bias(25450.0, "CE", t4, 8), _candle(t4, 25447.0, 25449.0, 25444.0, 25445.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=50.0, option_entry_limit=50.5)
+    assert d4.status == "WAITING"
+    assert f.state != "QUALIFIED"
+    assert f.pending_pullback is None
 
 
 @pytest.mark.parametrize("event", ["breach", "wall_roll", "contract_change", "session_reset", "wall_vanish"])
@@ -615,15 +619,15 @@ def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
     assert engine.tick(c_q, chain(25432.0, 60.0), _atm(25432.0, pe_ltp=60.0), 0.0, levels) is None
     assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
 
-    # Pullback bar 1: retraces >= 25441.0, rejects bearish to 25440.0, cheaper premium 55.0 < 60.0
+    # Pullback bar 1: close >= 25441.0 (25442.0), rejects bearish, cheaper LTP + entry limit (55.0 < 60.0)
     t_pb = t_q + timedelta(minutes=1)
-    c_pb = _candle(t_pb, 25444.0, 25445.0, 25439.0, 25440.0)
-    sig = engine.tick(c_pb, chain(25440.0, 55.0), _atm(25440.0, pe_ltp=55.0), 0.0, levels)
+    c_pb = _candle(t_pb, 25444.0, 25445.0, 25441.5, 25442.0)
+    sig = engine.tick(c_pb, chain(25442.0, 55.0), _atm(25442.0, pe_ltp=55.0), 0.0, levels)
     assert sig is not None
-    assert sig.trigger_price == 25440.0
+    assert sig.trigger_price == 25442.0
     assert sig.timestamp == t_pb
-    assert sig.stop_loss == 25456.0   # fresh 16 pt SL from 25440.0 (NOT 25448.0 from 25432.0!)
-    assert sig.target_1 == 25415.0    # fresh 25 pt T1 from 25440.0
+    assert sig.stop_loss == 25458.0   # fresh 16 pt SL from 25442.0 (NOT 25448.0 from 25432.0!)
+    assert sig.target_1 == 25417.0    # fresh 25 pt T1 from 25442.0
     assert engine.oi_wall_filter.state == "CONSUMED"
 
     # No duplicate signal on next bar
@@ -693,9 +697,269 @@ def test_pullback_vwap_guard_cannot_be_bypassed_and_expiry_does_not_loop():
         d = f.update(_bias(25450.0, "CE", tm, 4 + m, oi_chg=0.5), _candle(tm, 25440.0, 25441.0, 25437.0, 25438.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=61.0)
     assert d.status == "EXPIRED"
 
-    # Repeated ticks on same wall never recreate pending pullback loop
+    # Repeated ticks on same wall never recreate pending pullback loop without a fresh lifecycle
     for m in (4, 5):
         tm = t_q + timedelta(minutes=m)
-        dx = f.update(_bias(25450.0, "CE", tm, 4 + m, oi_chg=0.5), _candle(tm, 25446.0, 25447.0, 25440.0, 25442.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=50.0)
-        assert dx.status == "EXPIRED"
+        dx = f.update(_bias(25450.0, "CE", tm, 4 + m, oi_chg=0.5), _candle(tm, 25446.0, 25447.0, 25440.0, 25442.0), [], contract_key=("2026-12-29", 25450, "PE"), option_premium=50.0, option_entry_limit=50.5)
+        assert dx.status != "QUALIFIED"
+        assert f.pending_pullback is None
+
+
+# ─── PR #263 review findings regression tests ────────────────────────────────
+
+
+def test_finding1_falling_midpoint_cannot_authorize_higher_ltp_or_entry_limit():
+    """Compare sizing reference LTP and calculated entry limit, never bid-ask midpoint."""
+    engine = AresEngine()
+    t0 = datetime(2026, 12, 22, 9, 40)
+    levels = [ResistanceLevel(price=25400.0, source="ROUND", strength=2)]
+
+    def chain(spot, *, pe_ltp, pe_bid, pe_ask):
+        row = _chain_row(
+            25450, spot=spot, expiry="2026-12-29", pe_ltp=pe_ltp, pe_delta=-0.50,
+            ce_oi=9_900_000, ce_oi_chg=14.0, pe_oi=1_000_000, pe_oi_chg=1.0,
+        )
+        row["pe_bid"] = pe_bid
+        row["pe_ask"] = pe_ask
+        return [row]
+
+    engine.tick(_candle(t0, 25446.0, 25449.0, 25435.0, 25440.0), chain(25440.0, pe_ltp=45.0, pe_bid=44.0, pe_ask=46.0), _atm(25440.0, pe_ltp=45.0), 0.0, levels)
+    engine.tick(_candle(t0 + timedelta(minutes=1), 25440.0, 25441.0, 25420.0, 25425.0), chain(25425.0, pe_ltp=52.0, pe_bid=51.0, pe_ask=53.0), _atm(25425.0, pe_ltp=52.0), 0.0, levels)
+    engine.tick(_candle(t0 + timedelta(minutes=2), 25425.0, 25432.0, 25422.0, 25430.0), chain(25430.0, pe_ltp=50.0, pe_bid=49.0, pe_ask=51.0), _atm(25430.0, pe_ltp=50.0), 0.0, levels)
+
+    # Extended entry: LTP=56.0, bid=52.0, ask=60.0 (mid=56.0, entry_limit=56.50)
+    t_q = t0 + timedelta(minutes=3)
+    assert engine.tick(_candle(t_q, 25436.0, 25440.0, 25430.0, 25432.0), chain(25432.0, pe_ltp=56.0, pe_bid=52.0, pe_ask=60.0), _atm(25432.0, pe_ltp=56.0), 0.0, levels) is None
+    assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
+
+    # Bar 1: midpoint FALLS (56 -> 50), spot closes above 50% retrace (25442 >= 25441),
+    # BUT sizing LTP rose (58.0 > 56.0) and entry_limit rose (58.50 > 56.50) -> MUST NOT qualify!
+    t1 = t_q + timedelta(minutes=1)
+    assert engine.tick(_candle(t1, 25446.0, 25447.0, 25441.0, 25442.0), chain(25442.0, pe_ltp=58.0, pe_bid=40.0, pe_ask=60.0), _atm(25442.0, pe_ltp=58.0), 0.0, levels) is None
+    assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
+
+    # Bar 2: LTP falls (55.0 < 56.0) AND entry_limit falls (55.50 < 56.50) -> qualifies!
+    t2 = t_q + timedelta(minutes=2)
+    sig = engine.tick(_candle(t2, 25446.0, 25447.0, 25441.0, 25442.0), chain(25442.0, pe_ltp=55.0, pe_bid=54.5, pe_ask=55.5), _atm(25442.0, pe_ltp=55.0), 0.0, levels)
+    assert sig is not None
+    assert sig.trigger_price == 25442.0
+
+
+def test_finding1_higher_entry_limit_rejects_even_with_lower_ltp_bullish_and_bearish():
+    """If original ask capped entry_limit lower than pullback entry_limit, reject even if LTP fell."""
+    for side, strike, o, h, lo, c, pb_c, contract_type in (
+        ("CE", 25450.0, 25452.0, 25453.0, 25431.0, 25432.0, 25442.0, "PE"),
+        ("PE", 25400.0, 25398.0, 25419.0, 25397.0, 25418.0, 25408.0, "CE"),
+    ):
+        f = OIWallEntryFilter()
+        t0 = datetime(2026, 12, 22, 9, 28)
+        _arm_to_retest_ready(f, side, strike, t0)
+        t_q = t0 + timedelta(minutes=2)
+        qc = _candle(t_q, o, h, lo, c)
+        dec = f.update(_bias(strike, side, t_q, persistence=4), qc, [])
+        # Original: LTP=60.0, entry_limit=58.0 (capped by ask=58.0)
+        f.enter_pending_pullback(
+            dec, qc, contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=60.0, option_entry_limit=58.0, reason="ext",
+        )
+        t1 = t_q + timedelta(minutes=1)
+        pbc = _candle(t1, pb_c + (2.0 if side == "CE" else -2.0), max(pb_c + 3.0, pb_c), min(pb_c - 3.0, pb_c), pb_c)
+        # Pullback: LTP fell (59.0 < 60.0), BUT entry_limit rose (59.5 > 58.0) -> WAITING
+        d1 = f.update(
+            _bias(strike, side, t1, persistence=5), pbc, [],
+            contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=59.0, option_entry_limit=59.5,
+        )
+        assert d1.status == "WAITING"
+        # Pullback: both LTP (57.0 < 60.0) and entry_limit (57.5 < 58.0) strictly lower -> QUALIFIED
+        t2 = t_q + timedelta(minutes=2)
+        pbc2 = _candle(t2, pb_c + (2.0 if side == "CE" else -2.0), max(pb_c + 3.0, pb_c), min(pb_c - 3.0, pb_c), pb_c)
+        d2 = f.update(
+            _bias(strike, side, t2, persistence=6), pbc2, [],
+            contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=57.0, option_entry_limit=57.5,
+        )
+        assert d2.status == "QUALIFIED"
+
+
+def test_finding2_wick_only_50pct_touch_does_not_qualify_bearish_and_bullish():
+    """Completed decision candle close must retain the 50% retracement improvement."""
+    # Bearish: wall 25450, orig 25438.15 -> pb_level = 25444.075
+    f_bear = OIWallEntryFilter()
+    t0 = datetime(2026, 12, 22, 9, 28)
+    _arm_to_retest_ready(f_bear, "CE", 25450.0, t0)
+    t_q = t0 + timedelta(minutes=2)
+    qc = _candle(t_q, 25452.70, 25453.25, 25437.30, 25438.15)
+    dec = f_bear.update(_bias(25450.0, "CE", t_q, persistence=4), qc, [])
+    f_bear.enter_pending_pullback(dec, qc, contract_key=("2026-12-29", 25450, "PE"), option_premium=60.0, option_entry_limit=60.5, reason="ext")
+
+    t1 = t_q + timedelta(minutes=1)
+    # High touches 25446.0 (>= 25444.075), bearish close only 25442.0 (< 25444.075) -> MUST NOT qualify!
+    assert f_bear.update(
+        _bias(25450.0, "CE", t1, 5), _candle(t1, 25445.0, 25446.0, 25441.0, 25442.0), [],
+        contract_key=("2026-12-29", 25450, "PE"), option_premium=55.0, option_entry_limit=55.5,
+    ).status == "WAITING"
+    # Bar 2: close sits exactly on 25444.075 -> QUALIFIED!
+    t2 = t_q + timedelta(minutes=2)
+    assert f_bear.update(
+        _bias(25450.0, "CE", t2, 6), _candle(t2, 25446.0, 25447.0, 25443.5, 25444.075), [],
+        contract_key=("2026-12-29", 25450, "PE"), option_premium=55.0, option_entry_limit=55.5,
+    ).status == "QUALIFIED"
+
+    # Bullish symmetry: wall 25400, orig 25418.0 -> pb_level = 25409.0
+    f_bull = OIWallEntryFilter()
+    _arm_to_retest_ready(f_bull, "PE", 25400.0, t0)
+    qc_b = _candle(t_q, 25406.0, 25419.0, 25405.0, 25418.0)
+    dec_b = f_bull.update(_bias(25400.0, "PE", t_q, persistence=4), qc_b, [])
+    f_bull.enter_pending_pullback(dec_b, qc_b, contract_key=("2026-12-29", 25400, "CE"), option_premium=70.0, option_entry_limit=70.5, reason="ext")
+
+    # Low touches 25407.0 (<= 25409.0), bullish close only 25413.0 (> 25409.0) -> MUST NOT qualify!
+    assert f_bull.update(
+        _bias(25400.0, "PE", t1, 5), _candle(t1, 25408.0, 25414.0, 25407.0, 25413.0), [],
+        contract_key=("2026-12-29", 25400, "CE"), option_premium=64.0, option_entry_limit=64.5,
+    ).status == "WAITING"
+    # Bar 2: close sits exactly on 25409.0 -> QUALIFIED!
+    assert f_bull.update(
+        _bias(25400.0, "PE", t2, 6), _candle(t2, 25406.0, 25410.0, 25405.5, 25409.0), [],
+        contract_key=("2026-12-29", 25400, "CE"), option_premium=64.0, option_entry_limit=64.5,
+    ).status == "QUALIFIED"
+
+
+def test_finding3_incomplete_forward_structural_coverage_fails_closed():
+    """Missing opposing levels or incomplete forward OI rows must never authorize momentum override."""
+    t0 = datetime(2026, 12, 22, 10, 10)
+    candles_bear = _build_momentum_candles(t0 - timedelta(minutes=5), [25468, 25462, 25456, 25450, 25444, 25432])
+    tracker_bear, chain_bear = _setup_tracker_and_chain(t0, spot_then=25456.0, spot_now=25432.0, ltp_then=48.0, ltp_now=60.0)
+
+    # Only defended wall behind spot (25450 > 25432), NO opposing levels ahead -> fail closed!
+    res_no_ahead = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25432.0,
+        timestamp=t0,
+        candles=candles_bear,
+        full_chain=chain_bear,
+        atm=_atm(25432.0, pe_ltp=60.0),
+        tracker=tracker_bear,
+        levels=[ResistanceLevel(price=25450.0, source="OI_WALL", strength=3)],
+        config=settings,
+    )
+    assert res_no_ahead.allowed is False
+    assert res_no_ahead.room_ok is False
+
+    # Distant opposing level (25370, 62 pts ahead), BUT incomplete PE OI on an ahead strike within 40 pts -> fail closed!
+    row_incomplete = _chain_row(25400, spot=25432.0, expiry="2026-12-29", pe_oi=None)
+    res_inc_oi = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25432.0,
+        timestamp=t0,
+        candles=candles_bear,
+        full_chain=chain_bear + [row_incomplete],
+        atm=_atm(25432.0, pe_ltp=60.0),
+        tracker=tracker_bear,
+        levels=[ResistanceLevel(price=25370.0, source="PDL", strength=3)],
+        config=settings,
+    )
+    assert res_inc_oi.allowed is False
+    assert res_inc_oi.room_ok is False
+
+    # Bullish symmetry: missing opposing CE levels ahead -> fail closed!
+    candles_bull = _build_momentum_candles(t0 - timedelta(minutes=5), [25382, 25388, 25394, 25400, 25406, 25418])
+    tracker_bull, chain_bull = _setup_tracker_and_chain(t0, opt_type="CE", spot_then=25394.0, spot_now=25418.0, ltp_then=48.0, ltp_now=60.0, delta=0.50)
+    res_bull_no_ahead = evaluate_oi_wall_continuation(
+        direction=Direction.BULLISH,
+        candidate_spot=25418.0,
+        timestamp=t0,
+        candles=candles_bull,
+        full_chain=chain_bull,
+        atm=_atm(25418.0, ce_ltp=60.0),
+        tracker=tracker_bull,
+        levels=[ResistanceLevel(price=25400.0, source="OI_WALL", strength=3)],
+        config=settings,
+    )
+    assert res_bull_no_ahead.allowed is False
+    assert res_bull_no_ahead.room_ok is False
+
+
+def test_finding4_expired_pending_allows_fresh_same_wall_lifecycle_not_immediate_revival():
+    """After pullback expiry, bar 4 cannot revive it, yet a genuinely fresh interaction->excursion->retest can qualify."""
+    engine = AresEngine()
+    t0 = datetime(2026, 12, 22, 9, 40)
+    levels = [ResistanceLevel(price=25400.0, source="ROUND", strength=2)]
+
+    def chain(spot, pe_ltp):
+        return [
+            _chain_row(
+                25450, spot=spot, expiry="2026-12-29", pe_ltp=pe_ltp, pe_delta=-0.50,
+                ce_oi=9_900_000, ce_oi_chg=14.0, pe_oi=1_000_000, pe_oi_chg=1.0,
+            )
+        ]
+
+    # Arm CE:25450 -> extended qualification at t0+3 (dist=18 >= 16, room=32 < 40)
+    assert engine.tick(_candle(t0, 25446.0, 25449.0, 25435.0, 25440.0), chain(25440.0, 45.0), _atm(25440.0, pe_ltp=45.0), 0.0, levels) is None
+    assert engine.tick(_candle(t0 + timedelta(minutes=1), 25440.0, 25441.0, 25420.0, 25425.0), chain(25425.0, 52.0), _atm(25425.0, pe_ltp=52.0), 0.0, levels) is None
+    assert engine.tick(_candle(t0 + timedelta(minutes=2), 25425.0, 25432.0, 25422.0, 25430.0), chain(25430.0, 50.0), _atm(25430.0, pe_ltp=50.0), 0.0, levels) is None
+    t_q = t0 + timedelta(minutes=3)
+    assert engine.tick(_candle(t_q, 25436.0, 25440.0, 25430.0, 25432.0), chain(25432.0, 60.0), _atm(25432.0, pe_ltp=60.0), 0.0, levels) is None
+    assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
+
+    # Expire after 3 bars without pullback
+    for m in (1, 2, 3):
+        tm = t_q + timedelta(minutes=m)
+        assert engine.tick(_candle(tm, 25433.0, 25435.0, 25428.0, 25430.0), chain(25430.0, 61.0), _atm(25430.0, pe_ltp=61.0), 0.0, levels) is None
+    assert engine.oi_wall_filter.pending_pullback is None
+
+    # Bar 4: even a perfect pullback candle MUST NOT immediately revive the expired candidate
+    t4 = t_q + timedelta(minutes=4)
+    assert engine.tick(_candle(t4, 25447.0, 25449.0, 25442.0, 25443.0), chain(25443.0, 50.0), _atm(25443.0, pe_ltp=50.0), 0.0, levels) is None
+
+    # Subsequent genuinely fresh excursion + persistence + normal retest on the SAME CE:25450 wall qualifies!
+    t5 = t_q + timedelta(minutes=5)
+    assert engine.tick(_candle(t5, 25443.0, 25444.0, 25420.0, 25425.0), chain(25425.0, 55.0), _atm(25425.0, pe_ltp=55.0), 0.0, levels) is None
+    t6 = t_q + timedelta(minutes=6)
+    assert engine.tick(_candle(t6, 25425.0, 25432.0, 25422.0, 25430.0), chain(25430.0, 52.0), _atm(25430.0, pe_ltp=52.0), 0.0, levels) is None
+    t7 = t_q + timedelta(minutes=7)
+    sig = engine.tick(_candle(t7, 25444.0, 25448.0, 25438.0, 25440.0), chain(25440.0, 48.0), _atm(25440.0, pe_ltp=48.0), 0.0, levels)
+    assert sig is not None
+    assert sig.setup_type == SetupType.OI_WALL_REJECTION
+    assert sig.trigger_price == 25440.0
+    assert sig.timestamp == t7
+
+
+def test_finding5_absolute_3min_deadline_enforced_with_missing_candles():
+    """Missing candles must not stretch the 3-minute pullback deadline; duplicate timestamps stay idempotent."""
+    for side, strike, o, h, lo, c, pb_c, contract_type in (
+        ("CE", 25450.0, 25452.70, 25453.25, 25437.30, 25438.15, 25445.0, "PE"),
+        ("PE", 25400.0, 25397.30, 25418.70, 25396.75, 25418.0, 25408.0, "CE"),
+    ):
+        f = OIWallEntryFilter()
+        t0 = datetime(2026, 12, 22, 9, 28)
+        _arm_to_retest_ready(f, side, strike, t0)
+        t_q = t0 + timedelta(minutes=2)
+        qc = _candle(t_q, o, h, lo, c)
+        dec = f.update(_bias(strike, side, t_q, persistence=4), qc, [])
+        f.enter_pending_pullback(
+            dec, qc, contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=60.0, option_entry_limit=60.5, reason="ext",
+        )
+
+        # Replay created timestamp -> idempotent WAITING, does not advance or expire
+        dup = f.update(
+            _bias(strike, side, t_q, 4), qc, [],
+            contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=50.0, option_entry_limit=50.5,
+        )
+        assert dup.status == "WAITING"
+        assert f.pending_pullback is not None
+        assert f.pending_pullback.candles_elapsed == 0
+
+        # Minutes +1, +2, +3 are MISSING; next candle arrives at +4 with a perfect pullback -> MUST EXPIRE!
+        t_late = t_q + timedelta(minutes=4)
+        late_c = _candle(t_late, pb_c + (2.0 if side == "CE" else -2.0), max(pb_c + 3.0, pb_c), min(pb_c - 3.0, pb_c), pb_c)
+        d_late = f.update(
+            _bias(strike, side, t_late, 5), late_c, [],
+            contract_key=("2026-12-29", int(strike), contract_type),
+            option_premium=50.0, option_entry_limit=50.5,
+        )
+        assert d_late.status == "EXPIRED"
+        assert "deadline" in (d_late.rejection_reason or "").lower()
         assert f.pending_pullback is None

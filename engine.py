@@ -4,7 +4,6 @@ import logging
 from collections import deque
 from datetime import datetime, time, timedelta
 from statistics import mean
-from types import SimpleNamespace
 from typing import Optional, List, Dict, Any
 
 from models import OHLCVCandle, ATMStrikes, AresSignal, ResistanceLevel, Direction, SetupType, OIWallBias, OIWallEntryDecision
@@ -21,11 +20,8 @@ from detectors.exhaustion import ExhaustionDetector
 from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
-from iv_option_gate import (
-    ContractHistoryTracker,
-    _resolve_target_contract,
-    evaluate_iv_option_gate,
-)
+from iv_option_gate import ContractHistoryTracker, evaluate_iv_option_gate
+from options_math import _calculate_entry_limit, _select_contract
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
 logger = logging.getLogger(__name__)
@@ -274,13 +270,18 @@ class AresEngine:
         )
         pb_contract_key = None
         pb_option_premium = None
+        pb_option_entry_limit = None
         if isinstance(oi_wall_bias, OIWallBias) and self.oi_wall_filter.state == "PENDING_PULLBACK":
-            pb_contract_key, pb_option_premium = self._resolve_oi_wall_contract_quote(
-                oi_wall_bias.direction, candle.close, candle.timestamp, full_chain, atm
+            pb_contract_key, pb_option_premium, pb_option_entry_limit = self._resolve_oi_wall_contract_quote(
+                oi_wall_bias.direction, candle.close, candle.timestamp, full_chain,
             )
         if isinstance(oi_wall_bias, OIWallBias):
             update_kwargs = (
-                {"contract_key": pb_contract_key, "option_premium": pb_option_premium}
+                {
+                    "contract_key": pb_contract_key,
+                    "option_premium": pb_option_premium,
+                    "option_entry_limit": pb_option_entry_limit,
+                }
                 if self.oi_wall_filter.state == "PENDING_PULLBACK"
                 else {}
             )
@@ -405,14 +406,15 @@ class AresEngine:
                         oi_wall_decision.wall_key, cand_spot, wall_dist, candle_body, cont.metrics,
                     )
                 else:
-                    c_key, c_prem = self._resolve_oi_wall_contract_quote(
-                        oi_wall_decision.bias.direction, cand_spot, candle.timestamp, full_chain, atm
+                    c_key, c_prem, c_limit = self._resolve_oi_wall_contract_quote(
+                        oi_wall_decision.bias.direction, cand_spot, candle.timestamp, full_chain,
                     )
                     ack = self.oi_wall_filter.enter_pending_pullback(
                         oi_wall_decision,
                         candle,
                         contract_key=c_key,
                         option_premium=c_prem,
+                        option_entry_limit=c_limit,
                         reason=f"Extended entry awaiting pullback ({cont.reason})",
                     )
                     self._latest_oi_wall_context = ack.telemetry.to_dict()
@@ -602,17 +604,24 @@ class AresEngine:
         spot: float,
         timestamp: datetime,
         full_chain: List[Dict[str, Any]],
-        atm: ATMStrikes,
     ):
-        """Resolve exact `(expiry, strike, option_type)` key and live effective premium."""
-        probe = SimpleNamespace(direction=direction, trigger_price=spot, timestamp=timestamp)
-        resolved = _resolve_target_contract(probe, full_chain, atm, settings)
-        if resolved is None:
-            return None, None
-        expiry, strike, opt_type, _iv, ltp_now, *_rest = resolved
+        """Resolve exact contract key, sizing reference LTP, and calculated buy entry limit."""
+        selected = _select_contract(
+            direction.value, full_chain, as_of=timestamp, spot=spot, config=settings,
+        )
+        if selected is None:
+            return None, None, None
+        row, strike, opt_type, ref_premium, _greeks, _sec_id = selected
+        expiry = str(row.get("expiry_date") or "").strip()
         if not expiry:
-            return None, None
-        return (expiry, int(strike), str(opt_type).upper()), ltp_now
+            return None, None, None
+        side = str(opt_type).lower()
+        entry_limit = _calculate_entry_limit(
+            float(ref_premium), row.get(f"{side}_ask"), float(settings.options_slippage_buffer_pts),
+        )
+        if entry_limit is None:
+            return None, None, None
+        return (expiry, int(strike), str(opt_type).upper()), float(ref_premium), float(entry_limit)
 
     def _warm_detectors_without_signal(
         self,
