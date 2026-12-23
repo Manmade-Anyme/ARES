@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,11 +10,83 @@ from option_expansion import ExpansionPublisher
 START = datetime(2026, 12, 22, 9, 20, tzinfo=IST)
 
 
+@pytest.fixture(autouse=True)
+def no_real_jev(monkeypatch):
+    monkeypatch.delenv('TYPESAFE_API_KEY', raising=False)
+
+
 def chain(spot=25000):
     return [dict(strike=strike, expiry_date='2026-12-22', underlying_spot=spot, spot_from_chain=True,
                  ce_bid=99, ce_ask=101, ce_ltp=150, pe_ltp=80,
                  ce_delta=.5, pe_delta=-.5)
             for strike in range(24950, 25101, 50)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['ready', 'flat', 'timeout', 'partial', 'closing', 'legacy', 'retry', 'disabled'])
+async def test_jev_pair(monkeypatch, mode):
+    import premium_jev as jev
+    from postgrest.exceptions import APIError
+    from postgrest.types import ReturnMethod
+    monkeypatch.setenv('TYPESAFE_API_KEY', 'fake')
+    monkeypatch.setenv('JEV_PREMIUM_ENABLED', 'false' if mode == 'disabled' else 'true')
+    client = MagicMock()
+    monkeypatch.setattr(jev, 'TypeSafeClient', client)
+    invoke = client.return_value.__enter__.return_value.system_one
+    model = SimpleNamespace(nouls={}, choices={}, scores={})
+    for side in ('CE', 'PE'):
+        model.nouls[side] = SimpleNamespace(noul=.78 if side == 'CE' else .25)
+        model.choices[side + '_regime'] = SimpleNamespace(choice='BUILDING')
+        for key in jev.AXES:
+            model.scores[side + '_' + key] = SimpleNamespace(score=3)
+    if mode == 'partial':
+        model.nouls['PE'].noul = float('nan')
+    if mode == 'timeout':
+        invoke.side_effect = TimeoutError
+    invoke.return_value = model
+    start = START.replace(hour=15, minute=20) if mode == 'closing' else START
+    at = start + timedelta(minutes=5)
+    monkeypatch.setattr(jev, 'now', lambda: at + timedelta(seconds=1))
+    db = MagicMock()
+    upsert = db.table.return_value.upsert
+    if mode == 'legacy':
+        upsert.return_value.execute.side_effect = [APIError(dict(code='PGRST204', message='forecast missing')), None]
+    if mode == 'retry':
+        upsert.return_value.execute.side_effect = [TimeoutError(), None]
+    worker = ExpansionPublisher()
+    for minute in (0, 2, 5, 6):
+        rising = minute >= 5 and mode != 'flat'
+        rows = chain(25020 if rising else 25000)
+        for row in rows:
+            row.update(ce_oi=400, pe_oi=500, account='private')
+            if rising:
+                row.update(ce_bid=109, ce_ask=111, pe_ltp=70)
+        worker.observe(start + timedelta(minutes=minute), rows, 50, db)
+        if worker.pending:
+            await worker.pending
+    assert worker.published == at
+    assert upsert.call_count == (2 if mode in ('legacy', 'retry') else 1)
+    assert upsert.call_args.kwargs['returning'] == ReturnMethod.minimal
+    ce, pe = upsert.call_args.args[0]
+    assert invoke.call_count == (0 if mode in ('closing', 'disabled') else 1)
+    if mode == 'legacy':
+        assert 'forecast' not in ce
+        return
+    if mode in ('timeout', 'closing', 'disabled'):
+        assert ce['forecast']['inference_status'] == 'UNAVAILABLE'
+        return
+    assert 'private' not in str(invoke.call_args)
+    assert len(invoke.call_args.kwargs['questions']) == 14
+    assert ce['forecast']['expansion_probability'] == .78
+    assert ce['forecast']['readiness_score'] == 75
+    assert ce['forecast']['data_quality']['measured_movement'] == (mode != 'flat')
+    assert ce['forecast']['data_quality']['fallback_derived'] == (mode == 'flat')
+    assert ce['forecast']['observed_at'] == ce['updated_at']
+    assert ce['forecast']['expires_at'] == (at + timedelta(minutes=10)).isoformat()
+    if mode == 'partial':
+        assert pe['forecast']['inference_status'] == 'UNAVAILABLE'
+    else:
+        assert pe['forecast']['expansion_probability'] == .25
 
 
 @pytest.mark.asyncio

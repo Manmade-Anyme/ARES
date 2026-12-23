@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Add opt-in Jev dashboard forecasts to the paired expansion write with a minimal response. Apply `20261223_option_expansion_jev.sql` before enabling `JEV_PREMIUM_ENABLED=true`.
+
 - Publish NIFTY premium expansion pairs every five minutes after warmup, keeping the existing quote history and per-slot retry limits.
 
 - Adaptive OI wall entries now reject quotes marked as using a fallback candle close. Momentum comparisons also skip historical samples marked as fallback.

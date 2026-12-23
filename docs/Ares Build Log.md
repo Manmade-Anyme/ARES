@@ -4,6 +4,10 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Five-minute premium expansion updates
 
+The [Jev dashboard extension](jev-premium.md) shares this publication.
+The publisher reuses the frozen pair on a write retry and never sends
+the account, order or signal state to the premium model.
+
 The first eligible CE/PE pair is at 09:20 IST after five minutes of valid
 chain history. Subsequent publication windows open every five minutes
 through 15:25 IST. Each retains the two-minute window, two-attempt cap and
