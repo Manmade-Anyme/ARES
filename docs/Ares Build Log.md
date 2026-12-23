@@ -4,6 +4,10 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Five-minute premium expansion updates
 
+Jev receives the actual elapsed seconds. Source changes and crossed quotes
+invalidate comparison evidence without changing the mathematical score.
+The follow-up SQL is exercised on isolated PostgreSQL in CI.
+
 The [Jev dashboard extension](jev-premium.md) shares this publication.
 The publisher reuses the frozen pair on a write retry and never sends
 the account, order or signal state to the premium model.

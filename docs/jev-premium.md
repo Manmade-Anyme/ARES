@@ -8,6 +8,17 @@ Keep only the latest dashboard pair. Inference runs off the trading loop and has
 
 ## Rollout and verification
 
+After the original migration, run [the READY validation migration](../migrations/20261224_option_expansion_ready.sql).
+Expect `option_expansion_ready_payload` with `convalidated = true`. The script
+rolls back on invalid existing data. Investigate the affected row before
+retrying. To undo only this validation, drop the named constraint on
+`public.option_expansion_state`. No service restart is needed for this constraint.
+
+The snapshot records midpoint or last trade per strike and passes the
+actual elapsed time (150–210 seconds). A source switch or crossed book
+removes the affected prior price from model input and suppresses directional
+copy for that side. The underlying mathematical calculation stays unchanged.
+
 1. Apply [the migration](../migrations/20261223_option_expansion_jev.sql) after the existing math table. Verify a JSONB column, anonymous read false and service update true. No new table, publication, index or log query is needed.
 2. Deploy ARES, Relay and SpanQuant in that order. Set `JEV_PREMIUM_ENABLED=true` on ARES with the existing `TYPESAFE_API_KEY`. The default is off. The SDK uses `TYPESAFE_MODEL` or the shared pinned Jev model. Restart after adding a previously missing column.
 3. Verify both sides share the observation, have valid timestamps, and update five minutes later. A single publisher makes at most 73 requests per normal complete session, each with two Nouls, two Choices and ten Scores. Observations after 15:20:00 IST cannot fit the full horizon. The publisher does not retry inference on a write failure. Only the two latest rows are retained. This dashboard change does not implement historical outcome tracking or signal-time forecasts.

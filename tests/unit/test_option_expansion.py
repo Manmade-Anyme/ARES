@@ -23,7 +23,8 @@ def chain(spot=25000):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('mode', ['ready', 'flat', 'timeout', 'partial', 'closing', 'legacy', 'retry', 'disabled'])
+@pytest.mark.parametrize('mode', ['ready', 'flat', 'timeout', 'partial', 'closing', 'legacy', 'retry', 'disabled',
+                                  'ltp_to_mid', 'mid_to_ltp', 'early', 'late'])
 async def test_jev_pair(monkeypatch, mode):
     import premium_jev as jev
     from postgrest.exceptions import APIError
@@ -61,7 +62,12 @@ async def test_jev_pair(monkeypatch, mode):
             row.update(ce_oi=400, pe_oi=500, account='private')
             if rising:
                 row.update(ce_bid=109, ce_ask=111, pe_ltp=70)
-        worker.observe(start + timedelta(minutes=minute), rows, 50, db)
+            if mode == 'ltp_to_mid' and not rising:
+                row.update(ce_bid=None, ce_ask=None, ce_ltp=100)
+            if mode == 'mid_to_ltp' and rising:
+                row.update(ce_bid=None, ce_ask=None, ce_ltp=110)
+        shift = {'early': 30, 'late': -30}.get(mode, 0) if minute == 2 else 0
+        worker.observe(start + timedelta(minutes=minute, seconds=shift), rows, 50, db)
         if worker.pending:
             await worker.pending
     assert worker.published == at
@@ -77,6 +83,15 @@ async def test_jev_pair(monkeypatch, mode):
         return
     assert 'private' not in str(invoke.call_args)
     assert len(invoke.call_args.kwargs['questions']) == 14
+    state = invoke.call_args.kwargs['state']
+    if mode in ('ltp_to_mid', 'mid_to_ltp'):
+        assert ce['forecast']['data_quality']['fallback_derived']
+        assert not ce['forecast']['data_quality']['measured_movement']
+        assert not ce['forecast']['data_quality']['favourable_movement']
+        assert state['strikes'][1]['ce']['prior'] is None
+        assert pe['forecast']['data_quality']['measured_movement']
+        return
+    assert state['prior_seconds'] == {'early': 150, 'late': 210}.get(mode, 180)
     assert ce['forecast']['expansion_probability'] == .78
     assert ce['forecast']['readiness_score'] == 75
     assert ce['forecast']['data_quality']['measured_movement'] == (mode != 'flat')

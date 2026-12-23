@@ -67,6 +67,7 @@ jobs:
           PGLITE_MODULE_URL="file://$RUNNER_TEMP/task211-sql/node_modules/@electric-sql/pglite/dist/index.js" node tests/integration/option_lifecycle_sql.mjs
           PGLITE_MODULE_URL="file://$RUNNER_TEMP/task211-sql/node_modules/@electric-sql/pglite/dist/index.js" node tests/integration/option_accounting_sql.mjs
           PGLITE_MODULE_URL="file://$RUNNER_TEMP/task211-sql/node_modules/@electric-sql/pglite/dist/index.js" node tests/integration/option_reference_capture_sql.mjs
+          PGLITE_MODULE_URL="file://$RUNNER_TEMP/task211-sql/node_modules/@electric-sql/pglite/dist/index.js" node tests/integration/expansion_jev_sql.mjs
 
       - name: Verify overlapping watch generations
         run: python tests/integration/task211_watch_generation.py --container "${{ job.services.watch_postgres.id }}"

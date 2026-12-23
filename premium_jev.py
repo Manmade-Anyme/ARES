@@ -54,18 +54,26 @@ def bounded(value, maximum):
     return value
 
 
-def assess(at, expiry, atm, spot, old_spot, current, previous, chain, quality):
+def assess(at, expiry, atm, spot, old_spot, prior_seconds, current, previous, chain, quality):
     points = float(os.getenv('JEV_PREMIUM_POINTS', '2'))
     fraction = float(os.getenv('JEV_PREMIUM_FRACTION', '.03'))
     if not (0 < points < math.inf and 0 < fraction < 1):
         raise ValueError('invalid research thresholds')
-    strikes = [{
-        'strike': strike,
-        **{side: {'price': quote[side + '_mid'], 'prior': previous[strike][side + '_mid'],
-                  'oi': chain[strike].get(side + '_oi')} for side in ('ce', 'pe')}
-    } for strike, quote in current.items()]
+    strikes = []
+    for strike, quote in current.items():
+        row = {'strike': strike}
+        for leg in ('ce', 'pe'):
+            source = quote[leg + '_source']
+            comparable = source != 'crossed' and source == previous[strike][leg + '_source']
+            if not comparable:
+                quality[leg.upper()].update(measured_movement=False, favourable_movement=False,
+                                            fallback_derived=True)
+            row[leg] = dict(price=quote[leg + '_mid'], source=source,
+                            prior=previous[strike][leg + '_mid'] if comparable else None,
+                            oi=chain[strike].get(leg + '_oi'))
+        strikes.append(row)
     state = dict(symbol='NIFTY', observed_at=at.isoformat(), expiry=str(expiry), atm=atm,
-                 spot=spot, prior_spot=old_spot, prior_minutes=3, strikes=strikes)
+                 spot=spot, prior_spot=old_spot, prior_seconds=prior_seconds, strikes=strikes)
     for side in ('CE', 'PE'):
         price = current[atm][side.lower() + '_mid']
         move = max(points, price * fraction)
@@ -89,8 +97,9 @@ def assess(at, expiry, atm, spot, old_spot, current, previous, chain, quality):
             scores = [bounded(result.scores[side + '_' + key].score, 4) for key in AXES]
             key = side.lower() + '_mid'
             change = current[atm][key] - previous[atm][key]
-            evidence = [f'ATM premium changed by {change:+.2f} points in about three minutes.',
-                        f'NIFTY changed by {spot - old_spot:+.2f} points over the same period.']
+            evidence = [f'NIFTY changed by {spot - old_spot:+.2f} points over {prior_seconds:.0f} seconds.']
+            if quality[side]['measured_movement']:
+                evidence.insert(0, f'ATM premium changed by {change:+.2f} points over {prior_seconds:.0f} seconds.')
             forecasts[side] = dict(
                 inference_status='READY', forecast_source='DASHBOARD', observed_at=at.isoformat(),
                 predicted_at=predicted.isoformat(), expires_at=end.isoformat(), horizon_minutes=10,

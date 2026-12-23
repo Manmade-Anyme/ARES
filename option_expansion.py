@@ -28,11 +28,13 @@ def _quotes(chain, strikes, *, basket_only=False):
         quote = {}
         for leg in ('ce', 'pe'):
             bid, ask = row.get(leg + '_bid'), row.get(leg + '_ask')
-            mid = (bid + ask) / 2 if _positive(bid) and _positive(ask) else row.get(leg + '_ltp')
+            has_book = _positive(bid) and _positive(ask)
+            mid = (bid + ask) / 2 if has_book else row.get(leg + '_ltp')
             if not _positive(mid):
                 return None
             quote[leg + '_mid'] = mid
             if not basket_only:
+                quote[leg + '_source'] = ('midpoint' if bid <= ask else 'crossed') if has_book else 'ltp'
                 delta = row.get(leg + '_delta')
                 theta = row.get(leg + '_theta') or 0.0
                 if delta is None or not isfinite(delta) or not isfinite(theta):
@@ -96,13 +98,14 @@ class ExpansionPublisher:
         if not current or not previous or not baseline:
             return
         quality = {'CE': {}, 'PE': {}}
+        prior_seconds = (at - three[0]).total_seconds()
         pair = [dict(compute_3strike_expansion(
             'NIFTY', spot, three[1], atm, step, side, current, previous,
-            _basket(current), _basket(baseline), (at - three[0]).total_seconds(),
+            _basket(current), _basket(baseline), prior_seconds,
             quality=quality['CE' if side == 1 else 'PE'],
         ), updated_at=at.isoformat()) for side in (1, -1)]
         self.attempts.append(bucket)
-        snapshot = (at, expiry, atm, spot, three[1], current, previous,
+        snapshot = (at, expiry, atm, spot, three[1], prior_seconds, current, previous,
                     {k: {name: chain[k].get(name) for name in ('ce_oi', 'pe_oi')} for k in strikes}, quality)
         self.pending = asyncio.create_task(self._prepare(db, pair, bucket, snapshot))
 
