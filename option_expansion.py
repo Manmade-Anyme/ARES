@@ -33,8 +33,8 @@ def _quotes(chain, strikes, *, basket_only=False):
             if not _positive(mid):
                 return None
             quote[leg + '_mid'] = mid
+            quote[leg + '_source'] = ('midpoint' if bid <= ask else 'crossed') if has_book else 'ltp'
             if not basket_only:
-                quote[leg + '_source'] = ('midpoint' if bid <= ask else 'crossed') if has_book else 'ltp'
                 delta = row.get(leg + '_delta')
                 theta = row.get(leg + '_theta') or 0.0
                 if delta is None or not isfinite(delta) or not isfinite(theta):
@@ -104,6 +104,14 @@ class ExpansionPublisher:
             _basket(current), _basket(baseline), prior_seconds,
             quality=quality['CE' if side == 1 else 'PE'],
         ), updated_at=at.isoformat()) for side in (1, -1)]
+        # Both scores use the three-minute ATM synthetic and five-minute basket.
+        # Keep direct premium measurements, but withhold directional copy if
+        # either shared comparison mixes quote sources or uses a crossed book.
+        if any(not premium_jev.comparable_quote(current[k], past[k], leg)
+               for past, keys in ((previous, (atm,)), (baseline, strikes))
+               for k in keys for leg in ('ce', 'pe')):
+            for flags in quality.values():
+                flags['fallback_derived'] = True
         self.attempts.append(bucket)
         snapshot = (at, expiry, atm, spot, three[1], prior_seconds, current, previous,
                     {k: {name: chain[k].get(name) for name in ('ce_oi', 'pe_oi')} for k in strikes}, quality)

@@ -24,7 +24,8 @@ def chain(spot=25000):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['ready', 'flat', 'timeout', 'partial', 'closing', 'legacy', 'retry', 'disabled',
-                                  'ltp_to_mid', 'mid_to_ltp', 'early', 'late'])
+                                  'ltp_to_mid', 'mid_to_ltp', 'early', 'late',
+                                  'pe_switch', 'ce_switch', 'pe_crossed', 'basket_switch'])
 async def test_jev_pair(monkeypatch, mode):
     import premium_jev as jev
     from postgrest.exceptions import APIError
@@ -58,6 +59,8 @@ async def test_jev_pair(monkeypatch, mode):
     for minute in (0, 2, 5, 6):
         rising = minute >= 5 and mode != 'flat'
         rows = chain(25020 if rising else 25000)
+        if mode in ('pe_switch', 'pe_crossed', 'ce_switch'):
+            rows = chain((24990 if mode == 'ce_switch' else 25010) if rising else 25000)
         for row in rows:
             row.update(ce_oi=400, pe_oi=500, account='private')
             if rising:
@@ -66,6 +69,18 @@ async def test_jev_pair(monkeypatch, mode):
                 row.update(ce_bid=None, ce_ask=None, ce_ltp=100)
             if mode == 'mid_to_ltp' and rising:
                 row.update(ce_bid=None, ce_ask=None, ce_ltp=110)
+            if mode in ('pe_switch', 'pe_crossed', 'ce_switch'):
+                # Only the three-minute ATM comparison changes source.
+                row.update(ce_bid=103 if rising else 99, ce_ask=105 if rising else 101,
+                           pe_bid=73 if rising else 79, pe_ask=75 if rising else 81, pe_ltp=80)
+                if minute == 2 and row['strike'] == 25000:
+                    row.update(pe_bid=81 if mode == 'pe_crossed' else None, pe_ask=79)
+                if mode == 'ce_switch':
+                    for field in ('bid', 'ask', 'ltp'):
+                        ce, pe = 'ce_' + field, 'pe_' + field
+                        row[ce], row[pe] = row[pe], row[ce]
+            if mode == 'basket_switch' and minute == 0 and row['strike'] == 25050:
+                row.update(pe_bid=79, pe_ask=81)
         shift = {'early': 30, 'late': -30}.get(mode, 0) if minute == 2 else 0
         worker.observe(start + timedelta(minutes=minute, seconds=shift), rows, 50, db)
         if worker.pending:
@@ -84,6 +99,15 @@ async def test_jev_pair(monkeypatch, mode):
     assert 'private' not in str(invoke.call_args)
     assert len(invoke.call_args.kwargs['questions']) == 14
     state = invoke.call_args.kwargs['state']
+    if mode in ('pe_switch', 'ce_switch', 'pe_crossed', 'basket_switch'):
+        affected = pe if mode == 'ce_switch' else ce
+        assert affected['status'] == 'EXPANSION'
+        if mode != 'basket_switch':
+            assert affected['score'] == 85
+        flags = affected['forecast']['data_quality']
+        assert flags['measured_movement'] and flags['favourable_movement']
+        assert flags['fallback_derived']
+        return
     if mode in ('ltp_to_mid', 'mid_to_ltp'):
         assert ce['forecast']['data_quality']['fallback_derived']
         assert not ce['forecast']['data_quality']['measured_movement']

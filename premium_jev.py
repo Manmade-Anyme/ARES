@@ -54,6 +54,11 @@ def bounded(value, maximum):
     return value
 
 
+def comparable_quote(current, previous, leg):
+    source = current[leg + '_source']
+    return source != 'crossed' and source == previous[leg + '_source']
+
+
 def assess(at, expiry, atm, spot, old_spot, prior_seconds, current, previous, chain, quality):
     points = float(os.getenv('JEV_PREMIUM_POINTS', '2'))
     fraction = float(os.getenv('JEV_PREMIUM_FRACTION', '.03'))
@@ -64,7 +69,7 @@ def assess(at, expiry, atm, spot, old_spot, prior_seconds, current, previous, ch
         row = {'strike': strike}
         for leg in ('ce', 'pe'):
             source = quote[leg + '_source']
-            comparable = source != 'crossed' and source == previous[strike][leg + '_source']
+            comparable = comparable_quote(quote, previous[strike], leg)
             if not comparable:
                 quality[leg.upper()].update(measured_movement=False, favourable_movement=False,
                                             fallback_derived=True)

@@ -17,7 +17,11 @@ retrying. To undo only this validation, drop the named constraint on
 The snapshot records midpoint or last trade per strike and passes the
 actual elapsed time (150–210 seconds). A source switch or crossed book
 removes the affected prior price from model input and suppresses directional
-copy for that side. The underlying mathematical calculation stays unchanged.
+copy for that side. Both sides use the three-minute ATM comparison and
+the five-minute three-strike basket. If any quote in either shared
+comparison changes source or is crossed, both forecasts carry
+`fallback_derived=true`. Direct movement flags remain independent.
+The underlying mathematical calculation stays unchanged.
 
 1. Apply [the migration](../migrations/20261223_option_expansion_jev.sql) after the existing math table. Verify a JSONB column, anonymous read false and service update true. No new table, publication, index or log query is needed.
 2. Confirm both migrations before releasing ARES. The Fly deployment sets `JEV_PREMIUM_ENABLED=true` and uses the existing `TYPESAFE_API_KEY` secret. Environments without the flag default to off. The SDK uses `TYPESAFE_MODEL` or the shared pinned Jev model. Restart after adding a previously missing column. Release Relay and SpanQuant to display the forecasts.

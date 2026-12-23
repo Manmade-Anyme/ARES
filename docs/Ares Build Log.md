@@ -4,6 +4,10 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Five-minute premium expansion updates
 
+Both interpretations now check the quote sources used in their shared
+three-minute ATM synthetic and five-minute basket. Regression cases cover
+both directions, a crossed book and a change confined to the basket.
+
 The ARES Fly configuration enables premium inference on deployment. Set
 `JEV_PREMIUM_ENABLED` to `false` and redeploy to disable only this workload.
 
