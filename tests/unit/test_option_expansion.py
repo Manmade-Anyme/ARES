@@ -20,7 +20,7 @@ def chain(spot=25000):
 async def test_fixed_strikes_and_atomic_batch():
     worker = ExpansionPublisher()
     db = MagicMock()
-    for minute in (0, 2, 5, 6, 10, 12, 15):
+    for minute in (0, 2, 5, 6, 7, 10, 12, 15):
         rows = chain(25050 if minute >= 5 else 25000)
         rows[0]['ce_ltp'] = rows[0]['ce_bid'] = 500 if minute == 0 else 99
         worker.observe(START + timedelta(minutes=minute), rows, 50, db)
@@ -28,7 +28,9 @@ async def test_fixed_strikes_and_atomic_batch():
             await worker.pending
     db.table.assert_called_with('option_expansion_state')
     writes = db.table.return_value.upsert.call_args_list
-    assert len(writes) == 2
+    assert [write.args[0][0]['updated_at'] for write in writes] == [
+        (START + timedelta(minutes=m)).isoformat() for m in (5, 10, 15)
+    ]
     pair = writes[0].args[0]
     assert [r['id'] for r in pair] == ['NIFTY:CE', 'NIFTY:PE']
     assert {r['updated_at'] for r in pair} == {(START + timedelta(minutes=5)).isoformat()}
@@ -63,12 +65,12 @@ async def test_skip_opening_warmup_and_bound_retries():
     db.table.return_value.upsert.return_value.execute.side_effect = RuntimeError
     for second in (-300, -180, 0, 120, 300, 310, 320, 330):
         worker.observe(START + timedelta(seconds=second), chain(), 50, db)
-        if second < 300:
+        if second < 0:
             assert worker.pending is None
         else:
             await worker.pending
     assert worker.published is None
-    assert db.table.call_count == 2
+    assert db.table.call_count == 3
 
 
 @pytest.mark.asyncio

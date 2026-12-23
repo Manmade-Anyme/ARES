@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Publish NIFTY premium expansion pairs every five minutes after warmup, keeping the existing quote history and per-slot retry limits.
+
 - Adaptive OI wall entries now reject quotes marked as using a fallback candle close. Momentum comparisons also skip historical samples marked as fallback.
 
 - OI wall pullbacks now expire during a competing signal’s cooldown. Momentum overrides require consecutive one-minute candles, and adaptive entries reject option-chain spot drift at the sizing thresholds. The global R:R and IV gates still apply at the final entry.

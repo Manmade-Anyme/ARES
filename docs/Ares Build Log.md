@@ -2,6 +2,13 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## Five-minute premium expansion updates
+
+The first eligible CE/PE pair is at 09:20 IST after five minutes of valid
+chain history. Subsequent publication windows open every five minutes
+through 15:25 IST. Each retains the two-minute window, two-attempt cap and
+paired upsert. No additional quote requests or signal changes are required.
+
 ## 2026-12-23 · Adaptive OI quote source validation (PR #263)
 
 A fallback candle close cannot independently verify chain spot drift. Adaptive momentum and pullback checks now withhold prices for explicitly marked fallback rows. Contract history preserves the source flag so adaptive comparisons skip fallback samples. Normal entries and the global IV policy remain unchanged. Tests cover fallback at qualification, historical lookback and a pullback followed by a fresh quote.

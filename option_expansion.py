@@ -61,7 +61,7 @@ class ExpansionPublisher:
             self.history.popleft()
         chain = {r['strike']: r for r in rows if r.get('expiry_date') == expiry}
         self.history.append((at, expiry, spot, chain))
-        bucket = at.replace(second=0, microsecond=0) - timedelta(minutes=(at.minute - 5) % 10)
+        bucket = at.replace(minute=at.minute - at.minute % 5, second=0, microsecond=0)
         if at - bucket >= timedelta(minutes=2) or self.attempts.count(bucket) >= 2:
             return
         if bucket == self.published or (self.pending and not self.pending.done()):
