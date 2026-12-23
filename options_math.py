@@ -590,6 +590,7 @@ def compute_3strike_expansion(
     symbol: str, spot_now: float, spot_3m: float, atm_strike: float, strike_step: float,
     side: int, strikes_now: dict, strikes_3m: dict, basket_now: float, basket_5m: float,
     actual_dt_sec: float = 180.0,
+    *, quality=None,
 ) -> dict:
     """Score validated same-expiry quotes keyed by absolute strike. Theta is daily."""
     if side not in (-1, 1) or not 150 <= actual_dt_sec <= 210:
@@ -610,6 +611,7 @@ def compute_3strike_expansion(
     basket_score = min(1.0, max(0.0, 1.0 + pulse / 3.5))
 
     cap, gain = {}, {}
+    measured_caps = 0
     for k in (-1, 0, 1):
         strike = atm_strike + side * k * strike_step
         now, old = strikes_now[strike], strikes_3m[strike]
@@ -620,6 +622,7 @@ def compute_3strike_expansion(
         expected = delta * max(d_synth, 0.0) - theta_cost
         cap[k] = 0.70
         if d_synth >= 5.0 and expected >= 1.5:
+            measured_caps += 1
             cap[k] = min(1.5, max(0.0, change / expected))
         gain[k] = change / prior if prior > 0 else 0.0
 
@@ -634,6 +637,14 @@ def compute_3strike_expansion(
         status, color = 'EXPANSION', 'emerald'
     else:
         status, color = 'NEUTRAL', 'amber'
+
+    if quality is not None:
+        quality.update(
+            measured_movement=abs(gain[0]) >= .001,
+            favourable_movement=gain[0] >= .001 and sum(g > 0 for g in gain.values()) >= 2,
+            fallback_derived=status == 'EXPANSION' and (
+                d_spot < 5.0 * actual_dt_sec / 180.0 or measured_caps < 2),
+        )
 
     if status == 'SUPPRESSED':
         best = 'SKIP (SUPPRESSED)'
