@@ -20,7 +20,9 @@ removes the affected prior price from model input and suppresses directional
 copy for that side. Both sides use the three-minute ATM comparison and
 the five-minute three-strike basket. If any quote in either shared
 comparison changes source or is crossed, both forecasts carry
-`fallback_derived=true`. Direct movement flags remain independent.
+`fallback_derived=true`. A neighbouring strike changing source clears
+favourable participation but preserves measured ATM movement and its
+evidence when the ATM comparison remains valid.
 The underlying mathematical calculation stays unchanged.
 
 1. Apply [the migration](../migrations/20261223_option_expansion_jev.sql) after the existing math table. Verify a JSONB column, anonymous read false and service update true. No new table, publication, index or log query is needed.

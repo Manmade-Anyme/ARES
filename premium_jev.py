@@ -71,8 +71,10 @@ def assess(at, expiry, atm, spot, old_spot, prior_seconds, current, previous, ch
             source = quote[leg + '_source']
             comparable = comparable_quote(quote, previous[strike], leg)
             if not comparable:
-                quality[leg.upper()].update(measured_movement=False, favourable_movement=False,
-                                            fallback_derived=True)
+                flags = quality[leg.upper()]
+                flags.update(favourable_movement=False, fallback_derived=True)
+                if strike == atm:
+                    flags['measured_movement'] = False
             row[leg] = dict(price=quote[leg + '_mid'], source=source,
                             prior=previous[strike][leg + '_mid'] if comparable else None,
                             oi=chain[strike].get(leg + '_oi'))

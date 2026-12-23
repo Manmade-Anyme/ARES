@@ -25,7 +25,7 @@ def chain(spot=25000):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', ['ready', 'flat', 'timeout', 'partial', 'closing', 'legacy', 'retry', 'disabled',
                                   'ltp_to_mid', 'mid_to_ltp', 'early', 'late',
-                                  'pe_switch', 'ce_switch', 'pe_crossed', 'basket_switch'])
+                                  'pe_switch', 'ce_switch', 'pe_crossed', 'basket_switch', 'otm_switch'])
 async def test_jev_pair(monkeypatch, mode):
     import premium_jev as jev
     from postgrest.exceptions import APIError
@@ -81,6 +81,8 @@ async def test_jev_pair(monkeypatch, mode):
                         row[ce], row[pe] = row[pe], row[ce]
             if mode == 'basket_switch' and minute == 0 and row['strike'] == 25050:
                 row.update(pe_bid=79, pe_ask=81)
+            if mode == 'otm_switch' and minute == 2 and row['strike'] == 25050:
+                row.update(ce_bid=None, ce_ask=None, ce_ltp=100)
         shift = {'early': 30, 'late': -30}.get(mode, 0) if minute == 2 else 0
         worker.observe(start + timedelta(minutes=minute, seconds=shift), rows, 50, db)
         if worker.pending:
@@ -99,6 +101,13 @@ async def test_jev_pair(monkeypatch, mode):
     assert 'private' not in str(invoke.call_args)
     assert len(invoke.call_args.kwargs['questions']) == 14
     state = invoke.call_args.kwargs['state']
+    if mode == 'otm_switch':
+        flags = ce['forecast']['data_quality']
+        assert flags['fallback_derived'] and flags['measured_movement']
+        assert not flags['favourable_movement']
+        assert state['strikes'][2]['ce']['prior'] is None
+        assert ce['forecast']['evidence'][0].startswith('ATM premium changed by +10.00')
+        return
     if mode in ('pe_switch', 'ce_switch', 'pe_crossed', 'basket_switch'):
         affected = pe if mode == 'ce_switch' else ce
         assert affected['status'] == 'EXPANSION'

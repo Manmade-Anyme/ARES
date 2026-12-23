@@ -4,6 +4,9 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Five-minute premium expansion updates
 
+An OTM-only source change now preserves valid ATM movement evidence
+while still marking the side as fallback-derived.
+
 Both interpretations now check the quote sources used in their shared
 three-minute ATM synthetic and five-minute basket. Regression cases cover
 both directions, a crossed book and a change confined to the basket.

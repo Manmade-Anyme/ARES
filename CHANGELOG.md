@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Preserve measured ATM movement and its evidence when only a neighbouring strike changes quote source. Directional claims remain suppressed.
+
 - Withhold directional Jev interpretations on both sides when the shared ATM or basket comparison switches quote sources or uses crossed quotes. Mathematical scores stay unchanged.
 
 - Enable Jev premium forecasts in the Fly app configuration on deployment. The TypeSafe key stays in Fly secrets.
