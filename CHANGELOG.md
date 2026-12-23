@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Enable Jev premium forecasts in the Fly app configuration on deployment. The TypeSafe key stays in Fly secrets.
+
 - Track quote sources and exact comparison intervals in Jev. The follow-up migration validates completed forecasts against their mathematical observation.
 
 - Add opt-in Jev dashboard forecasts to the paired expansion write with a minimal response. Apply `20261223_option_expansion_jev.sql` before enabling `JEV_PREMIUM_ENABLED=true`.

@@ -4,6 +4,9 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Five-minute premium expansion updates
 
+The ARES Fly configuration enables premium inference on deployment. Set
+`JEV_PREMIUM_ENABLED` to `false` and redeploy to disable only this workload.
+
 Jev receives the actual elapsed seconds. Source changes and crossed quotes
 invalidate comparison evidence without changing the mathematical score.
 The follow-up SQL is exercised on isolated PostgreSQL in CI.
