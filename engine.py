@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import deque
 from datetime import datetime, time, timedelta
 from statistics import mean
@@ -10,13 +11,20 @@ from config import settings
 from oi_watch_context import IST, normalize_ist_timestamp, parse_ist_time as _parse_ist_time
 from detectors.breakout import FailedBreakoutDetector
 from detectors.oi_wall import OIWallDetector
-from detectors.oi_wall_entry import OIWallEntryFilter
+from detectors.oi_wall_entry import (
+    OIWallEntryFilter,
+    evaluate_oi_wall_continuation,
+    is_extended_oi_wall_entry,
+)
 from detectors.exhaustion import ExhaustionDetector
 from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from iv_option_gate import ContractHistoryTracker, evaluate_iv_option_gate
+from options_math import _calculate_entry_limit, _chain_spot_stale, _select_contract
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
+
+logger = logging.getLogger(__name__)
 
 
 def _candle_ist_time(ts: datetime) -> time:
@@ -260,11 +268,29 @@ class AresEngine:
             candle=candle,
             levels=levels,
         )
+        pb_contract_key = None
+        pb_option_premium = None
+        pb_option_entry_limit = None
+        if isinstance(oi_wall_bias, OIWallBias) and self.oi_wall_filter.state == "PENDING_PULLBACK":
+            pb_contract_key, pb_option_premium, pb_option_entry_limit = self._resolve_oi_wall_contract_quote(
+                oi_wall_bias.direction, candle.close, candle.timestamp, full_chain,
+            )
         if isinstance(oi_wall_bias, OIWallBias):
+            update_kwargs = (
+                {
+                    "contract_key": pb_contract_key,
+                    "option_premium": pb_option_premium,
+                    "option_entry_limit": pb_option_entry_limit,
+                    "in_cooldown": in_cooldown,
+                }
+                if self.oi_wall_filter.state == "PENDING_PULLBACK"
+                else {}
+            )
             oi_wall_decision = self.oi_wall_filter.update(
                 bias=oi_wall_bias,
                 candle=candle,
                 levels=levels,
+                **update_kwargs,
             )
             ctx = (
                 oi_wall_decision.telemetry.to_dict()
@@ -342,6 +368,60 @@ class AresEngine:
                 self._release_terminal_oi_wall(ack)
                 self._latest_oi_wall_context = ack.telemetry.to_dict()
             return None
+
+        # 5a-ii. Adaptive entry gate for extended OI wall rejections (non-pullback-confirmed only).
+        if (
+            oi_wall_candidate is not None
+            and oi_wall_decision.status == "QUALIFIED"
+            and oi_wall_decision.bias is not None
+            and not getattr(self.oi_wall_filter, "last_pullback_confirmed", False)
+        ):
+            cand_spot = (
+                float(oi_wall_decision.trigger_price)
+                if oi_wall_decision.trigger_price is not None
+                else float(candle.close)
+            )
+            wall_strike = float(oi_wall_decision.bias.wall_strike)
+            wall_dist = abs(cand_spot - wall_strike)
+            candle_body = abs(float(candle.close) - float(candle.open))
+            if not is_extended_oi_wall_entry(cand_spot, wall_strike, candle, settings):
+                logger.info(
+                    "OI_WALL_ENTRY_NORMAL wall=%s spot=%.2f dist=%.2f body=%.2f",
+                    oi_wall_decision.wall_key, cand_spot, wall_dist, candle_body,
+                )
+            else:
+                cont = evaluate_oi_wall_continuation(
+                    direction=oi_wall_decision.bias.direction,
+                    candidate_spot=cand_spot,
+                    timestamp=candle.timestamp,
+                    candles=list(self.candle_buffer),
+                    full_chain=full_chain,
+                    atm=atm,
+                    tracker=self.iv_option_tracker,
+                    levels=levels,
+                    config=settings,
+                )
+                c_key, c_prem, c_limit = self._resolve_oi_wall_contract_quote(
+                    oi_wall_decision.bias.direction, cand_spot, candle.timestamp, full_chain,
+                )
+                if cont.allowed and c_limit is not None:
+                    logger.info(
+                        "OI_WALL_ENTRY_MOMENTUM_OVERRIDE wall=%s spot=%.2f dist=%.2f body=%.2f metrics=%s",
+                        oi_wall_decision.wall_key, cand_spot, wall_dist, candle_body, cont.metrics,
+                    )
+                else:
+                    ack = self.oi_wall_filter.enter_pending_pullback(
+                        oi_wall_decision,
+                        candle,
+                        contract_key=c_key,
+                        option_premium=c_prem,
+                        option_entry_limit=c_limit,
+                        reason=(f"Extended entry awaiting pullback ({cont.reason})" if c_limit is not None
+                                else "Extended entry missing fresh option quote"),
+                    )
+                    self._latest_oi_wall_context = ack.telemetry.to_dict()
+                    oi_wall_decision = ack
+                    oi_wall_candidate = None
 
         # 5. Run detectors in priority order (always advance breakout state to avoid clock drift)
         breakout_signal = self.breakout_detector.update(
@@ -519,6 +599,45 @@ class AresEngine:
 
         # 8. Return the result
         return signal
+
+    def _resolve_oi_wall_contract_quote(
+        self,
+        direction: Direction,
+        spot: float,
+        timestamp: datetime,
+        full_chain: List[Dict[str, Any]],
+    ):
+        """Resolve exact contract key, sizing reference LTP, and calculated buy entry limit."""
+        selected = _select_contract(
+            direction.value, full_chain, as_of=timestamp, spot=spot, config=settings,
+        )
+        if selected is None:
+            return None, None, None
+        row, strike, opt_type, ref_premium, _greeks, _sec_id = selected
+        expiry = str(row.get("expiry_date") or "").strip()
+        if not expiry:
+            return None, None, None
+        key = (expiry, int(strike), str(opt_type).upper())
+        # A substituted candle close would make the drift test pass by construction.
+        if row.get("spot_from_chain") is False:
+            return key, None, None
+        levels = settings.per_type_levels.get(SetupType.OI_WALL_REJECTION.value)
+        if levels is None:
+            return key, None, None
+        bullish = direction == Direction.BULLISH
+        sign = 1 if bullish else -1
+        if _chain_spot_stale(
+            row.get("underlying_spot"), spot, spot - sign * levels.stop_pts,
+            spot + sign * levels.target_1_pts, bullish,
+        ):
+            return key, None, None
+        side = str(opt_type).lower()
+        entry_limit = _calculate_entry_limit(
+            float(ref_premium), row.get(f"{side}_ask"), float(settings.options_slippage_buffer_pts),
+        )
+        if entry_limit is None:
+            return None, None, None
+        return key, float(ref_premium), float(entry_limit)
 
     def _warm_detectors_without_signal(
         self,
