@@ -2,6 +2,31 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## Five-minute premium expansion updates
+
+An OTM-only source change now preserves valid ATM movement evidence
+while still marking the side as fallback-derived.
+
+Both interpretations now check the quote sources used in their shared
+three-minute ATM synthetic and five-minute basket. Regression cases cover
+both directions, a crossed book and a change confined to the basket.
+
+The ARES Fly configuration enables premium inference on deployment. Set
+`JEV_PREMIUM_ENABLED` to `false` and redeploy to disable only this workload.
+
+Jev receives the actual elapsed seconds. Source changes and crossed quotes
+invalidate comparison evidence without changing the mathematical score.
+The follow-up SQL is exercised on isolated PostgreSQL in CI.
+
+The [Jev dashboard extension](jev-premium.md) shares this publication.
+The publisher reuses the frozen pair on a write retry and never sends
+the account, order or signal state to the premium model.
+
+The first eligible CE/PE pair is at 09:20 IST after five minutes of valid
+chain history. Subsequent publication windows open every five minutes
+through 15:25 IST. Each retains the two-minute window, two-attempt cap and
+paired upsert. No additional quote requests or signal changes are required.
+
 ## 2026-12-23 · Adaptive OI quote source validation (PR #263)
 
 A fallback candle close cannot independently verify chain spot drift. Adaptive momentum and pullback checks now withhold prices for explicitly marked fallback rows. Contract history preserves the source flag so adaptive comparisons skip fallback samples. Normal entries and the global IV policy remain unchanged. Tests cover fallback at qualification, historical lookback and a pullback followed by a fresh quote.

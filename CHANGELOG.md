@@ -4,6 +4,18 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Preserve measured ATM movement and its evidence when only a neighbouring strike changes quote source. Directional claims remain suppressed.
+
+- Withhold directional Jev interpretations on both sides when the shared ATM or basket comparison switches quote sources or uses crossed quotes. Mathematical scores stay unchanged.
+
+- Enable Jev premium forecasts in the Fly app configuration on deployment. The TypeSafe key stays in Fly secrets.
+
+- Track quote sources and exact comparison intervals in Jev. The follow-up migration validates completed forecasts against their mathematical observation.
+
+- Add opt-in Jev dashboard forecasts to the paired expansion write with a minimal response. Apply `20261223_option_expansion_jev.sql` before enabling `JEV_PREMIUM_ENABLED=true`.
+
+- Publish NIFTY premium expansion pairs every five minutes after warmup, keeping the existing quote history and per-slot retry limits.
+
 - Adaptive OI wall entries now reject quotes marked as using a fallback candle close. Momentum comparisons also skip historical samples marked as fallback.
 
 - OI wall pullbacks now expire during a competing signal’s cooldown. Momentum overrides require consecutive one-minute candles, and adaptive entries reject option-chain spot drift at the sizing thresholds. The global R:R and IV gates still apply at the final entry.
