@@ -637,12 +637,14 @@ def test_cooldown_cancels_pullback_and_requires_new_interaction():
                        _atm(25436, pe_ltp=61), 0, levels) is None
 
 
-@pytest.mark.parametrize("drift", [8, 9, -12.5])
+@pytest.mark.parametrize("drift", [8, 9, -12.5, pytest.param(None, id="fallback-spot")])
 def test_stale_pullback_does_not_consume_wall(drift):
     engine, t_q, chain, levels = _pending_engine()
     for minute, offset in [(1, drift), (2, 0)]:
         t = t_q + timedelta(minutes=minute)
-        sig = engine.tick(_candle(t, 25444, 25445, 25441, 25442), chain(25442 + offset, 55),
+        rows = chain(25442 + (offset or 0), 55)
+        rows[0]["spot_from_chain"] = offset is not None
+        sig = engine.tick(_candle(t, 25444, 25445, 25441, 25442), rows,
                           _atm(25442, pe_ltp=55), 0, levels)
         if minute == 1:
             assert sig is None
@@ -697,8 +699,12 @@ def test_engine_pullback_confirmed_emits_fresh_levels_and_timestamp():
     assert engine.tick(_candle(t_next, 25442.0, 25445.0, 25438.0, 25439.0), chain(25439.0, 56.0), _atm(25439.0, pe_ltp=56.0), 0.0, levels) is None
 
 
-@pytest.mark.parametrize("shift,drift", [(0, 0), (-9, 0), (1, 0), (-1440, 0), (0, 9)])
-def test_engine_momentum_override_allows_immediate_extended_entry(shift, drift):
+@pytest.mark.parametrize("shift,drift,fallback", [
+    (0, 0, ()), (-9, 0, ()), (1, 0, ()), (-1440, 0, ()), (0, 9, ()),
+    pytest.param(0, 0, (5,), id="fallback-current"),
+    pytest.param(0, 0, (0, 2), id="fallback-history"),
+])
+def test_engine_momentum_override_allows_immediate_extended_entry(shift, drift, fallback):
     """Extended entry emits immediately when momentum, responsiveness, and structural room all pass."""
     engine = AresEngine()
     t0 = datetime(2026, 12, 22, 10, 0)
@@ -734,8 +740,10 @@ def test_engine_momentum_override_allows_immediate_extended_entry(shift, drift):
     for m, o, h, lo, c, ltp in seq:
         timestamp = t0 + timedelta(minutes=m + (shift if m < 2 else 0))
         rows = chain(c + (drift if m == 5 else 0), ltp)
+        for row in rows:
+            row["spot_from_chain"] = m not in fallback
         last_sig = engine.tick(_candle(timestamp, o, h, lo, c), rows, _atm(c, pe_ltp=ltp), 0.0, levels)
-    if shift or drift:
+    if shift or drift or fallback:
         assert last_sig is None
         assert engine.oi_wall_filter.state == "PENDING_PULLBACK"
         return

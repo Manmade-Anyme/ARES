@@ -147,7 +147,7 @@ def _option_responsiveness_for_continuation(
     min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
     for lookback in (3, 5):
         snap = tracker.sample_ago(key, ts_norm, lookback, tolerance_seconds=SAMPLE_TOLERANCE_SECONDS)
-        if snap is None or snap.ltp <= 0.0 or snap.spot <= 0.0:
+        if snap is None or snap.spot_from_chain is False or snap.ltp <= 0.0 or snap.spot <= 0.0:
             continue
         signed_d_spot = (spot_val - snap.spot) * expected_sign
         if signed_d_spot < MIN_SPOT_MOVE_PTS:

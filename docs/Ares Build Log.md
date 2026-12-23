@@ -2,6 +2,10 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-23 · Adaptive OI quote source validation (PR #263)
+
+A fallback candle close cannot independently verify chain spot drift. Adaptive momentum and pullback checks now withhold prices for explicitly marked fallback rows. Contract history preserves the source flag so adaptive comparisons skip fallback samples. Normal entries and the global IV policy remain unchanged. Tests cover fallback at qualification, historical lookback and a pullback followed by a fresh quote.
+
 ## 2026-12-22 · OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`)
 
 - PR #263 follow-up cancels a pending setup before cooldown suppression can return it to retest-ready state. Momentum history must be consecutive within the same IST session. Shared sizing checks reject stale chain spots before adaptive entry, including the exact halfway-to-SL and halfway-to-T1 boundaries. A fresh quote can still confirm within the original window when a valid original reference exists.

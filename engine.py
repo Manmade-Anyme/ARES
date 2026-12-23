@@ -618,6 +618,9 @@ class AresEngine:
         if not expiry:
             return None, None, None
         key = (expiry, int(strike), str(opt_type).upper())
+        # A substituted candle close would make the drift test pass by construction.
+        if row.get("spot_from_chain") is False:
+            return key, None, None
         levels = settings.per_type_levels.get(SetupType.OI_WALL_REJECTION.value)
         if levels is None:
             return key, None, None
