@@ -2,6 +2,22 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-23 · Adaptive OI quote source validation (PR #263)
+
+A fallback candle close cannot independently verify chain spot drift. Adaptive momentum and pullback checks now withhold prices for explicitly marked fallback rows. Contract history preserves the source flag so adaptive comparisons skip fallback samples. Normal entries and the global IV policy remain unchanged. Tests cover fallback at qualification, historical lookback and a pullback followed by a fresh quote.
+
+## 2026-12-22 · OI Wall Rejection Adaptive Entry Optimization (`TASK-20261222-oi-wall-adaptive-entry`)
+
+- PR #263 follow-up cancels a pending setup before cooldown suppression can return it to retest-ready state. Momentum history must be consecutive within the same IST session. Shared sizing checks reject stale chain spots before adaptive entry, including the exact halfway-to-SL and halfway-to-T1 boundaries. A fresh quote can still confirm within the original window when a valid original reference exists.
+- Both retest paths use one VWAP and stale-OI guard. Removed the unused expiry switch. Regression tests cover gaps, duplicate bars, cooldown, quote drift and the global IV veto after pullback. No IV thresholds or override rules changed.
+- PR #263 checks every configured strike strictly between spot and the minimum continuation distance. Bullish and bearish regression tests confirm that an omitted strike blocks immediate entry while explicitly reported zero OI counts as observed.
+
+- Implemented adaptive entry gating immediately after `OI_WALL_REJECTION` qualification and before signal emission (`config_profiles.py`, `detectors/oi_wall_entry.py`, `engine.py`).
+- Normal entries (`wall_distance < 16.0` pts and `confirmation_body < 8.0` pts) remain untouched. Extended entries require all three fail-closed continuation checks (5-bar signed directional ER `>= 0.35` with positive 3-bar move, same-contract 3m/5m delta-capture ratio `>= 0.75`, and opposing structural/OI wall room `>= 40.0` pts) to emit immediately; otherwise they wait up to 3 completed 1m candles in `PENDING_PULLBACK` for a `>= 50%` retracement toward the defended wall with improved close, cheaper same-contract premium, fresh rejection candle, and existing guards.
+- Independently verified Nov 17–Dec 22, 2026 Supabase + Dhan 1m data (109 total trades, 67 `OI_WALL_REJECTION`, 20 extended: 18 SL hits, `-142.25` opt pts, negative every week W47–W52). `#5825` (`11.85` pt dist, `14.55` pt body, `38.15` pt room) triggers extended evaluation, waits for pullback, and expires on the `09:34` wall breach (`25458.05 > 25450`).
+- Verification: `ruff check` clean on all touched files; `detectors/oi_wall_entry.py` at `98%` statement coverage (`114` OI Wall tests passed); `system_one` `100.00%` statement+branch coverage (`464 passed, 35 subtests passed`); full suite `3,195 passed, 9 warnings, 48 subtests passed`. SQL migrations untouched (`pglite` not installed locally; CI runs the 4 SQL checks).
+- PR #263 review fixes: extracted `options_math._calculate_entry_limit()` to compare same-contract sizing reference LTP and buy `entry_limit` instead of bid-ask midpoint; required completed candle `close` to retain the 50% retracement; failed closed on missing opposing levels or incomplete forward OI coverage within required room; released non-breach expired pending pullbacks via `_expire_pending_pullback()` with a same-candle guard (no immediate revival, fresh same-wall lifecycle allowed); enforced absolute 3-minute deadline before qualification even with missing candles while keeping duplicate timestamps idempotent. Added bullish/bearish regression tests for all five findings.
+
 ## 2026-12-22 · NIFTY option expansion (TASK-20261222-option-expansion)
 
 The worker keeps a bounded in-memory chain history. It observes NIFTY during 09:15–15:30 IST and publishes the first complete pair within two minutes of each ten-minute boundary, starting at 09:25 after warm-up. One retry on a new sample is allowed within that window. Both rows use the chain receipt time as `updated_at`. Missing history, invalid quotes or a failed write leave the prior snapshot unchanged.

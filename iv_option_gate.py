@@ -119,6 +119,7 @@ def _make_snapshot(
     raw_bid: Any = None,
     raw_ask: Any = None,
     raw_theta: Any = None,
+    spot_from_chain: Optional[bool] = None,
 ) -> Optional[ContractSnapshot]:
     """Build a normalized ContractSnapshot or return None when required fields are invalid."""
     spot = _safe_pos_float(raw_spot)
@@ -139,6 +140,7 @@ def _make_snapshot(
         delta=delta,
         vega=vega,
         theta=theta,
+        spot_from_chain=spot_from_chain,
     )
 
 
@@ -153,6 +155,7 @@ class ContractSnapshot:
     delta: Optional[float] = None
     vega: Optional[float] = None
     theta: Optional[float] = None
+    spot_from_chain: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +269,7 @@ class ContractHistoryTracker:
                     raw_bid=row.get(f"{side_lower}_bid"),
                     raw_ask=row.get(f"{side_lower}_ask"),
                     raw_theta=row.get(f"{side_lower}_theta"),
+                    spot_from_chain=row.get("spot_from_chain"),
                 )
                 if snap is None:
                     continue

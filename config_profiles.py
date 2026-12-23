@@ -154,6 +154,13 @@ class TuningConfig:
     oi_wall_max_favorable_vwap_extension_pts: float = 45.0
     oi_wall_stale_oi_change_floor_pct: float = 1.0
     oi_wall_enable_watchlist_alert: bool = True
+    # Adaptive entry optimization for extended OI wall rejections.
+    oi_wall_extended_distance_pts: float = 16.0
+    oi_wall_extended_body_pts: float = 8.0
+    oi_wall_pullback_max_candles: int = 3
+    oi_wall_pullback_fraction: float = 0.50
+    oi_wall_continuation_er_window: int = 5
+    oi_wall_continuation_min_er: float = 0.35
 
     # Exhaustion Detector
     exhaustion_volume_multiplier: float = 2.5

@@ -90,7 +90,8 @@ class TestEngineOIWallEntry(unittest.TestCase):
             decision_id=f"{bias.wall_key}:12345",
             bias=bias,
             telemetry=telemetry,
-            trigger_price=24075.0,
+            # Normal-distance retest (10 pts inside CE:24100 wall).
+            trigger_price=24090.0,
             retest_timestamp=self.t0,
             rejection_reason=None,
             reference_price=bias.wall_strike,
