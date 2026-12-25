@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- Switch `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` production deploys from Fly.io to the Hostinger Mumbai VPS (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`) using atomic source sync and `docker compose build/up -d ares-xzy-gq`.
+
 - Preserve measured ATM movement and its evidence when only a neighbouring strike changes quote source. Directional claims remain suppressed.
 
 - Withhold directional Jev interpretations on both sides when the shared ATM or basket comparison switches quote sources or uses crossed quotes. Mathematical scores stay unchanged.
