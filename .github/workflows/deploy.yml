@@ -89,27 +89,8 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          KEY_PATH="$RUNNER_TEMP/vps_key"
-          printf '%s\n' "$VPS_SSH_KEY" > "$KEY_PATH"
-          chmod 600 "$KEY_PATH"
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          ssh-keyscan -t ed25519 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-
-          git archive HEAD | ssh -i "$KEY_PATH" -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" \
-            'set -euo pipefail
-             rm -rf /opt/apps/src/ares.next && mkdir -p /opt/apps/src/ares.next
-             tar -x -C /opt/apps/src/ares.next
-             rm -rf /opt/apps/src/ares.prev
-             if [ -d /opt/apps/src/ares ]; then mv /opt/apps/src/ares /opt/apps/src/ares.prev; fi
-             mv /opt/apps/src/ares.next /opt/apps/src/ares
-             cd /opt/apps && docker compose build ares-xzy-gq && docker compose up -d ares-xzy-gq
-             rm -rf /opt/apps/src/ares.prev'
-
-      - name: Remove temporary SSH key
-        if: always()
-        run: rm -f "$RUNNER_TEMP/vps_key"
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+        run: bash scripts/deploy_hostinger.sh
 
   notify:
     needs: [test, deploy]

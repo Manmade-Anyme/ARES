@@ -4,7 +4,7 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
-- Switch `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` production deploys from Fly.io to the Hostinger Mumbai VPS (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`) using atomic source sync and `docker compose build/up -d ares-xzy-gq`.
+- Switch `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` production deploys from Fly.io to the Hostinger Mumbai VPS via shared `scripts/deploy_hostinger.sh` (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, pinned `VPS_HOST_KEY`) with atomic source swap, `.prev` rollback on build failure, and conditional restart (never wakes stopped off-hours/weekend container).
 
 - Preserve measured ATM movement and its evidence when only a neighbouring strike changes quote source. Directional claims remain suppressed.
 

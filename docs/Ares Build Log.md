@@ -4,7 +4,7 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## Hostinger VPS CI/CD Deploy Cutover (TASK-20261226)
 
-- Updated `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` to deploy `ares-xzy-gq` to the Hostinger Mumbai KVM 2 VPS via SSH (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`) using atomic `/opt/apps/src/ares` replacement and `docker compose build/up -d ares-xzy-gq`, with `if: always()` key cleanup.
+- Updated `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` to deploy `ares-xzy-gq` to the Hostinger Mumbai KVM 2 VPS via shared `scripts/deploy_hostinger.sh` (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, pinned `VPS_HOST_KEY`), with atomic `/opt/apps/src/ares` replacement, `.prev` rollback on build failure, `EXIT` key cleanup, and conditional restart (only if already running, preventing Saturday `05:30 IST` ML cron / weekend wakes).
 - Existing `test` and `notify` jobs remain unchanged.
 
 ## Five-minute premium expansion updates
