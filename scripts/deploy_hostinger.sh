@@ -6,23 +6,34 @@ set -euo pipefail
 : "${VPS_SSH_KEY:?VPS_SSH_KEY secret must be set}"
 : "${VPS_HOST_KEY:?VPS_HOST_KEY secret must be set}"
 
-KEY_PATH="${RUNNER_TEMP:-/tmp}/vps_key"
-trap 'rm -f "$KEY_PATH"' EXIT
+umask 077
+TMP_DIR="${RUNNER_TEMP:-/tmp}"
+KEY_PATH="$(mktemp "${TMP_DIR}/vps_key.XXXXXX")"
+KNOWN_HOSTS_PATH="$(mktemp "${TMP_DIR}/vps_known_hosts.XXXXXX")"
+trap 'rm -f "$KEY_PATH" "$KNOWN_HOSTS_PATH"' EXIT
 
 printf '%s\n' "$VPS_SSH_KEY" > "$KEY_PATH"
-chmod 600 "$KEY_PATH"
-mkdir -p ~/.ssh && chmod 700 ~/.ssh
-printf '%s\n' "$VPS_HOST_KEY" > ~/.ssh/known_hosts
-chmod 600 ~/.ssh/known_hosts
+printf '%s\n' "$VPS_HOST_KEY" > "$KNOWN_HOSTS_PATH"
 
-git archive HEAD | ssh -i "$KEY_PATH" -o BatchMode=yes -o StrictHostKeyChecking=yes "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
+SSH_OPTS=(
+  -i "$KEY_PATH"
+  -o BatchMode=yes
+  -o StrictHostKeyChecking=yes
+  -o "UserKnownHostsFile=${KNOWN_HOSTS_PATH}"
+  -o GlobalKnownHostsFile=/dev/null
+)
+
+# Step 1: stream repository archive separately so the remote script heredoc never collides with stdin.
+git archive HEAD | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
+  'set -euo pipefail; rm -rf /opt/apps/src/ares.next; mkdir -p /opt/apps/src/ares.next; tar -x -C /opt/apps/src/ares.next'
+
+# Step 2: atomically swap source, rebuild image, conditionally restart, and roll back on any error.
+ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
 set -Eeuo pipefail
 APP_DIR="/opt/apps/src/ares"
 NEXT_DIR="${APP_DIR}.next"
 PREV_DIR="${APP_DIR}.prev"
-
-rm -rf "$NEXT_DIR" && mkdir -p "$NEXT_DIR"
-tar -x -C "$NEXT_DIR"
+STARTED=0
 
 rm -rf "$PREV_DIR"
 if [ -d "$APP_DIR" ]; then
@@ -31,17 +42,31 @@ fi
 mv "$NEXT_DIR" "$APP_DIR"
 
 rollback() {
+  local status=$?
+  trap - ERR
+  set +e
   if [ -d "$PREV_DIR" ]; then
-    echo "[deploy] Build failed; restoring previous source directory..." >&2
+    echo "[deploy] Build or restart failed; restoring previous source directory..." >&2
     rm -rf "$APP_DIR"
     mv "$PREV_DIR" "$APP_DIR"
+    if [ "$STARTED" -eq 1 ]; then
+      echo "[deploy] Rebuilding and restarting previous ares-xzy-gq container..." >&2
+      cd /opt/apps
+      docker compose build ares-xzy-gq </dev/null
+      docker compose up -d ares-xzy-gq </dev/null
+    fi
   fi
+  exit "$status"
 }
 trap rollback ERR
 
-cd /opt/apps && docker compose build ares-xzy-gq
-if docker ps --format '{{.Names}}' | grep -qx ares-xzy-gq; then
-  docker compose up -d ares-xzy-gq
+cd /opt/apps
+docker compose build ares-xzy-gq </dev/null
+
+IS_RUNNING="$(docker inspect -f '{{.State.Running}}' ares-xzy-gq </dev/null 2>/dev/null || true)"
+if [ "$IS_RUNNING" = "true" ]; then
+  STARTED=1
+  docker compose up -d ares-xzy-gq </dev/null
 else
   echo "[deploy] ares-xzy-gq is not currently running; image rebuilt without waking off-hours container."
 fi
