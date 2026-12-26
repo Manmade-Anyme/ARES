@@ -2,6 +2,11 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## Hostinger VPS CI/CD Deploy Cutover (TASK-20261226)
+
+- Updated `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` to deploy `ares-xzy-gq` to the Hostinger Mumbai KVM 2 VPS via shared `scripts/deploy_hostinger.sh` (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, pinned `VPS_HOST_KEY` in isolated `mktemp` files under `umask 077`), using a two-step SSH archive upload (avoiding pipe+heredoc stdin collision), atomic `/opt/apps/src/ares` replacement, `ERR`-trap `.prev` rollback (no `&&` chaining; rebuilds/restarts previous release only if restart started), `docker inspect` off-hours guard (preventing Saturday `05:30 IST` ML cron / weekend wakes), and unit coverage in `tests/unit/test_deploy_hostinger.py`.
+- Existing `test` and `notify` jobs remain unchanged.
+
 ## Five-minute premium expansion updates
 
 An OTM-only source change now preserves valid ATM movement evidence

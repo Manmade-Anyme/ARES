@@ -27,7 +27,7 @@ Choose the appropriate mode based on scope:
 
 ## 2. Git Branching & PR Gate (Two-Stage `staging` → `main`)
 
-ARES uses a two-stage integration-to-production workflow (`staging` = integration CI, `main` = Fly.io `ares-xzy-gq` production) matching [`AGENTS.md`](../AGENTS.md). Never commit directly to `staging` or `main`, and never fast-forward `main` to `staging` outside a reviewed release PR. *(Note: `staging` runs CI tests only; no separate staging Fly app or staging database exists.)*
+ARES uses a two-stage integration-to-production workflow (`staging` = integration CI, `main` = Hostinger VPS `ares-xzy-gq` production) matching [`AGENTS.md`](../AGENTS.md). Never commit directly to `staging` or `main`, and never fast-forward `main` to `staging` outside a reviewed release PR. *(Note: `staging` runs CI tests only; no separate staging container or staging database exists.)*
 
 Every feature/fix task must follow this workflow:
 1.  **Branch Out**: Before any code is changed, fetch latest refs and branch from integration: `git fetch origin && git checkout -b feature/[TASK_ID]-[description] origin/staging`.
@@ -42,7 +42,7 @@ Every feature/fix task must follow this workflow:
     - **Solution/Implementation**: A summary of what changes were made.
     - **Testing & Verification**: The test coverage report, verification steps, or deployment validations.
     Delete the temporary file after creation. If terminal/environment permissions restrict the command, provide the direct PR creation link. Print the PR URL and halt execution. Do not merge the PR yourself.
-5.  **Release Promotion (`staging` → `main`)**: Once integration changes are verified on `staging` and production release is in scope, open a separate reviewed release PR (`gh pr create --base main --head staging ...`) listing all included changes. Human review and manual merge to `main` triggers Fly.io production deployment (`.github/workflows/deploy.yml`). Whenever `.github/workflows/ml_training.yml` promotes weekly ML artifacts directly to `main`, sync `main` back into `staging` via a reviewed PR.
+5.  **Release Promotion (`staging` → `main`)**: Once integration changes are verified on `staging` and production release is in scope, open a separate reviewed release PR (`gh pr create --base main --head staging ...`) listing all included changes. Human review and manual merge to `main` triggers Hostinger VPS production deployment (`.github/workflows/deploy.yml`). Whenever `.github/workflows/ml_training.yml` promotes weekly ML artifacts directly to `main`, sync `main` back into `staging` via a reviewed PR.
 6.  **Merge Cleanup**: Once the human merges a PR:
     - Switch to `staging` (and `main` after release PRs) and pull latest.
     - Delete only merged local feature branches (`git branch -d feature/[TASK_ID]-[description]`). Keep `staging`, `main`, and remote branches intact.

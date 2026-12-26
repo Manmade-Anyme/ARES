@@ -201,13 +201,19 @@ jobs:
 
   deploy:
     needs: train
+    concurrency:
+      group: hostinger-deploy-ares
+      cancel-in-progress: false
     if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && needs.train.outputs.published == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - uses: superfly/flyctl-actions/setup-flyctl@master
-      - run: flyctl deploy --local-only
+      - name: Deploy to Hostinger VPS (Mumbai)
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+        run: bash scripts/deploy_hostinger.sh

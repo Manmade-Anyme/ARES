@@ -11,8 +11,8 @@ Repo-level instructions for any AI coding agent (Antigravity, OpenCode, Claude C
 | Stack | Python 3.10+, Asyncio, DhanHQ v2, Supabase PostgreSQL, XGBoost 3.0.5, TypeSafe Jev |
 | Tests | `python -m pytest tests/ -q` + 100% `system_one` coverage + PostgreSQL / `pglite` ready-watch SQL checks |
 | Config & Strategy | Spot detector gates and profiles in `config_profiles.py`; runtime settings in `config.py` / `.env` |
-| Integration (`staging`) | GitHub Actions CI only (no separate staging Fly app or staging Supabase database) |
-| Production (`main`) | Fly.io app `ares-xzy-gq` (region `sin`, `fly.toml`, Docker `python:3.10-slim` + Jev supervisor) |
+| Integration (`staging`) | GitHub Actions CI only (no separate staging container or staging Supabase database) |
+| Production (`main`) | Hostinger Mumbai VPS (`189.31.98.244`, `/opt/apps`, container `ares-xzy-gq`, Docker `python:3.10-slim` + Jev supervisor) |
 | Default branch | `main` |
 
 Full unit tests must pass locally before any commit is pushed.
@@ -21,7 +21,7 @@ Full unit tests must pass locally before any commit is pushed.
 
 ## 2. Release Workflow (Two-Stage — Non-Negotiable)
 
-This repository uses a **two-stage** release flow matching `SpanQuant` (`staging` = integration CI, `main` = Fly.io production). It is not the single-branch `feature -> main` flow.
+This repository uses a **two-stage** release flow matching `SpanQuant` (`staging` = integration CI, `main` = Hostinger VPS production). It is not the single-branch `feature -> main` flow.
 
 ```text
 feature/TASK-###-slug  ->  staging  ->  main
@@ -34,7 +34,7 @@ feature/TASK-###-slug  ->  staging  ->  main
 | **Feature PR** | `gh pr create --base staging` | Humans merge; agents never merge |
 | **Post-merge (integration)** | Verify PR merged and `staging` CI green; delete local feature branch | Record state in Obsidian as **Merged to `staging` (Pending Production Release)** — never claim Production |
 | **Release PR** | When production release is in scope: diff `staging...main`, raise release PR `gh pr create --base main --head staging` | Lists all included changes; separate human review and manual merge |
-| **Post-release** | Verify `main` CI + `deploy` job + Fly.io `ares-xzy-gq` rollout, then mark **Released on Production** in Obsidian | Deployment verification is part of the gate |
+| **Post-release** | Verify `main` CI + `deploy` job + Hostinger VPS `ares-xzy-gq` rollout, then mark **Released on Production** in Obsidian | Deployment verification is part of the gate |
 
 Rules:
 - Never push directly to `staging` or `main`.
