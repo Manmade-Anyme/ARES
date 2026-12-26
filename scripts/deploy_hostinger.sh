@@ -25,7 +25,7 @@ SSH_OPTS=(
 
 # Step 1: stream repository archive separately so the remote script heredoc never collides with stdin.
 git archive HEAD | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
-  'set -euo pipefail; rm -rf /opt/apps/src/ares.next; mkdir -p /opt/apps/src/ares.next; tar -x -C /opt/apps/src/ares.next'
+  'rm -rf /opt/apps/src/ares.next && mkdir -p /opt/apps/src/ares.next && tar -x -C /opt/apps/src/ares.next'
 
 # Step 2: atomically swap source, rebuild image, conditionally restart, and roll back on any error.
 ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
@@ -36,10 +36,6 @@ PREV_DIR="${APP_DIR}.prev"
 STARTED=0
 
 rm -rf "$PREV_DIR"
-if [ -d "$APP_DIR" ]; then
-  mv "$APP_DIR" "$PREV_DIR"
-fi
-mv "$NEXT_DIR" "$APP_DIR"
 
 rollback() {
   local status=$?
@@ -51,14 +47,21 @@ rollback() {
     mv "$PREV_DIR" "$APP_DIR"
     if [ "$STARTED" -eq 1 ]; then
       echo "[deploy] Rebuilding and restarting previous ares-xzy-gq container..." >&2
-      cd /opt/apps
-      docker compose build ares-xzy-gq </dev/null
-      docker compose up -d ares-xzy-gq </dev/null
+      if cd /opt/apps && docker compose build ares-xzy-gq </dev/null; then
+        docker compose up -d ares-xzy-gq </dev/null
+      else
+        echo "[deploy] Rollback rebuild failed; skipping container restart." >&2
+      fi
     fi
   fi
   exit "$status"
 }
 trap rollback ERR
+
+if [ -d "$APP_DIR" ]; then
+  mv "$APP_DIR" "$PREV_DIR"
+fi
+mv "$NEXT_DIR" "$APP_DIR"
 
 cd /opt/apps
 docker compose build ares-xzy-gq </dev/null

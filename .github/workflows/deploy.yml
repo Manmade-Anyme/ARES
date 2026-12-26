@@ -74,9 +74,12 @@ jobs:
 
   deploy:
     needs: test
+    concurrency:
+      group: hostinger-deploy-ares
+      cancel-in-progress: false
     # The push trigger is main-only, but workflow_dispatch accepts any ref
     # (branch picker in the UI, `gh workflow run --ref`). Without this guard
-    # checkout takes that ref and deploys it to the app named in fly.toml —
+    # checkout takes that ref and deploys it to the Hostinger VPS —
     # i.e. unmerged branch code straight to production. Also keeps PRs out:
     # pull_request events get refs/pull/<n>/merge, never refs/heads/main.
     if: github.ref == 'refs/heads/main'

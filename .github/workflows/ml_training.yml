@@ -201,6 +201,9 @@ jobs:
 
   deploy:
     needs: train
+    concurrency:
+      group: hostinger-deploy-ares
+      cancel-in-progress: false
     if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && needs.train.outputs.published == 'true'
     runs-on: ubuntu-latest
     steps:

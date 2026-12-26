@@ -11,7 +11,7 @@ Repo-level instructions for any AI coding agent (Antigravity, OpenCode, Claude C
 | Stack | Python 3.10+, Asyncio, DhanHQ v2, Supabase PostgreSQL, XGBoost 3.0.5, TypeSafe Jev |
 | Tests | `python -m pytest tests/ -q` + 100% `system_one` coverage + PostgreSQL / `pglite` ready-watch SQL checks |
 | Config & Strategy | Spot detector gates and profiles in `config_profiles.py`; runtime settings in `config.py` / `.env` |
-| Integration (`staging`) | GitHub Actions CI only (no separate staging Fly app or staging Supabase database) |
+| Integration (`staging`) | GitHub Actions CI only (no separate staging container or staging Supabase database) |
 | Production (`main`) | Hostinger Mumbai VPS (`189.31.98.244`, `/opt/apps`, container `ares-xzy-gq`, Docker `python:3.10-slim` + Jev supervisor) |
 | Default branch | `main` |
 

@@ -7,7 +7,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "deploy_hostinger.sh"
 
 
-def _setup_sandbox(tmp_path: Path, *, running: bool = False, fail_build: bool = False):
+def _setup_sandbox(
+    tmp_path: Path,
+    *,
+    running: bool = False,
+    fail_build: bool = False,
+    fail_up: bool = False,
+    fail_rollback_build: bool = False,
+):
     opt_apps = tmp_path / "opt" / "apps"
     app_dir = opt_apps / "src" / "ares"
     app_dir.mkdir(parents=True)
@@ -64,6 +71,8 @@ fi
     )
     fake_ssh.chmod(0o755)
 
+    build_count_file = tmp_path / "build_count.txt"
+    up_count_file = tmp_path / "up_count.txt"
     fake_docker = fake_bin / "docker"
     fake_docker.write_text(
         f"""#!/usr/bin/env bash
@@ -72,14 +81,32 @@ if [ "${{1:-}}" = "inspect" ]; then
   echo "{'true' if running else 'false'}"
   exit 0
 fi
-if [ "${{1:-}}" = "ps" ]; then
-  if [ "{'true' if running else 'false'}" = "true" ]; then
-    echo "ares-xzy-gq"
+if [ "${{1:-}}" = "compose" ] && [ "${{2:-}}" = "build" ]; then
+  count=0
+  if [ -f "{build_count_file}" ]; then
+    count="$(cat "{build_count_file}")"
+  fi
+  count=$((count + 1))
+  echo "$count" > "{build_count_file}"
+  if [ "{'true' if fail_build else 'false'}" = "true" ] && [ "$count" -eq 1 ]; then
+    exit 1
+  fi
+  if [ "{'true' if fail_rollback_build else 'false'}" = "true" ] && [ "$count" -ge 2 ]; then
+    exit 1
   fi
   exit 0
 fi
-if [ "${{1:-}}" = "compose" ] && [ "${{2:-}}" = "build" ]; then
-  exit {1 if fail_build else 0}
+if [ "${{1:-}}" = "compose" ] && [ "${{2:-}}" = "up" ]; then
+  count=0
+  if [ -f "{up_count_file}" ]; then
+    count="$(cat "{up_count_file}")"
+  fi
+  count=$((count + 1))
+  echo "$count" > "{up_count_file}"
+  if [ "{'true' if fail_up else 'false'}" = "true" ] && [ "$count" -eq 1 ]; then
+    exit 1
+  fi
+  exit 0
 fi
 exit 0
 """,
@@ -174,3 +201,27 @@ def test_failed_build_rolls_back_and_exits_nonzero(tmp_path):
     assert not sb["prev_dir"].exists()
     docker_calls = sb["docker_log"].read_text(encoding="utf-8")
     assert "compose up -d" not in docker_calls
+
+
+def test_failed_restart_rebuilds_and_restarts_previous(tmp_path):
+    sb = _setup_sandbox(tmp_path, running=True, fail_up=True)
+
+    res = _run_deploy(sb["env"])
+
+    assert res.returncode != 0
+    assert (sb["app_dir"] / "sentinel.txt").read_text(encoding="utf-8") == "OLD_GOOD"
+    docker_calls = sb["docker_log"].read_text(encoding="utf-8").splitlines()
+    assert docker_calls.count("compose build ares-xzy-gq") == 2
+    assert docker_calls.count("compose up -d ares-xzy-gq") == 2
+
+
+def test_failed_rollback_rebuild_skips_restart(tmp_path):
+    sb = _setup_sandbox(tmp_path, running=True, fail_up=True, fail_rollback_build=True)
+
+    res = _run_deploy(sb["env"])
+
+    assert res.returncode != 0
+    assert (sb["app_dir"] / "sentinel.txt").read_text(encoding="utf-8") == "OLD_GOOD"
+    docker_calls = sb["docker_log"].read_text(encoding="utf-8").splitlines()
+    assert docker_calls.count("compose build ares-xzy-gq") == 2
+    assert docker_calls.count("compose up -d ares-xzy-gq") == 1
