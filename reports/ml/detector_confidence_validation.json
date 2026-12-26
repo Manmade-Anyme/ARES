@@ -1,0 +1,477 @@
+{
+  "by_setup": {
+    "EXHAUSTION_REVERSAL": {
+      "sample_size": 4,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 1,
+          "win_rate": 1.0,
+          "mean_expectancy": 17.65
+        },
+        "MEDIUM": {
+          "sample_size": 3,
+          "win_rate": 0.3333333333333333,
+          "mean_expectancy": 4.883333333333333
+        }
+      },
+      "significance": {
+        "high_count": 1,
+        "medium_count": 3,
+        "high_win_rate": 1.0,
+        "medium_win_rate": 0.3333333333333333,
+        "high_expectancy": 17.65,
+        "medium_expectancy": 4.883333333333333,
+        "win_rate_diff": 0.6666666666666667,
+        "expectancy_diff": 12.766666666666666,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "FAILED_BREAKOUT": {
+      "sample_size": 6,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 0,
+          "win_rate": null,
+          "mean_expectancy": null
+        },
+        "MEDIUM": {
+          "sample_size": 6,
+          "win_rate": 0.0,
+          "mean_expectancy": -11.216666666666669
+        }
+      },
+      "significance": {
+        "high_count": 0,
+        "medium_count": 6,
+        "high_win_rate": 0.0,
+        "medium_win_rate": 0.0,
+        "high_expectancy": 0.0,
+        "medium_expectancy": -11.216666666666669,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": 11.216666666666669,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "IV_GATED_BREAKOUT": {
+      "sample_size": 4,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 4,
+          "win_rate": 0.5,
+          "mean_expectancy": -5.449999999999999
+        },
+        "MEDIUM": {
+          "sample_size": 0,
+          "win_rate": null,
+          "mean_expectancy": null
+        }
+      },
+      "significance": {
+        "high_count": 4,
+        "medium_count": 0,
+        "high_win_rate": 0.5,
+        "medium_win_rate": 0.0,
+        "high_expectancy": -5.449999999999999,
+        "medium_expectancy": 0.0,
+        "win_rate_diff": 0.5,
+        "expectancy_diff": -5.449999999999999,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "OI_WALL_REJECTION": {
+      "sample_size": 76,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 8,
+          "win_rate": 0.75,
+          "mean_expectancy": 12.211875000000001
+        },
+        "MEDIUM": {
+          "sample_size": 68,
+          "win_rate": 0.4264705882352941,
+          "mean_expectancy": 1.940661764705882
+        }
+      },
+      "significance": {
+        "high_count": 8,
+        "medium_count": 68,
+        "high_win_rate": 0.75,
+        "medium_win_rate": 0.4264705882352941,
+        "high_expectancy": 12.211875000000001,
+        "medium_expectancy": 1.940661764705882,
+        "win_rate_diff": 0.3235294117647059,
+        "expectancy_diff": 10.27121323529412,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "TREND_CONTINUATION": {
+      "sample_size": 36,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 18,
+          "win_rate": 0.5555555555555556,
+          "mean_expectancy": 2.971388888888889
+        },
+        "MEDIUM": {
+          "sample_size": 18,
+          "win_rate": 0.5,
+          "mean_expectancy": 0.2683333333333334
+        }
+      },
+      "significance": {
+        "high_count": 18,
+        "medium_count": 18,
+        "high_win_rate": 0.5555555555555556,
+        "medium_win_rate": 0.5,
+        "high_expectancy": 2.971388888888889,
+        "medium_expectancy": 0.2683333333333334,
+        "win_rate_diff": 0.05555555555555558,
+        "expectancy_diff": 2.7030555555555553,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "TREND_EXPANSION_BREAKOUT": {
+      "sample_size": 2,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 0,
+          "win_rate": null,
+          "mean_expectancy": null
+        },
+        "MEDIUM": {
+          "sample_size": 2,
+          "win_rate": 0.0,
+          "mean_expectancy": -19.925
+        }
+      },
+      "significance": {
+        "high_count": 0,
+        "medium_count": 2,
+        "high_win_rate": 0.0,
+        "medium_win_rate": 0.0,
+        "high_expectancy": 0.0,
+        "medium_expectancy": -19.925,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": 19.925,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "TREND_EXPANSION_RECLAIM": {
+      "sample_size": 1,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 0,
+          "win_rate": null,
+          "mean_expectancy": null
+        },
+        "MEDIUM": {
+          "sample_size": 1,
+          "win_rate": 0.0,
+          "mean_expectancy": -24.15
+        }
+      },
+      "significance": {
+        "high_count": 0,
+        "medium_count": 1,
+        "high_win_rate": 0.0,
+        "medium_win_rate": 0.0,
+        "high_expectancy": 0.0,
+        "medium_expectancy": -24.15,
+        "win_rate_diff": 0.0,
+        "expectancy_diff": 24.15,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    }
+  },
+  "by_direction": {
+    "BEARISH": {
+      "sample_size": 67,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 14,
+          "win_rate": 0.5714285714285714,
+          "mean_expectancy": 2.9164285714285714
+        },
+        "MEDIUM": {
+          "sample_size": 53,
+          "win_rate": 0.41509433962264153,
+          "mean_expectancy": -0.09905660377358474
+        }
+      },
+      "significance": {
+        "high_count": 14,
+        "medium_count": 53,
+        "high_win_rate": 0.5714285714285714,
+        "medium_win_rate": 0.41509433962264153,
+        "high_expectancy": 2.9164285714285714,
+        "medium_expectancy": -0.09905660377358474,
+        "win_rate_diff": 0.15633423180592987,
+        "expectancy_diff": 3.0154851752021563,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "BULLISH": {
+      "sample_size": 62,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 17,
+          "win_rate": 0.6470588235294118,
+          "mean_expectancy": 6.247058823529411
+        },
+        "MEDIUM": {
+          "sample_size": 45,
+          "win_rate": 0.37777777777777777,
+          "mean_expectancy": 0.564333333333334
+        }
+      },
+      "significance": {
+        "high_count": 17,
+        "medium_count": 45,
+        "high_win_rate": 0.6470588235294118,
+        "medium_win_rate": 0.37777777777777777,
+        "high_expectancy": 6.247058823529411,
+        "medium_expectancy": 0.564333333333334,
+        "win_rate_diff": 0.26928104575163403,
+        "expectancy_diff": 5.682725490196077,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    }
+  },
+  "by_volatility_regime": {
+    "HIGH_IV": {
+      "sample_size": 64,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 14,
+          "win_rate": 0.5,
+          "mean_expectancy": -1.4746428571428578
+        },
+        "MEDIUM": {
+          "sample_size": 50,
+          "win_rate": 0.4,
+          "mean_expectancy": 0.4787000000000006
+        }
+      },
+      "significance": {
+        "high_count": 14,
+        "medium_count": 50,
+        "high_win_rate": 0.5,
+        "medium_win_rate": 0.4,
+        "high_expectancy": -1.4746428571428578,
+        "medium_expectancy": 0.4787000000000006,
+        "win_rate_diff": 0.09999999999999998,
+        "expectancy_diff": -1.9533428571428584,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "LOW_IV": {
+      "sample_size": 65,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 17,
+          "win_rate": 0.7058823529411765,
+          "mean_expectancy": 9.863235294117647
+        },
+        "MEDIUM": {
+          "sample_size": 48,
+          "win_rate": 0.3958333333333333,
+          "mean_expectancy": -0.0789583333333334
+        }
+      },
+      "significance": {
+        "high_count": 17,
+        "medium_count": 48,
+        "high_win_rate": 0.7058823529411765,
+        "medium_win_rate": 0.3958333333333333,
+        "high_expectancy": 9.863235294117647,
+        "medium_expectancy": -0.0789583333333334,
+        "win_rate_diff": 0.3100490196078432,
+        "expectancy_diff": 9.94219362745098,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    }
+  },
+  "by_time_of_day": {
+    "09:15-10:30": {
+      "sample_size": 40,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 10,
+          "win_rate": 0.7,
+          "mean_expectancy": 11.0845
+        },
+        "MEDIUM": {
+          "sample_size": 30,
+          "win_rate": 0.26666666666666666,
+          "mean_expectancy": -5.0445
+        }
+      },
+      "significance": {
+        "high_count": 10,
+        "medium_count": 30,
+        "high_win_rate": 0.7,
+        "medium_win_rate": 0.26666666666666666,
+        "high_expectancy": 11.0845,
+        "medium_expectancy": -5.0445,
+        "win_rate_diff": 0.4333333333333333,
+        "expectancy_diff": 16.129,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INSIGNIFICANT"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "10:30-13:30": {
+      "sample_size": 72,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 16,
+          "win_rate": 0.625,
+          "mean_expectancy": 2.264687499999999
+        },
+        "MEDIUM": {
+          "sample_size": 56,
+          "win_rate": 0.4642857142857143,
+          "mean_expectancy": 3.7835714285714284
+        }
+      },
+      "significance": {
+        "high_count": 16,
+        "medium_count": 56,
+        "high_win_rate": 0.625,
+        "medium_win_rate": 0.4642857142857143,
+        "high_expectancy": 2.264687499999999,
+        "medium_expectancy": 3.7835714285714284,
+        "win_rate_diff": 0.1607142857142857,
+        "expectancy_diff": -1.5188839285714293,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": null,
+      "calibration": null
+    },
+    "13:30-15:40": {
+      "sample_size": 17,
+      "by_tier": {
+        "HIGH": {
+          "sample_size": 5,
+          "win_rate": 0.4,
+          "mean_expectancy": -0.009999999999999787
+        },
+        "MEDIUM": {
+          "sample_size": 12,
+          "win_rate": 0.4166666666666667,
+          "mean_expectancy": -3.3666666666666667
+        }
+      },
+      "significance": {
+        "high_count": 5,
+        "medium_count": 12,
+        "high_win_rate": 0.4,
+        "medium_win_rate": 0.4166666666666667,
+        "high_expectancy": -0.009999999999999787,
+        "medium_expectancy": -3.3666666666666667,
+        "win_rate_diff": -0.016666666666666663,
+        "expectancy_diff": 3.356666666666667,
+        "fisher_p_value": 1.0,
+        "mann_whitney_p_value": 1.0,
+        "is_statistically_superior": false,
+        "verdict": "INVERTED"
+      },
+      "brier": null,
+      "calibration": null
+    }
+  },
+  "overall": {
+    "sample_size": 129,
+    "by_tier": {
+      "HIGH": {
+        "sample_size": 31,
+        "win_rate": 0.6129032258064516,
+        "mean_expectancy": 4.742903225806451
+      },
+      "MEDIUM": {
+        "sample_size": 98,
+        "win_rate": 0.3979591836734694,
+        "mean_expectancy": 0.2055612244897961
+      }
+    },
+    "significance": {
+      "high_count": 31,
+      "medium_count": 98,
+      "high_win_rate": 0.6129032258064516,
+      "medium_win_rate": 0.3979591836734694,
+      "high_expectancy": 4.742903225806451,
+      "medium_expectancy": 0.2055612244897961,
+      "win_rate_diff": 0.21494404213298224,
+      "expectancy_diff": 4.537342001316655,
+      "fisher_p_value": 0.029503710094586192,
+      "mann_whitney_p_value": 0.10893187222320133,
+      "is_statistically_superior": false,
+      "verdict": "INSIGNIFICANT"
+    },
+    "brier": null,
+    "calibration": null
+  },
+  "overall_brier": null,
+  "overall_ece": null
+}
