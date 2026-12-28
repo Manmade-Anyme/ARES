@@ -466,3 +466,33 @@ def test_internal_history_fits_daily_promotion_bound():
     history = pub._wall_history({"ce_walls": [], "pe_walls": []})
     assert len(history) == 3750
     assert len(json.dumps(history).encode()) <= 655360
+
+
+def test_reversal_through_both_walls_keeps_independent_bearish_bias():
+    pub = MarketContextPublisher()
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    chain = _make_chain(ce_chg=5, pe_chg=1)
+    for row in chain:
+        row.update(ce_oi=10_000_000, pe_oi=5_000_000 + row["strike"])
+    for index, spot in enumerate((24450, 24550, 24500)):
+        snapshot = pub.build_snapshot(now + timedelta(minutes=index), spot, "2026-12-31", chain)
+    summary = snapshot["summary"]
+    assert any("breached above CE" in line for line in summary["evidence"])
+    assert any("breached below PE" in line for line in summary["evidence"])
+    assert summary["structure"] == "TWO_SIDED_BREACH"
+    assert summary["bias"] == "BEARISH" and summary["strength"] == "HIGH"
+    assert "upward" not in summary["note"] and "downward" not in summary["note"]
+
+
+def test_anchor_evidence_matches_effective_ist_setting(monkeypatch):
+    from market_context import settings
+
+    now = datetime(2026, 12, 28, 9, 20, tzinfo=IST)
+    for setting, expected in (("9:45", "09:45"), ("bad", "09:30"), ("09:30", "09:30")):
+        monkeypatch.setattr(settings, "iv_gate_session_high_anchor_ist", setting)
+        pub = MarketContextPublisher()
+        for minute in (20, 35, 45):
+            snap = pub.build_snapshot(now.replace(minute=minute), 24500, "2026-12-31", _make_chain())
+            assert snap["iv_state"]["session_high_anchor_ist"] == expected
+            label = f"{expected} high" if minute >= int(expected[-2:]) else "session high"
+            assert any(f"vs {label}" in line for line in snap["summary"]["evidence"])

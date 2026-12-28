@@ -15,7 +15,7 @@ backed by `public.nifty_market_context` (`migrations/20261228_nifty_market_conte
 
 ## What is captured
 - **IV behavior (`iv_state`, `iv_series`)**: ATM average IV `(CE + PE) / 2`, CE/PE IV
-  and skew, session open/low/`09:30` high anchor, `session_drop_pct`, `1m/3m/5m` deltas,
+  and skew, session open/low/configured IST high anchor, `session_drop_pct`, `1m/3m/5m` deltas,
   smoothed `15m` drift, regime (`RISING`, `STABLE`, `SOFTENING`, `CRUSHING`, `REBOUNDING`,
   `INSUFFICIENT_HISTORY`), and up to 385 1-minute intraday points.
 - **Holistic non-cancelling OI walls (`oi_walls`)**: Top 5 CE strikes (`>= spot`) and
@@ -57,6 +57,15 @@ The migration permits up to 3,750 entries (375 minutes × 10 new leaders) and
 640 KiB of JSONB text. Existing rows default to an empty array. Reapply the
 migration before deploying the publisher if the table already exists. Strikes
 omitted before this update cannot be reconstructed from legacy rows.
+
+## Interpreting the dashboard
+When spot exceeds a tracked call strike and also falls below a tracked put
+strike, `TWO_SIDED_BREACH` describes both crossings. Directional bias and
+strength still come from the independent net evidence score.
+
+`iv_state.session_high_anchor_ist` publishes the configured time in `HH:MM`
+IST. An invalid setting falls back to `09:30`. Evidence uses “session high”
+until the first valid sample at or after the anchor.
 
 ## Rollout
 1. Apply `migrations/20261228_nifty_market_context.sql` in Supabase SQL Editor.

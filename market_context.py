@@ -53,6 +53,7 @@ _REGIME_LABELS = {
 }
 
 _STRUCTURE_LABELS = {
+    "TWO_SIDED_BREACH": "Both call and put walls breached",
     "RANGE_BOUND": "Range-bound walls",
     "CALL_WALL_PRESSURE": "Call wall pressure",
     "PUT_WALL_SUPPORT": "Put wall support",
@@ -411,7 +412,9 @@ def _build_summary(
     else:
         bias, strength = "NEUTRAL", "LOW"
 
-    if breached_ce or (nearest_ce and nearest_ce["status"] == "UNWINDING" and net > 0):
+    if breached_ce and breached_pe:
+        structure = "TWO_SIDED_BREACH"
+    elif breached_ce or (nearest_ce and nearest_ce["status"] == "UNWINDING" and net > 0):
         structure = "WALL_UNWINDING_UP"
     elif breached_pe or (nearest_pe and nearest_pe["status"] == "UNWINDING" and net < 0):
         structure = "WALL_UNWINDING_DOWN"
@@ -427,7 +430,9 @@ def _build_summary(
     regime_label = iv_state.get("regime_label") or "Building IV history"
     drop_pct = iv_state.get("session_drop_pct")
     iv_avg = iv_state.get("atm_avg_iv")
-    high_label = "09:30 high" if iv_state.get("session_high_anchored", True) else "session high"
+    high_label = (
+        f"{iv_state['session_high_anchor_ist']} high" if iv_state["session_high_anchored"] else "session high"
+    )
     iv_detail = (
         f"{regime_label}: ATM avg {iv_avg:.2f}"
         + (f" ({drop_pct:+.1f}% vs {high_label})" if drop_pct is not None else "")
@@ -438,7 +443,9 @@ def _build_summary(
     evidence.append(iv_detail)
 
     structure_label = _STRUCTURE_LABELS[structure]
-    if structure == "RANGE_BOUND" and nearest_pe and nearest_ce:
+    if structure == "TWO_SIDED_BREACH":
+        note = "Spot is above a tracked call wall and below a tracked put wall."
+    elif structure == "RANGE_BOUND" and nearest_pe and nearest_ce:
         note = f"Spot sits between PE {nearest_pe['strike']} support and CE {nearest_ce['strike']} resistance; {bias.lower()} tilt ({strength.lower()})."
     elif structure == "PUT_WALL_SUPPORT" and nearest_pe:
         note = f"Put writing around {nearest_pe['strike']} cushions spot with {bias.lower()} evidence ({strength.lower()})."
@@ -633,6 +640,7 @@ class MarketContextPublisher:
             "session_open_iv": _round(self._session_open_iv, 2),
             "session_high_iv": _round(ref_high, 2),
             "session_high_anchored": session_high_anchored,
+            "session_high_anchor_ist": anchor_time.strftime("%H:%M"),
             "session_low_iv": _round(self._session_low_iv, 2),
             "session_drop_pct": _round(session_drop_pct, 2),
             "session_change_pct": _round(session_change_pct, 2),

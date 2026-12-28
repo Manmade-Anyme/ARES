@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-100 reports simultaneous call and put wall breaches without implying direction and publishes the effective IST anchor for IV high labels.
+
 - TASK-100 preserves omitted wall history across restarts in a bounded `wall_history` column. Apply the updated migration before deploying ARES.
 
 - TASK-100 withholds PCR and directional conclusions when an entire side lacks valid OI. Explicit zero remains a reported value.
