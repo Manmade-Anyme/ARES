@@ -54,6 +54,8 @@ _REGIME_LABELS = {
 
 _STRUCTURE_LABELS = {
     "TWO_SIDED_BREACH": "Both call and put walls breached",
+    "CALL_WALL_BREACHED": "Call wall breached",
+    "PUT_WALL_BREACHED": "Put wall breached",
     "RANGE_BOUND": "Range-bound walls",
     "CALL_WALL_PRESSURE": "Call wall pressure",
     "PUT_WALL_SUPPORT": "Put wall support",
@@ -414,9 +416,13 @@ def _build_summary(
 
     if breached_ce and breached_pe:
         structure = "TWO_SIDED_BREACH"
-    elif breached_ce or (nearest_ce and nearest_ce["status"] == "UNWINDING" and net > 0):
+    elif breached_ce:
+        structure = "CALL_WALL_BREACHED"
+    elif breached_pe:
+        structure = "PUT_WALL_BREACHED"
+    elif nearest_ce and nearest_ce["status"] == "UNWINDING" and net > 0:
         structure = "WALL_UNWINDING_UP"
-    elif breached_pe or (nearest_pe and nearest_pe["status"] == "UNWINDING" and net < 0):
+    elif nearest_pe and nearest_pe["status"] == "UNWINDING" and net < 0:
         structure = "WALL_UNWINDING_DOWN"
     elif bias == "BULLISH" and nearest_pe:
         structure = "PUT_WALL_SUPPORT"
@@ -445,6 +451,10 @@ def _build_summary(
     structure_label = _STRUCTURE_LABELS[structure]
     if structure == "TWO_SIDED_BREACH":
         note = "Spot is above a tracked call wall and below a tracked put wall."
+    elif structure == "CALL_WALL_BREACHED":
+        note = "Spot is above a tracked call wall, shifting intraday structure upward."
+    elif structure == "PUT_WALL_BREACHED":
+        note = "Spot is below a tracked put wall, shifting intraday structure downward."
     elif structure == "RANGE_BOUND" and nearest_pe and nearest_ce:
         note = f"Spot sits between PE {nearest_pe['strike']} support and CE {nearest_ce['strike']} resistance; {bias.lower()} tilt ({strength.lower()})."
     elif structure == "PUT_WALL_SUPPORT" and nearest_pe:
@@ -452,9 +462,9 @@ def _build_summary(
     elif structure == "CALL_WALL_PRESSURE" and nearest_ce:
         note = f"Call writing around {nearest_ce['strike']} caps spot with {bias.lower()} evidence ({strength.lower()})."
     elif structure == "WALL_UNWINDING_UP":
-        note = "Overhead call wall is unwinding or breached, shifting intraday structure upward."
+        note = "Overhead call wall OI is unwinding, shifting intraday structure upward."
     elif structure == "WALL_UNWINDING_DOWN":
-        note = "Underlying put wall is unwinding or breached, shifting intraday structure downward."
+        note = "Underlying put wall OI is unwinding, shifting intraday structure downward."
     else:
         note = f"OI positioning is balanced across tracked strikes ({regime_label.lower()})."
 
@@ -550,24 +560,28 @@ class MarketContextPublisher:
         anchor_ist = str(getattr(settings, "iv_gate_session_high_anchor_ist", "09:30"))
         anchor_time = parse_ist_time(anchor_ist) or time(9, 30)
 
-        if avg_iv is not None:
-            # Keep the actual sample time across restarts, replacing same-minute retries.
-            bucket = ts.replace(second=0, microsecond=0)
-            if self._iv_samples and bucket <= self._iv_samples[-1][0] <= ts:
-                self._iv_samples[-1] = (ts, avg_iv)
-            elif not self._iv_samples or ts > self._iv_samples[-1][0]:
-                self._iv_samples.append((ts, avg_iv))
-            if self._session_open_iv is None:
-                self._session_open_iv = avg_iv
-            if self._session_low_iv is None or avg_iv < self._session_low_iv:
-                self._session_low_iv = avg_iv
-            if self._session_high_iv is None or avg_iv > self._session_high_iv:
-                self._session_high_iv = avg_iv
+        # Use canonical whole-second, 2-decimal IV precision in both live and hydrated paths.
+        sample_ts = ts.replace(microsecond=0)
+        sample_iv = round(avg_iv, 2) if avg_iv is not None else None
 
-            bucket_iso = ts.isoformat(timespec="seconds")
+        if sample_iv is not None:
+            # Keep the actual sample time across restarts, replacing same-minute retries.
+            bucket = sample_ts.replace(second=0)
+            if self._iv_samples and bucket <= self._iv_samples[-1][0] <= sample_ts:
+                self._iv_samples[-1] = (sample_ts, sample_iv)
+            elif not self._iv_samples or sample_ts > self._iv_samples[-1][0]:
+                self._iv_samples.append((sample_ts, sample_iv))
+            if self._session_open_iv is None:
+                self._session_open_iv = sample_iv
+            if self._session_low_iv is None or sample_iv < self._session_low_iv:
+                self._session_low_iv = sample_iv
+            if self._session_high_iv is None or sample_iv > self._session_high_iv:
+                self._session_high_iv = sample_iv
+
+            bucket_iso = sample_ts.isoformat(timespec="seconds")
             point = {
                 "t": bucket_iso,
-                "iv": round(avg_iv, 2),
+                "iv": sample_iv,
                 "ce": _round(ce_iv, 2),
                 "pe": _round(pe_iv, 2),
                 "spot": round(spot_val, 2),
@@ -581,20 +595,20 @@ class MarketContextPublisher:
 
         post_anchor = [
             iv_val
-            for sample_ts, iv_val in self._iv_samples
-            if sample_ts.time() >= anchor_time and sample_ts <= ts
+            for s_ts, iv_val in self._iv_samples
+            if s_ts.time() >= anchor_time and s_ts <= sample_ts
         ]
         session_high_anchored = bool(post_anchor)
         ref_high = max(post_anchor) if session_high_anchored else self._session_high_iv
         session_drop_pct = (
-            ((avg_iv - ref_high) / ref_high) * 100.0
-            if (avg_iv is not None and ref_high is not None and ref_high > 0.0)
+            ((sample_iv - ref_high) / ref_high) * 100.0
+            if (sample_iv is not None and ref_high is not None and ref_high > 0.0)
             else None
         )
         session_change_pct = (
-            ((avg_iv - self._session_open_iv) / self._session_open_iv) * 100.0
+            ((sample_iv - self._session_open_iv) / self._session_open_iv) * 100.0
             if (
-                avg_iv is not None
+                sample_iv is not None
                 and self._session_open_iv is not None
                 and self._session_open_iv > 0.0
             )
@@ -602,17 +616,17 @@ class MarketContextPublisher:
         )
 
         def prior(minutes: int) -> Optional[tuple[datetime, float]]:
-            if avg_iv is None:
+            if sample_iv is None:
                 return None
             return _closest_prior(
-                self._iv_samples, ts, minutes, SAMPLE_TOLERANCE_SECONDS, lambda item: item[0]
+                self._iv_samples, sample_ts, minutes, SAMPLE_TOLERANCE_SECONDS, lambda item: item[0]
             )
 
         def delta_for(minutes: int) -> Optional[float]:
             hit = prior(minutes)
             if hit is None:
                 return None
-            return (avg_iv - hit[1]) * (minutes * 60) / (ts - hit[0]).total_seconds()
+            return (sample_iv - hit[1]) * (minutes * 60) / (sample_ts - hit[0]).total_seconds()
 
         d1_iv = delta_for(1)
         d3_iv = delta_for(3)
@@ -621,7 +635,7 @@ class MarketContextPublisher:
         tr15_iv = None
         if start is not None:
             tr15_iv = _smoothed_window_diff(
-                [iv for stamp, iv in self._iv_samples if start[0] <= stamp <= ts]
+                [iv for stamp, iv in self._iv_samples if start[0] <= stamp <= sample_ts]
             )
 
         regime = _classify_iv_regime(
@@ -633,7 +647,7 @@ class MarketContextPublisher:
         )
 
         return {
-            "atm_avg_iv": _round(avg_iv, 2),
+            "atm_avg_iv": sample_iv,
             "ce_iv": _round(ce_iv, 2),
             "pe_iv": _round(pe_iv, 2),
             "iv_skew": _round(ce_iv - pe_iv, 2) if (ce_iv is not None and pe_iv is not None) else None,
@@ -818,13 +832,15 @@ class MarketContextPublisher:
                 if not isinstance(point, dict):
                     continue
                 t_val = point.get("t")
-                iv_val = _safe_pos_float(point.get("iv"))
-                if not isinstance(t_val, str) or iv_val is None:
+                raw_iv = _safe_pos_float(point.get("iv"))
+                if not isinstance(t_val, str) or raw_iv is None:
                     continue
+                iv_val = round(raw_iv, 2)
                 existing_by_t.setdefault(t_val, point)
                 parsed_ts = _parse_iso(t_val)
                 if parsed_ts is not None and parsed_ts.date() == session_date:
-                    self._iv_samples.append((parsed_ts, iv_val))
+                    sample_ts = parsed_ts.replace(microsecond=0)
+                    self._iv_samples.append((sample_ts, iv_val))
                     if self._session_low_iv is None or iv_val < self._session_low_iv:
                         self._session_low_iv = iv_val
                     if self._session_high_iv is None or iv_val > self._session_high_iv:
@@ -838,7 +854,7 @@ class MarketContextPublisher:
             if self._iv_series:
                 first_iv = _safe_pos_float(self._iv_series[0].get("iv"))
                 if first_iv is not None:
-                    self._session_open_iv = first_iv
+                    self._session_open_iv = round(first_iv, 2)
 
         walls = row.get("oi_walls")
         if isinstance(walls, dict):

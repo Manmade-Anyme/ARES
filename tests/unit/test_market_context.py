@@ -562,3 +562,53 @@ def test_alternating_publishers_reload_missing_minutes_before_resuming():
         assert table.select.call_count == 4
 
     asyncio.run(run())
+
+
+def test_iv_precision_matches_before_and_after_hydration():
+    chain = _make_chain()
+    t0 = datetime(2026, 12, 28, 10, 0, 5, 900000, tzinfo=IST)
+    t1 = datetime(2026, 12, 28, 10, 1, 20, 100000, tzinfo=IST)
+
+    live = MarketContextPublisher()
+    first = live.build_snapshot(t0, 24500, "2026-12-31", chain, _make_atm(24500, 13.1234, 13.1299))
+    live_next = live.build_snapshot(t1, 24500, "2026-12-31", chain, _make_atm(24500, 13.6241, 13.6249))
+
+    restored = MarketContextPublisher()
+    restored.reset_session(t0.date())
+    restored._hydrate_from_row(json.loads(json.dumps(first)), t0.date())
+    hydrated_next = restored.build_snapshot(t1, 24500, "2026-12-31", chain, _make_atm(24500, 13.6241, 13.6249))
+
+    assert hydrated_next["iv_state"] == live_next["iv_state"]
+    assert hydrated_next["iv_series"] == live_next["iv_series"]
+
+
+def test_price_breach_is_distinct_from_oi_unwinding():
+    t0 = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+
+    # CE breach with rising OI -> CALL_WALL_BREACHED (never unwinding).
+    ce_pub = MarketContextPublisher()
+    ce_pub.build_snapshot(t0, 24500, "2026-12-31", _make_chain(ce_chg=4.0, pe_chg=1.0))
+    ce_breach = ce_pub.build_snapshot(t0 + timedelta(minutes=1), 24560, "2026-12-31", _make_chain(ce_chg=4.5, pe_chg=1.0))
+    assert ce_breach["summary"]["structure"] == "CALL_WALL_BREACHED"
+    assert ce_breach["summary"]["structure_label"] == "Call wall breached"
+
+    # PE breach with rising OI -> PUT_WALL_BREACHED (never unwinding).
+    pe_pub = MarketContextPublisher()
+    pe_pub.build_snapshot(t0, 24500, "2026-12-31", _make_chain(ce_chg=1.0, pe_chg=4.0))
+    pe_breach = pe_pub.build_snapshot(t0 + timedelta(minutes=1), 24440, "2026-12-31", _make_chain(ce_chg=1.0, pe_chg=4.5))
+    assert pe_breach["summary"]["structure"] == "PUT_WALL_BREACHED"
+    assert pe_breach["summary"]["structure_label"] == "Put wall breached"
+
+    # Unbreached CE wall with OI reduction -> WALL_UNWINDING_UP.
+    uw_ce = MarketContextPublisher()
+    uw_ce.build_snapshot(t0, 24500, "2026-12-31", _make_chain(ce_oi_scale=1.0, pe_oi_scale=1.3, ce_chg=2.0, pe_chg=3.0))
+    uw_ce_next = uw_ce.build_snapshot(t0 + timedelta(minutes=1), 24500, "2026-12-31", _make_chain(ce_oi_scale=0.8, pe_oi_scale=1.3, ce_chg=-3.0, pe_chg=4.0))
+    assert uw_ce_next["summary"]["structure"] == "WALL_UNWINDING_UP"
+    assert uw_ce_next["summary"]["structure_label"] == "Call wall unwinding"
+
+    # Unbreached PE wall with OI reduction -> WALL_UNWINDING_DOWN.
+    uw_pe = MarketContextPublisher()
+    uw_pe.build_snapshot(t0, 24500, "2026-12-31", _make_chain(ce_oi_scale=1.3, pe_oi_scale=1.0, ce_chg=3.0, pe_chg=2.0))
+    uw_pe_next = uw_pe.build_snapshot(t0 + timedelta(minutes=1), 24500, "2026-12-31", _make_chain(ce_oi_scale=1.3, pe_oi_scale=0.8, ce_chg=4.0, pe_chg=-3.0))
+    assert uw_pe_next["summary"]["structure"] == "WALL_UNWINDING_DOWN"
+    assert uw_pe_next["summary"]["structure_label"] == "Put wall unwinding"
