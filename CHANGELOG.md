@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-100 withholds PCR and directional conclusions when an entire side lacks valid OI. Explicit zero remains a reported value.
+
 - TASK-100 now requires both ATM legs and elapsed-time coverage for IV measurements. The top five current OI walls per side remain visible alongside retained walls. Stale and zero-OI walls no longer influence the range or directional bias.
 
 - TASK-100: Add read-only `MarketContextPublisher` (`market_context.py`) and `migrations/20261228_nifty_market_context.sql` to upsert a single-row `NIFTY` market-context snapshot (intraday ATM IV behavior + non-cancelling CE/PE OI walls + deterministic bias evidence) once per minute by reusing ARES's already-fetched option chain and ATM snapshot (zero extra Dhan API calls, zero changes to existing detectors/watch/Discord). See `docs/TASK-100-nifty-market-context.md`.

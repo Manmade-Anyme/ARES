@@ -38,6 +38,13 @@ backed by `public.nifty_market_context` (`migrations/20261228_nifty_market_conte
   When OI goes missing, the wall retains its previous OI and `last_seen` with
   `stale: true`. Stale and zero-OI walls contribute neither to the range nor to bias evidence.
 
+## Missing OI and PCR
+A side with no valid nonnegative OI reports a null total. If either side is
+missing, PCR and its delta are null, and the first valid PCR remains the session
+baseline. The dashboard hides the compatibility values `NEUTRAL` and `LOW` for
+`INSUFFICIENT_OI` and identifies the missing side. A reported PE total of zero
+gives PCR zero when CE is positive. A zero CE denominator has no defined ratio.
+
 ## Rollout
 1. Apply `migrations/20261228_nifty_market_context.sql` in Supabase SQL Editor.
 2. Deploy ARES (starts populating `public.nifty_market_context` on the next live tick).

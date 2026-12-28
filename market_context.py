@@ -298,6 +298,17 @@ def _build_summary(
     iv_state: dict[str, Any],
     oi_walls: dict[str, Any],
 ) -> dict[str, Any]:
+    missing = [side.upper() for side in ("ce", "pe") if oi_walls[f"total_{side}_oi"] is None]
+    if missing:
+        return {
+            "structure": "INSUFFICIENT_OI",
+            "structure_label": "Insufficient open interest data",
+            "bias": "NEUTRAL",
+            "strength": "LOW",
+            "note": "Directional bias and PCR require observations on both sides.",
+            "evidence": [f"No valid {' or '.join(missing)} open interest in the latest chain."],
+        }
+
     ce_walls = [w for w in oi_walls["ce_walls"] if _has_current_oi(w)]
     pe_walls = [w for w in oi_walls["pe_walls"] if _has_current_oi(w)]
     pcr_oi = oi_walls.get("pcr_oi")
@@ -646,8 +657,8 @@ class MarketContextPublisher:
         by_strike: dict[int, dict[str, Any]] = {}
         ce_pool: list[int] = []
         pe_pool: list[int] = []
-        total_ce_oi = 0
-        total_pe_oi = 0
+        total_ce_oi: Optional[int] = None
+        total_pe_oi: Optional[int] = None
         max_ce_strike: Optional[int] = None
         max_ce_oi = 0
         max_pe_strike: Optional[int] = None
@@ -660,20 +671,22 @@ class MarketContextPublisher:
             pe_oi_raw = _safe_float(row.get("pe_oi"))
             ce_oi = int(ce_oi_raw) if (ce_oi_raw is not None and ce_oi_raw > 0) else 0
             pe_oi = int(pe_oi_raw) if (pe_oi_raw is not None and pe_oi_raw > 0) else 0
+            if ce_oi_raw is not None and ce_oi_raw >= 0:
+                total_ce_oi = (total_ce_oi or 0) + ce_oi
             if ce_oi > 0:
                 ce_pool.append(ce_oi)
-                total_ce_oi += ce_oi
                 if ce_oi > max_ce_oi:
                     max_ce_oi = ce_oi
                     max_ce_strike = strike
+            if pe_oi_raw is not None and pe_oi_raw >= 0:
+                total_pe_oi = (total_pe_oi or 0) + pe_oi
             if pe_oi > 0:
                 pe_pool.append(pe_oi)
-                total_pe_oi += pe_oi
                 if pe_oi > max_pe_oi:
                     max_pe_oi = pe_oi
                     max_pe_strike = strike
 
-        pcr_oi = round(total_pe_oi / total_ce_oi, 3) if total_ce_oi > 0 else None
+        pcr_oi = round(total_pe_oi / total_ce_oi, 3) if total_ce_oi and total_pe_oi is not None else None
         if pcr_oi is not None and self._pcr_open is None:
             self._pcr_open = pcr_oi
         pcr_delta = (

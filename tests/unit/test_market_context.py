@@ -375,3 +375,45 @@ def test_fully_unwound_walls_are_history_only():
     assert walls["range_high"] == 24550
     assert walls["range_low"] == 24450
     assert all("E 24500" not in line for line in snapshot["summary"]["evidence"])
+
+
+def test_missing_oi_withholds_bias_and_preserves_valid_open_through_recovery():
+    now = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
+    for sides in (("ce",), ("pe",), ("ce", "pe")):
+        pub = MarketContextPublisher()
+        missing = _make_chain()
+        for i, row in enumerate(missing):
+            for side in sides:
+                row[f"{side}_oi"] = (None, -1, float("nan"), "invalid")[i % 4]
+        opening = None
+        for minute in range(4):
+            chain = missing if minute % 2 == 0 else _make_chain(pe_oi_scale=minute)
+            snapshot = pub.build_snapshot(now + timedelta(minutes=minute), 24500, "2026-12-31", chain)
+            walls = snapshot["oi_walls"]
+            summary = snapshot["summary"]
+            if minute % 2 == 0:
+                assert all(walls[f"total_{side}_oi"] is None for side in sides)
+                assert walls["pcr_oi"] is walls["pcr_delta"] is None
+                assert walls["pcr_open"] == opening
+                assert summary["structure"] == "INSUFFICIENT_OI"
+                assert (summary["bias"], summary["strength"]) == ("NEUTRAL", "LOW")
+                assert all(side.upper() in summary["evidence"][0] for side in sides)
+            else:
+                if opening is None:
+                    opening = walls["pcr_oi"]
+                assert walls["pcr_open"] == opening
+                assert walls["pcr_delta"] == round(walls["pcr_oi"] - opening, 3)
+                assert summary["structure"] != "INSUFFICIENT_OI"
+
+
+def test_explicit_zero_oi_is_available_but_zero_denominator_has_no_ratio():
+    now = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
+    for side in ("ce", "pe"):
+        chain = _make_chain()
+        for row in chain:
+            row[f"{side}_oi"] = 0
+        snapshot = MarketContextPublisher().build_snapshot(now, 24500, "2026-12-31", chain)
+        walls = snapshot["oi_walls"]
+        assert walls[f"total_{side}_oi"] == 0
+        assert walls["pcr_oi"] == walls["pcr_open"] == (0 if side == "pe" else None)
+        assert snapshot["summary"]["structure"] != "INSUFFICIENT_OI"
