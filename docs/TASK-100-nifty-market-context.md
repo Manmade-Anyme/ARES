@@ -67,6 +67,16 @@ strength still come from the independent net evidence score.
 IST. An invalid setting falls back to `09:30`. Evidence uses “session high”
 until the first valid sample at or after the anchor.
 
+## Restart and retry behavior
+On restart ARES converts the persisted `updated_at` to IST and skips that minute
+and older observations before calculating any changes, even if IV was missing.
+If a publisher skips a minute, it reloads the row to recover observations
+written by another publisher. After an uncertain write ARES discards speculative changes and reloads the
+committed row before retrying. If the read fails, publishing waits for a
+successful read. The database keeps the first committed snapshot per minute
+even when writers race. Rerun the migration to install this guard on existing
+tables. The isolated SQL check is `tests/integration/nifty_market_context_sql.mjs`.
+
 ## Rollout
 1. Apply `migrations/20261228_nifty_market_context.sql` in Supabase SQL Editor.
 2. Deploy ARES (starts populating `public.nifty_market_context` on the next live tick).

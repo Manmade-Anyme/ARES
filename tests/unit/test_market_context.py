@@ -217,7 +217,7 @@ def test_mid_session_restart_hydrates_open_iv_pcr_and_wall_peaks():
         pub.observe(datetime(2026, 12, 28, 10, 20, 5, tzinfo=IST), 24500, "2026-12-31", chain, atm, db)
         await pub._pending
 
-        table.select.assert_called_once_with("session_date,iv_series,oi_walls,wall_history")
+        table.select.assert_called_once_with("session_date,iv_series,oi_walls,wall_history,updated_at")
         payload = table.upsert.call_args.args[0]
         assert payload["iv_state"]["session_open_iv"] == 16.5
         assert payload["iv_state"]["regime"] != "INSUFFICIENT_HISTORY"
@@ -496,3 +496,69 @@ def test_anchor_evidence_matches_effective_ist_setting(monkeypatch):
             assert snap["iv_state"]["session_high_anchor_ist"] == expected
             label = f"{expected} high" if minute >= int(expected[-2:]) else "session high"
             assert any(f"vs {label}" in line for line in snap["summary"]["evidence"])
+
+
+def test_restart_skips_persisted_and_older_minutes_even_without_iv():
+    async def run():
+        pub = MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        prior = {"session_date": "2026-12-28", "updated_at": "2026-12-28T04:31:10Z", "iv_series": []}
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=[prior])
+        now = datetime(2026, 12, 28, 10, 1, 45, tzinfo=IST)
+        for offset in (0, -1, -1440, 1, 0, 1440):
+            pub.observe(now + timedelta(minutes=offset), 24500, "2026-12-31", _make_chain(),
+                        _make_atm(24500, 12 if offset > 0 else 50, 12 if offset > 0 else 50), db)
+            await pub._pending
+        assert table.upsert.call_count == 2
+        assert table.select.call_count == 2
+        for call in table.upsert.call_args_list:
+            assert call.args[0]["iv_state"]["session_open_iv"] == 12
+            assert len(call.args[0]["iv_series"]) == 1
+
+    asyncio.run(run())
+
+
+def test_uncertain_write_reloads_before_retry_without_phantom_samples():
+    async def run(committed):
+        pub = MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        saved = []
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=saved)
+        table.upsert.return_value.execute.side_effect = [TimeoutError(), None, None]
+        now = datetime(2026, 12, 28, 10, 1, 5, tzinfo=IST)
+        for seconds, iv in ((0, 50), (25, 12), (60, 13)):
+            pub.observe(now + timedelta(seconds=seconds), 24500, "2026-12-31", _make_chain(),
+                        _make_atm(24500, iv, iv), db)
+            await pub._pending
+            if seconds == 0 and committed:
+                saved.append(table.upsert.call_args.args[0])
+        assert table.select.call_count == 2
+        assert table.upsert.call_count == (2 if committed else 3)
+        payload = table.upsert.call_args.args[0]
+        assert payload["iv_state"]["session_open_iv"] == (50 if committed else 12)
+        assert [point["iv"] for point in payload["iv_series"]] == ([50, 13] if committed else [12, 13])
+
+    asyncio.run(run(True))
+    asyncio.run(run(False))
+
+
+def test_alternating_publishers_reload_missing_minutes_before_resuming():
+    async def run():
+        a, b = MarketContextPublisher(), MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        saved = []
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=saved)
+        now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+        for minute, pub in enumerate((a, b, a, b)):
+            iv = 12 + minute
+            pub.observe(now + timedelta(minutes=minute), 24500, "2026-12-31", _make_chain(),
+                        _make_atm(24500, iv, iv), db)
+            await pub._pending
+            saved[:] = [table.upsert.call_args.args[0]]
+        assert [point["iv"] for point in saved[0]["iv_series"]] == [12, 13, 14, 15]
+        assert table.select.call_count == 4
+
+    asyncio.run(run())

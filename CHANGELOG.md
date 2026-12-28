@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-100 skips previously committed minutes after restart and checks persisted state after a publication gap or uncertain write. Reapply the migration for database protection against competing writers.
+
 - TASK-100 reports simultaneous call and put wall breaches without implying direction and publishes the effective IST anchor for IV high labels.
 
 - TASK-100 preserves omitted wall history across restarts in a bounded `wall_history` column. Apply the updated migration before deploying ARES.

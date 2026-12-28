@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import logging
 from math import ceil
 from typing import Any, Optional, Sequence
@@ -806,6 +806,9 @@ class MarketContextPublisher:
         ]
 
     def _hydrate_from_row(self, row: dict[str, Any], session_date: date) -> None:
+        updated_at = _parse_iso(row.get("updated_at"))
+        if updated_at is not None and updated_at.date() >= session_date:
+            self._published_bucket = updated_at.replace(second=0, microsecond=0)
         if row.get("session_date") != session_date.isoformat():
             return
         series = row.get("iv_series")
@@ -879,7 +882,7 @@ class MarketContextPublisher:
     def _hydrate_sync(self, db: Any) -> Optional[dict[str, Any]]:
         resp = (
             db.table("nifty_market_context")
-            .select("session_date,iv_series,oi_walls,wall_history")
+            .select("session_date,iv_series,oi_walls,wall_history,updated_at")
             .eq("id", "NIFTY")
             .limit(1)
             .execute()
@@ -903,15 +906,21 @@ class MarketContextPublisher:
         bucket: datetime,
     ) -> None:
         try:
-            if not self._hydrated:
+            # Another publisher may have filled a gap while this process was idle.
+            if (not self._hydrated or self._published_bucket is None
+                    or bucket - self._published_bucket > timedelta(minutes=1)):
                 try:
                     row = await asyncio.to_thread(self._hydrate_sync, db)
+                    self.reset_session(ts.date())
                     if row is not None:
                         self._hydrate_from_row(row, ts.date())
                     self._hydrated = True
                 except Exception as exc:
+                    self.reset_session(ts.date())
                     logger.warning("Market context hydrate failed; deferring write (%s)", type(exc).__name__)
                     return
+            if self._published_bucket is not None and bucket <= self._published_bucket:
+                return
             # Build after hydrating so session_open_iv, pcr_open, iv_state, and walls reflect the full day.
             payload = self.build_snapshot(ts, spot, expiry_date, full_chain, atm)
             if payload is None:
@@ -919,6 +928,8 @@ class MarketContextPublisher:
             await asyncio.to_thread(self._write_sync, db, payload)
             self._published_bucket = bucket
         except Exception as exc:
+            # The write might have committed. Discard speculative state and read again on retry.
+            self.reset_session(ts.date())
             logger.warning("Market context publish failed (%s)", type(exc).__name__)
 
     def observe(
@@ -938,12 +949,14 @@ class MarketContextPublisher:
             return
         if _safe_pos_float(spot) is None:
             return
+        if self._pending is not None and not self._pending.done():
+            return
+        if self._session_date is not None and ts.date() < self._session_date:
+            return
         if self._session_date != ts.date():
             self.reset_session(ts.date())
         bucket = ts.replace(second=0, microsecond=0)
-        if bucket == self._published_bucket:
-            return
-        if self._pending is not None and not self._pending.done():
+        if self._published_bucket is not None and bucket <= self._published_bucket:
             return
         self._pending = asyncio.create_task(
             self._publish(db, ts, spot, expiry_date, full_chain, atm, bucket)

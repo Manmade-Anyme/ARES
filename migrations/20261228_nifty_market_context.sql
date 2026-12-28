@@ -41,12 +41,13 @@ alter table public.nifty_market_context enable row level security;
 revoke all on public.nifty_market_context from public, anon, authenticated;
 grant select, insert, update on public.nifty_market_context to service_role;
 
--- Never replace a newer observation with a delayed write.
+-- Keep the first committed snapshot per minute, including during overlapping restarts.
 create or replace function public.guard_nifty_market_context_observation()
 returns trigger language plpgsql set search_path = '' as $$
 begin
-    if new.updated_at < old.updated_at then
-        return null;
+    if new.updated_at < date_trunc('minute', old.updated_at, 'Asia/Kolkata') + interval '1 minute' then
+        -- A silent skip would leave the losing publisher with uncommitted history.
+        raise exception using errcode = 'PT409', message = 'Market context minute already published';
     end if;
     return new;
 end;
