@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 import logging
 from math import ceil
 from typing import Any, Optional, Sequence
@@ -27,7 +27,6 @@ from iv_option_gate import (
     REBOUND_3M_OVERRIDE,
     SUSTAINED_15M_DROP,
     _closest_prior,
-    _combine_ce_pe_iv,
     _extract_atm_ivs,
     _safe_float,
     _safe_pos_float,
@@ -42,7 +41,7 @@ SESSION_CLOSE = time(15, 30)
 IV_SERIES_MAXLEN = 385
 WALL_SIDE_LIMIT = 5
 MAX_WALLS_PER_SIDE = 8
-SAMPLE_TOLERANCE_SECONDS = 90
+SAMPLE_TOLERANCE_SECONDS = 15
 
 _REGIME_LABELS = {
     "RISING": "IV rising",
@@ -77,10 +76,6 @@ def _fmt_signed_pct(value: Optional[float]) -> str:
     if value is None:
         return "n/a"
     return f"{value:+.1f}%"
-
-
-def _minute_iso(ts: datetime) -> str:
-    return normalize_ist_timestamp(ts).replace(second=0, microsecond=0).isoformat(timespec="minutes")
 
 
 def _parse_iso(value: Any) -> Optional[datetime]:
@@ -147,23 +142,19 @@ def _resolve_atm_ivs(
     rows: Sequence[dict[str, Any]],
     spot: float,
 ) -> tuple[Optional[float], Optional[float], Optional[float]]:
-    ce_iv, pe_iv = _extract_atm_ivs(atm)
-    avg_iv = _combine_ce_pe_iv(ce_iv, pe_iv)
-    if avg_iv is None and rows:
-        candidates = [
-            (
-                abs(float(row["strike"]) - spot),
-                _safe_pos_float(row.get("ce_iv")),
-                _safe_pos_float(row.get("pe_iv")),
-            )
-            for row in rows
-        ]
-        valid = [c for c in candidates if c[1] is not None or c[2] is not None]
-        if valid:
-            _, best_ce, best_pe = min(valid, key=lambda item: item[0])
-            ce_iv = ce_iv if ce_iv is not None else best_ce
-            pe_iv = pe_iv if pe_iv is not None else best_pe
-            avg_iv = _combine_ce_pe_iv(ce_iv, pe_iv)
+    interval = settings.strike_interval
+    strike = round(spot / interval) * interval  # Match OIFetcher.fetch_chain.
+    if atm is None:
+        row = next((r for r in rows if float(r["strike"]) == strike), {})
+        ce_iv = _safe_pos_float(row.get("ce_iv"))
+        pe_iv = _safe_pos_float(row.get("pe_iv"))
+    else:
+        ce_iv, pe_iv = _extract_atm_ivs(atm)
+        if getattr(getattr(atm, "ce", None), "strike", None) != strike:
+            ce_iv = None
+        if getattr(getattr(atm, "pe", None), "strike", None) != strike:
+            pe_iv = None
+    avg_iv = (ce_iv + pe_iv) / 2 if ce_iv is not None and pe_iv is not None else None
     return avg_iv, ce_iv, pe_iv
 
 
@@ -286,39 +277,19 @@ def _relative_percentile(oi: int, pool: Sequence[int]) -> Optional[float]:
 def _select_side_walls(
     tracked: dict[tuple[str, int], dict[str, Any]],
     side: str,
-    spot: float,
+    current: set[tuple[str, int]],
 ) -> list[dict[str, Any]]:
-    side_entries = [w for (s, _), w in tracked.items() if s == side]
-    if not side_entries:
-        return []
-
-    def is_active_side(wall: dict[str, Any]) -> bool:
-        return wall["status"] != "BREACHED" and (
-            wall["strike"] >= spot if side == "CE" else wall["strike"] <= spot
-        )
-
-    active = sorted(
-        (w for w in side_entries if is_active_side(w)),
-        key=lambda w: (-w["oi"], abs(w["distance_pts"])),
-    )[:WALL_SIDE_LIMIT]
-    chosen_strikes = {w["strike"] for w in active}
-
+    leaders = [tracked[key] for key in current if key[0] == side]
     retained = sorted(
-        (
-            w
-            for w in side_entries
-            if w["strike"] not in chosen_strikes
-            and w["status"] in ("BREACHED", "UNWINDING", "COOLING")
-        ),
-        key=lambda w: (-w["peak_oi"], abs(w["distance_pts"])),
+        (w for key, w in tracked.items() if key[0] == side and key not in current),
+        key=lambda w: (-w["peak_oi"], abs(w["distance_pts"]), w["strike"]),
     )
-    selected = list(active)
-    for wall in retained:
-        if len(selected) >= MAX_WALLS_PER_SIDE:
-            break
-        selected.append(wall)
-
+    selected = leaders + retained[:MAX_WALLS_PER_SIDE - len(leaders)]
     return sorted(selected, key=lambda w: w["strike"], reverse=(side == "PE"))
+
+
+def _has_current_oi(wall: dict[str, Any]) -> bool:
+    return not wall["stale"] and wall["oi"] > 0
 
 
 def _build_summary(
@@ -327,8 +298,8 @@ def _build_summary(
     iv_state: dict[str, Any],
     oi_walls: dict[str, Any],
 ) -> dict[str, Any]:
-    ce_walls = oi_walls.get("ce_walls") or []
-    pe_walls = oi_walls.get("pe_walls") or []
+    ce_walls = [w for w in oi_walls["ce_walls"] if _has_current_oi(w)]
+    pe_walls = [w for w in oi_walls["pe_walls"] if _has_current_oi(w)]
     pcr_oi = oi_walls.get("pcr_oi")
     pcr_delta = oi_walls.get("pcr_delta")
 
@@ -561,7 +532,11 @@ class MarketContextPublisher:
         anchor_time = parse_ist_time(anchor_ist) or time(9, 30)
 
         if avg_iv is not None:
-            if not self._iv_samples or ts > self._iv_samples[-1][0]:
+            # Keep the actual sample time across restarts, replacing same-minute retries.
+            bucket = ts.replace(second=0, microsecond=0)
+            if self._iv_samples and bucket <= self._iv_samples[-1][0] <= ts:
+                self._iv_samples[-1] = (ts, avg_iv)
+            elif not self._iv_samples or ts > self._iv_samples[-1][0]:
                 self._iv_samples.append((ts, avg_iv))
             if self._session_open_iv is None:
                 self._session_open_iv = avg_iv
@@ -570,7 +545,7 @@ class MarketContextPublisher:
             if self._session_high_iv is None or avg_iv > self._session_high_iv:
                 self._session_high_iv = avg_iv
 
-            bucket_iso = _minute_iso(ts)
+            bucket_iso = ts.isoformat(timespec="seconds")
             point = {
                 "t": bucket_iso,
                 "iv": round(avg_iv, 2),
@@ -578,7 +553,7 @@ class MarketContextPublisher:
                 "pe": _round(pe_iv, 2),
                 "spot": round(spot_val, 2),
             }
-            if self._iv_series and self._iv_series[-1]["t"] == bucket_iso:
+            if self._iv_series and self._iv_series[-1]["t"][:16] == bucket_iso[:16]:
                 self._iv_series[-1] = point
             elif not self._iv_series or bucket_iso > self._iv_series[-1]["t"]:
                 self._iv_series.append(point)
@@ -607,33 +582,28 @@ class MarketContextPublisher:
             else None
         )
 
-        def delta_for(minutes: int) -> Optional[float]:
+        def prior(minutes: int) -> Optional[tuple[datetime, float]]:
             if avg_iv is None:
                 return None
-            hit = _closest_prior(
-                self._iv_samples,
-                ts,
-                minutes,
-                SAMPLE_TOLERANCE_SECONDS,
-                lambda item: item[0],
+            return _closest_prior(
+                self._iv_samples, ts, minutes, SAMPLE_TOLERANCE_SECONDS, lambda item: item[0]
             )
+
+        def delta_for(minutes: int) -> Optional[float]:
+            hit = prior(minutes)
             if hit is None:
                 return None
-            elapsed = (ts - hit[0]).total_seconds()
-            if elapsed <= 0.0:
-                return None
-            return (avg_iv - hit[1]) / (elapsed / (minutes * 60.0))
+            return (avg_iv - hit[1]) * (minutes * 60) / (ts - hit[0]).total_seconds()
 
         d1_iv = delta_for(1)
         d3_iv = delta_for(3)
         d5_iv = delta_for(5)
-        cutoff_15m = ts - timedelta(minutes=15)
-        tr15_vals = [
-            iv_val
-            for sample_ts, iv_val in self._iv_samples
-            if cutoff_15m <= sample_ts <= ts
-        ]
-        tr15_iv = _smoothed_window_diff(tr15_vals)
+        start = prior(15)
+        tr15_iv = None
+        if start is not None:
+            tr15_iv = _smoothed_window_diff(
+                [iv for stamp, iv in self._iv_samples if start[0] <= stamp <= ts]
+            )
 
         regime = _classify_iv_regime(
             d1_iv=d1_iv,
@@ -740,17 +710,18 @@ class MarketContextPublisher:
             chg_key = "ce_oi_change_pct" if side == "CE" else "pe_oi_change_pct"
             pool = ce_pool if side == "CE" else pe_pool
 
-            if row is not None:
-                raw_oi = _safe_float(row.get(oi_key))
-                oi = int(raw_oi) if (raw_oi is not None and raw_oi >= 0) else (existing["oi"] if existing else 0)
-                oi_change_pct = _round(_safe_float(row.get(chg_key)), 2)
-                last_seen = ts_iso
-            elif existing is not None:
+            raw_oi = _safe_float(row.get(oi_key)) if row is not None else None
+            stale = raw_oi is None or raw_oi < 0
+            if stale:
+                if existing is None:
+                    continue
                 oi = existing["oi"]
                 oi_change_pct = existing.get("oi_change_pct")
                 last_seen = existing["last_seen"]
             else:
-                continue
+                oi = int(raw_oi)
+                oi_change_pct = _round(_safe_float(row.get(chg_key)), 2)
+                last_seen = ts_iso
 
             peak_oi = max(oi, existing["peak_oi"] if existing else 0)
             first_seen = existing["first_seen"] if existing else ts_iso
@@ -775,13 +746,14 @@ class MarketContextPublisher:
                 "status": status,
                 "first_seen": first_seen,
                 "last_seen": last_seen,
+                "stale": stale,
             }
 
-        ce_walls = _select_side_walls(self._tracked_walls, "CE", spot_val)
-        pe_walls = _select_side_walls(self._tracked_walls, "PE", spot_val)
+        ce_walls = _select_side_walls(self._tracked_walls, "CE", candidate_keys)
+        pe_walls = _select_side_walls(self._tracked_walls, "PE", candidate_keys)
 
-        active_ce = [w for w in ce_walls if w["status"] != "BREACHED" and w["strike"] >= spot_val]
-        active_pe = [w for w in pe_walls if w["status"] != "BREACHED" and w["strike"] <= spot_val]
+        active_ce = [w for w in ce_walls if _has_current_oi(w) and w["strike"] >= spot_val]
+        active_pe = [w for w in pe_walls if _has_current_oi(w) and w["strike"] <= spot_val]
         range_high = min(active_ce, key=lambda w: w["strike"])["strike"] if active_ce else None
         range_low = max(active_pe, key=lambda w: w["strike"])["strike"] if active_pe else None
 

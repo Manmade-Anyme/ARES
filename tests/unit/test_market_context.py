@@ -277,3 +277,101 @@ def test_full_375_bar_session_fits_postgres_jsonb_size_limits():
     assert spaced(payload["oi_walls"]) <= 16384
     assert spaced(payload["iv_state"]) <= 4096
     assert spaced(payload["summary"]) <= 4096
+
+
+def test_current_leaders_survive_stale_and_outranked_walls():
+    pub = MarketContextPublisher()
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    chain = _make_chain(ce_chg=0.2)
+    chain[4]["ce_oi"] = 12_000_000
+    prior = pub.build_snapshot(now, 24500, "2026-12-31", chain)
+    old = prior["oi_walls"]["ce_walls"][0]
+    chain[4]["ce_oi"] = None
+    chain.extend(dict(chain[-1], strike=k, ce_oi=7_000_000) for k in (24750, 24800))
+    snapshot = pub.build_snapshot(now + timedelta(minutes=1), 24500, "2026-12-31", chain)
+    walls = {w["strike"]: w for w in snapshot["oi_walls"]["ce_walls"]}
+    assert {24600, 24650, 24700, 24750, 24800} <= walls.keys()
+    assert walls[24550]["status"] == "HOLDING"  # outranked but observed
+    assert not walls[24550]["stale"]
+    assert walls[24500]["stale"] and walls[24500]["last_seen"] == old["last_seen"]
+    assert snapshot["oi_walls"]["range_high"] == 24550
+    assert all("CE 24500" not in line for line in snapshot["summary"]["evidence"])
+
+    del chain[4]
+    crossed = pub.build_snapshot(now + timedelta(minutes=2), 24510, "2026-12-31", chain)
+    assert crossed["oi_walls"]["ce_walls"][0]["stale"]
+    assert all("CE 24500" not in line for line in crossed["summary"]["evidence"])
+
+
+def test_iv_requires_both_legs_at_exact_atm_strike():
+    pub = MarketContextPublisher()
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    chain = _make_chain()
+    chain[4]["pe_iv"] = None
+    for atm in (_make_atm(24500, 14, None), None, _make_atm(24600, 13, 14)):
+        snapshot = pub.build_snapshot(now, 24500, "2026-12-31", chain, atm)
+        assert snapshot["iv_state"]["atm_avg_iv"] is None
+        assert snapshot["iv_series"] == []
+    chain[4]["pe_iv"] = 13.4
+    assert pub.build_snapshot(now, 24500, "2026-12-31", chain)["iv_state"]["atm_avg_iv"] == 13.2
+
+
+def test_iv_horizons_require_elapsed_time_even_after_restart():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    now = datetime(2026, 12, 28, 9, 15, 59, tzinfo=IST)
+    first = pub.build_snapshot(now, 24500, "2026-12-31", chain, _make_atm(24500, 15, 15))
+    restored = MarketContextPublisher()
+    restored.reset_session(now.date())
+    restored._hydrate_from_row(first, now.date())
+    for publisher in (pub, restored):
+        recent = publisher.build_snapshot(now + timedelta(seconds=2), 24500, "2026-12-31", chain)
+        assert recent["iv_state"]["d1_iv"] is None
+        assert recent["iv_state"]["regime"] == "INSUFFICIENT_HISTORY"
+
+    pub = MarketContextPublisher()
+    for minute in range(16):
+        iv = 15 + minute
+        snapshot = pub.build_snapshot(now + timedelta(seconds=minute * 60 - 3), 24500, "2026-12-31",
+                                      chain, _make_atm(24500, iv, iv))
+        state = snapshot["iv_state"]
+        for horizon in (1, 3, 5):
+            assert state[f"d{horizon}_iv"] == (horizon if minute >= horizon else None)
+        assert state["tr15_iv"] == (13 if minute == 15 else None)
+    chain[4]["ce_iv"] = None
+    missing = pub.build_snapshot(now + timedelta(minutes=16), 24500, "2026-12-31", chain)
+    assert missing["iv_state"]["tr15_iv"] is None
+
+
+def test_gaps_do_not_get_rescaled_into_other_horizons():
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    chain = _make_chain()
+    for elapsed in (120, 240, 360):
+        pub = MarketContextPublisher()
+        pub.build_snapshot(now, 24500, "2026-12-31", chain, _make_atm(24500, 15, 15))
+        state = pub.build_snapshot(now + timedelta(seconds=elapsed), 24500, "2026-12-31", chain)["iv_state"]
+        assert state["d1_iv"] is state["d3_iv"] is state["d5_iv"] is None
+
+    pub = MarketContextPublisher()
+    pub.build_snapshot(now, 24500, "2026-12-31", chain, _make_atm(24500, 15, 15))
+    pub.build_snapshot(now + timedelta(seconds=5), 24500, "2026-12-31", chain, _make_atm(24500, 14, 14))
+    snapshot = pub.build_snapshot(now + timedelta(seconds=69), 24500, "2026-12-31", chain)
+    assert len(snapshot["iv_series"]) == 2
+    assert snapshot["iv_state"]["d1_iv"] == -0.75
+
+
+def test_fully_unwound_walls_are_history_only():
+    pub = MarketContextPublisher()
+    now = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    chain = _make_chain()
+    pub.build_snapshot(now, 24500, "2026-12-31", chain)
+    chain[4].update(ce_oi=0, pe_oi=0, ce_oi_change_pct=-100, pe_oi_change_pct=-100)
+    chain.extend([dict(chain[0], strike=24250), dict(chain[-1], strike=24750)])
+    snapshot = pub.build_snapshot(now + timedelta(minutes=1), 24500, "2026-12-31", chain)
+    walls = snapshot["oi_walls"]
+    for side in ("ce_walls", "pe_walls"):
+        history = next(w for w in walls[side] if w["strike"] == 24500)
+        assert history["oi"] == 0 and not history["stale"]
+    assert walls["range_high"] == 24550
+    assert walls["range_low"] == 24450
+    assert all("E 24500" not in line for line in snapshot["summary"]["evidence"])

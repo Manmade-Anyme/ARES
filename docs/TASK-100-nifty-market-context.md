@@ -26,6 +26,18 @@ backed by `public.nifty_market_context` (`migrations/20261228_nifty_market_conte
   (`BULLISH` / `BEARISH` / `NEUTRAL`) with strength, 1-sentence note, and factual
   evidence bullets keeping IV volatility context separate from OI direction.
 
+## Missing samples and retained walls
+- The ATM strike uses the same rounding and strike interval as the option-chain
+  fetcher. Only a valid CE and PE pair at that strike enters the curve. A missing
+  leg leaves the average, deltas and drift unavailable for that observation.
+- Each minute keeps one observation with second precision. A 1, 3, 5 or 15 minute
+  measurement requires a prior observation within 15 seconds of its target age.
+  Drift also needs at least four samples in the window. Missing horizons stay null.
+- Five current leaders per side take priority. Remaining slots (eight walls total
+  per side) retain earlier leaders by peak OI, including holding and building walls.
+  When OI goes missing, the wall retains its previous OI and `last_seen` with
+  `stale: true`. Stale and zero-OI walls contribute neither to the range nor to bias evidence.
+
 ## Rollout
 1. Apply `migrations/20261228_nifty_market_context.sql` in Supabase SQL Editor.
 2. Deploy ARES (starts populating `public.nifty_market_context` on the next live tick).
