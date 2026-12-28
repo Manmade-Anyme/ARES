@@ -13,6 +13,7 @@ import asyncio
 from collections import deque
 from datetime import date, datetime, time, timedelta
 import logging
+from math import ceil
 from typing import Any, Optional, Sequence
 
 from postgrest.types import ReturnMethod
@@ -242,7 +243,7 @@ def _percentile_nearest_rank(values: Sequence[int], q: float = 0.85) -> Optional
     if not values:
         return None
     ordered = sorted(values)
-    rank = max(1, int(-(-len(ordered) * q // 1)))  # ceil without importing math
+    rank = max(1, ceil(q * len(ordered)))
     return ordered[min(len(ordered) - 1, rank - 1)]
 
 
@@ -810,8 +811,6 @@ class MarketContextPublisher:
                 parsed_ts = _parse_iso(t_val)
                 if parsed_ts is not None and parsed_ts.date() == session_date:
                     self._iv_samples.append((parsed_ts, iv_val))
-                    if self._session_open_iv is None:
-                        self._session_open_iv = iv_val
                     if self._session_low_iv is None or iv_val < self._session_low_iv:
                         self._session_low_iv = iv_val
                     if self._session_high_iv is None or iv_val > self._session_high_iv:
@@ -821,13 +820,17 @@ class MarketContextPublisher:
                 maxlen=ATM_AVG_IV_MAXLEN,
             )
             self._iv_series = [existing_by_t[k] for k in sorted(existing_by_t)][-IV_SERIES_MAXLEN:]
+            # Always anchor session_open_iv to the earliest hydrated intraday sample.
+            if self._iv_series:
+                first_iv = _safe_pos_float(self._iv_series[0].get("iv"))
+                if first_iv is not None:
+                    self._session_open_iv = first_iv
 
         walls = row.get("oi_walls")
         if isinstance(walls, dict):
-            if self._pcr_open is None:
-                pcr_open = _safe_float(walls.get("pcr_open"))
-                if pcr_open is not None:
-                    self._pcr_open = pcr_open
+            pcr_open = _safe_float(walls.get("pcr_open"))
+            if pcr_open is not None:
+                self._pcr_open = pcr_open
             for side in ("ce_walls", "pe_walls"):
                 for wall in walls.get(side) or ():
                     if not isinstance(wall, dict):
@@ -846,7 +849,7 @@ class MarketContextPublisher:
                     else:
                         self._tracked_walls[key] = dict(wall)
 
-    def _hydrate_sync(self, db: Any, session_date: date) -> None:
+    def _hydrate_sync(self, db: Any) -> Optional[dict[str, Any]]:
         resp = (
             db.table("nifty_market_context")
             .select("session_date,iv_series,oi_walls")
@@ -855,24 +858,36 @@ class MarketContextPublisher:
             .execute()
         )
         data = getattr(resp, "data", None) or []
-        if data and isinstance(data[0], dict):
-            self._hydrate_from_row(data[0], session_date)
+        return data[0] if (data and isinstance(data[0], dict)) else None
 
     def _write_sync(self, db: Any, payload: dict[str, Any]) -> None:
         db.table("nifty_market_context").upsert(
             payload, returning=ReturnMethod.minimal
         ).execute()
 
-    async def _publish(self, db: Any, payload: dict[str, Any], bucket: datetime, session_date: date) -> None:
+    async def _publish(
+        self,
+        db: Any,
+        ts: datetime,
+        spot: Any,
+        expiry_date: Any,
+        full_chain: Sequence[dict[str, Any]],
+        atm: Any,
+        bucket: datetime,
+    ) -> None:
         try:
             if not self._hydrated:
                 self._hydrated = True
                 try:
-                    await asyncio.to_thread(self._hydrate_sync, db, session_date)
-                    # Re-apply current bucket ordering after hydrating prior series.
-                    payload["iv_series"] = list(self._iv_series)
+                    row = await asyncio.to_thread(self._hydrate_sync, db)
+                    if row is not None:
+                        self._hydrate_from_row(row, ts.date())
                 except Exception as exc:
                     logger.warning("Market context hydrate skipped (%s)", type(exc).__name__)
+            # Build after hydrating so session_open_iv, pcr_open, iv_state, and walls reflect the full day.
+            payload = self.build_snapshot(ts, spot, expiry_date, full_chain, atm)
+            if payload is None:
+                return
             await asyncio.to_thread(self._write_sync, db, payload)
             self._published_bucket = bucket
         except Exception as exc:
@@ -893,12 +908,15 @@ class MarketContextPublisher:
         ts = normalize_ist_timestamp(at)
         if not (SESSION_OPEN <= ts.time() < SESSION_CLOSE):
             return
+        if _safe_pos_float(spot) is None:
+            return
+        if self._session_date != ts.date():
+            self.reset_session(ts.date())
         bucket = ts.replace(second=0, microsecond=0)
-        if self._session_date == ts.date() and bucket == self._published_bucket:
+        if bucket == self._published_bucket:
             return
         if self._pending is not None and not self._pending.done():
             return
-        payload = self.build_snapshot(ts, spot, expiry_date, full_chain, atm)
-        if payload is None:
-            return
-        self._pending = asyncio.create_task(self._publish(db, payload, bucket, ts.date()))
+        self._pending = asyncio.create_task(
+            self._publish(db, ts, spot, expiry_date, full_chain, atm, bucket)
+        )

@@ -1,6 +1,7 @@
 import asyncio
 import copy
 from datetime import datetime, timedelta
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -166,3 +167,78 @@ def test_observe_publishes_single_row_once_per_minute():
         db.table.assert_called_with("nifty_market_context")
 
     asyncio.run(run())
+
+
+def test_mid_session_restart_hydrates_open_iv_pcr_and_wall_peaks():
+    async def run():
+        pub = MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        prior_row = {
+            "session_date": "2026-12-28",
+            "iv_series": [
+                {"t": "2026-12-28T09:15+05:30", "iv": 16.5, "ce": 16.6, "pe": 16.4, "spot": 24450.0},
+                {"t": "2026-12-28T10:19+05:30", "iv": 14.2, "ce": 14.3, "pe": 14.1, "spot": 24495.0},
+            ],
+            "oi_walls": {
+                "pcr_open": 1.38,
+                "ce_walls": [
+                    {
+                        "strike": 24600,
+                        "side": "CE",
+                        "oi": 5_200_000,
+                        "peak_oi": 7_500_000,
+                        "oi_change_pct": -1.0,
+                        "relative_percentile": 90.0,
+                        "distance_pts": 100.0,
+                        "above_ares_floor": True,
+                        "status": "UNWINDING",
+                        "first_seen": "2026-12-28T09:16:00+05:30",
+                        "last_seen": "2026-12-28T10:19:00+05:30",
+                    }
+                ],
+                "pe_walls": [],
+            },
+        }
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = SimpleNamespace(
+            data=[prior_row]
+        )
+        table.upsert.return_value.execute.return_value = SimpleNamespace(data=[])
+
+        chain = _make_chain(ce_oi_scale=1.0, pe_oi_scale=1.0, ce_chg=2.0, pe_chg=1.0)
+        atm = _make_atm(24500, 14.0, 14.0)
+        pub.observe(datetime(2026, 12, 28, 10, 20, 5, tzinfo=IST), 24500, "2026-12-31", chain, atm, db)
+        await pub._pending
+
+        payload = table.upsert.call_args.args[0]
+        assert payload["iv_state"]["session_open_iv"] == 16.5
+        assert payload["iv_state"]["regime"] != "INSUFFICIENT_HISTORY"
+        assert payload["oi_walls"]["pcr_open"] == 1.38
+        assert len(payload["iv_series"]) == 3
+        wall_24600 = next(w for w in payload["oi_walls"]["ce_walls"] if w["strike"] == 24600)
+        assert wall_24600["peak_oi"] == 7_500_000
+        assert wall_24600["first_seen"] == "2026-12-28T09:16:00+05:30"
+
+    asyncio.run(run())
+
+
+def test_full_375_bar_session_fits_postgres_jsonb_size_limits():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    t0 = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
+    payload = None
+    # 09:15..15:29 IST is 375 one-minute observations.
+    for i in range(375):
+        iv = 13.0 + (i % 15) * 0.1
+        spot = 24500.0 + (i % 20) * 5.0
+        payload = pub.build_snapshot(
+            t0 + timedelta(minutes=i), spot, "2026-12-31", chain, _make_atm(spot, iv, iv + 0.25)
+        )
+    assert payload is not None
+    assert len(payload["iv_series"]) == 375
+    # Postgres jsonb::text formats with ", " and ": " separators.
+    spaced = lambda obj: len(json.dumps(obj, separators=(", ", ": ")).encode("utf-8"))
+    assert spaced(payload["iv_series"]) <= 45056
+    assert spaced(payload["oi_walls"]) <= 16384
+    assert spaced(payload["iv_state"]) <= 4096
+    assert spaced(payload["summary"]) <= 4096
