@@ -2,6 +2,12 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## NIFTY Jev Market Outlook (TASK-108)
+
+- Added disabled-by-default `market_outlook.py` (`Outlook`, `build_features`, `forecast`, `classify_endpoint`), service-role-only `migrations/20261228_nifty_market_outlook.sql`, and guarded synchronous snapshot handoff in `main.py`.
+- Starts in shadow mode (`JEV_MARKET_OUTLOOK_ENABLED=false`, `JEV_MARKET_OUTLOOK_RELEASED=false`). Allocates no history and spawns no thread when disabled. Uses one active worker slot + one replaceable pending slot off the trading loop with zero Dhan calls and zero reads of signals/watches/positions/trades.
+- Added `tests/unit/test_market_outlook.py` covering close cutoff (`15:15` valid vs `15:16` skipped), minute gaps, expiry changes, shifted ATM (no fake IV spike), crossed quotes, cumulative probability ordering, late inference (`>= 75s`), shadow leak guard, disabled zero-overhead mode, and non-mutation of input chains.
+
 ## NIFTY Home market context (TASK-100)
 
 - Added restart and retry checks for missing IV, Supabase UTC timestamps, stale observations, session changes, alternating publishers and timeouts before or after commit. The SQL guard keeps the first committed snapshot per minute.

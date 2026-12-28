@@ -11,6 +11,7 @@ from typing import Optional, Tuple
 
 from option_expansion import ExpansionPublisher
 from market_context import MarketContextPublisher
+from market_outlook import Outlook as MarketOutlookPublisher
 from engine import AresEngine
 from fetchers.price_fetcher import PriceFetcher, ReferencePriceDeferred
 from fetchers.oi_fetcher import OIFetcher
@@ -1372,6 +1373,7 @@ async def run(shutdown_started=None):
     oi_fetcher = OIFetcher()
     expansion = ExpansionPublisher()
     market_context = MarketContextPublisher()
+    market_outlook = MarketOutlookPublisher()
     level_fetcher = LevelFetcher()
     storage = Storage()
     position_manager = PositionManager(candle_source=price_fetcher)
@@ -1616,6 +1618,17 @@ async def run(shutdown_started=None):
                             market_context.observe(observed_at, spot, expiry_date, full_chain, atm, qs.supabase)
                         except Exception as exc:
                             logger.warning("Market context sample failed (%s)", type(exc).__name__)
+                        try:
+                            market_outlook.observe(
+                                observed_at,
+                                candle.timestamp + timedelta(minutes=1),
+                                spot,
+                                expiry_date,
+                                full_chain,
+                                db=qs.supabase,
+                            )
+                        except Exception as exc:
+                            logger.warning("Market outlook sample failed (%s)", type(exc).__name__)
                     qs.record_spot_quote(
                         spot,
                         candle.timestamp,
@@ -1988,6 +2001,7 @@ async def run(shutdown_started=None):
                     except Exception as report_err:
                         logger.warning("Performance report shutdown fallback failed: %s", report_err)
                     finally:
+                        market_outlook.close()
                         tick_feed.stop()
 
 
