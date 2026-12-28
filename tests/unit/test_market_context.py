@@ -1,0 +1,168 @@
+import asyncio
+import copy
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from market_context import MarketContextPublisher
+from oi_watch_context import IST
+
+
+def _make_atm(spot: float, ce_iv: float, pe_iv: float):
+    return SimpleNamespace(
+        spot_price=spot,
+        ce=SimpleNamespace(strike=round(spot / 50) * 50, iv=ce_iv),
+        pe=SimpleNamespace(strike=round(spot / 50) * 50, iv=pe_iv),
+    )
+
+
+def _make_chain(expiry: str = "2026-12-31", ce_oi_scale: float = 1.0, pe_oi_scale: float = 1.0, ce_chg: float = 3.0, pe_chg: float = 2.0):
+    strikes = [24300, 24350, 24400, 24450, 24500, 24550, 24600, 24650, 24700]
+    rows = []
+    for k in strikes:
+        rows.append(
+            {
+                "strike": k,
+                "expiry_date": expiry,
+                "ce_oi": int((5_000_000 if k >= 24500 else 1_000_000) * ce_oi_scale) + (k - 24300) * 1000,
+                "pe_oi": int((6_000_000 if k <= 24500 else 1_000_000) * pe_oi_scale) + (24700 - k) * 1000,
+                "ce_oi_change_pct": ce_chg,
+                "pe_oi_change_pct": pe_chg,
+                "ce_iv": 13.0,
+                "pe_iv": 13.4,
+            }
+        )
+    return rows
+
+
+def test_market_hours_guard_and_read_only_inputs():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    snapshot_before = copy.deepcopy(chain)
+    atm = _make_atm(24500.0, 13.0, 13.4)
+
+    assert pub.build_snapshot(datetime(2026, 12, 28, 9, 14, tzinfo=IST), 24500, "2026-12-31", chain, atm) is None
+    assert pub.build_snapshot(datetime(2026, 12, 28, 15, 30, tzinfo=IST), 24500, "2026-12-31", chain, atm) is None
+
+    payload = pub.build_snapshot(datetime(2026, 12, 28, 9, 15, tzinfo=IST), 24500, "2026-12-31", chain, atm)
+    assert payload is not None
+    assert payload["id"] == "NIFTY"
+    assert payload["symbol"] == "NIFTY"
+    assert payload["session_date"] == "2026-12-28"
+    assert payload["expiry_date"] == "2026-12-31"
+    assert chain == snapshot_before
+
+
+def test_iv_regimes_anchor_and_monotonic_series():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    t0 = datetime(2026, 12, 28, 9, 30, tzinfo=IST)
+
+    # First sample: insufficient history.
+    p0 = pub.build_snapshot(t0, 24500, "2026-12-31", chain, _make_atm(24500, 20.0, 20.0))
+    assert p0["iv_state"]["regime"] == "INSUFFICIENT_HISTORY"
+    assert len(p0["iv_series"]) == 1
+
+    # Rising IV sequence.
+    last = None
+    for i in range(1, 6):
+        iv = 20.0 + i * 0.25
+        last = pub.build_snapshot(t0 + timedelta(minutes=i), 24500 + i, "2026-12-31", chain, _make_atm(24500 + i, iv, iv))
+    assert last["iv_state"]["regime"] == "RISING"
+
+    # Deep session crush from post-09:30 peak.
+    for i in range(6, 20):
+        iv = max(14.5, 21.25 - (i - 5) * 0.5)
+        last = pub.build_snapshot(t0 + timedelta(minutes=i), 24500, "2026-12-31", chain, _make_atm(24500, iv, iv))
+    assert last["iv_state"]["regime"] == "CRUSHING"
+    assert last["iv_state"]["session_drop_pct"] < -20.0
+
+    # Sudden rebound while background remains fallen.
+    rebound = pub.build_snapshot(t0 + timedelta(minutes=20), 24500, "2026-12-31", chain, _make_atm(24500, 15.0, 15.0))
+    assert rebound["iv_state"]["regime"] == "REBOUNDING"
+    ts_list = [pt["t"] for pt in rebound["iv_series"]]
+    assert ts_list == sorted(set(ts_list))
+
+
+def test_oi_walls_are_retained_when_cooling_unwinding_or_breached():
+    pub = MarketContextPublisher()
+    t0 = datetime(2026, 12, 28, 10, 0, tzinfo=IST)
+    atm = _make_atm(24500, 13.0, 13.0)
+
+    # Initial snapshot: CE 24600 is elevated and building.
+    c1 = _make_chain(ce_chg=4.0, pe_chg=1.5)
+    p1 = pub.build_snapshot(t0, 24500, "2026-12-31", c1, atm)
+    assert any(w["strike"] == 24600 and w["status"] == "BUILDING" for w in p1["oi_walls"]["ce_walls"])
+
+    # Growth cools: still retained as COOLING (not dropped).
+    c2 = _make_chain(ce_chg=0.2, pe_chg=1.5)
+    p2 = pub.build_snapshot(t0 + timedelta(minutes=1), 24500, "2026-12-31", c2, atm)
+    w_cool = next(w for w in p2["oi_walls"]["ce_walls"] if w["strike"] == 24600)
+    assert w_cool["status"] == "COOLING"
+
+    # Unwinding: OI drops below 90% of peak / negative change -> retained as UNWINDING.
+    c3 = _make_chain(ce_oi_scale=0.8, ce_chg=-3.0, pe_chg=2.0)
+    p3 = pub.build_snapshot(t0 + timedelta(minutes=2), 24500, "2026-12-31", c3, atm)
+    w_unwind = next(w for w in p3["oi_walls"]["ce_walls"] if w["strike"] == 24600)
+    assert w_unwind["status"] == "UNWINDING"
+
+    # Spot crosses above 24600: wall MUST still appear as BREACHED.
+    c4 = _make_chain(ce_oi_scale=0.8, ce_chg=-3.0, pe_chg=3.5)
+    p4 = pub.build_snapshot(t0 + timedelta(minutes=3), 24625, "2026-12-31", c4, _make_atm(24625, 13.0, 13.0))
+    breached = [w for w in p4["oi_walls"]["ce_walls"] if w["strike"] == 24600]
+    assert len(breached) == 1
+    assert breached[0]["status"] == "BREACHED"
+
+
+def test_summary_bias_evidence_separates_iv_from_oi_direction():
+    pub = MarketContextPublisher()
+    t0 = datetime(2026, 12, 28, 10, 15, tzinfo=IST)
+    # Heavy PE support & growing PE OI vs weaker CE -> BULLISH.
+    chain = _make_chain(ce_oi_scale=0.7, pe_oi_scale=1.5, ce_chg=0.5, pe_chg=5.0)
+    payload = pub.build_snapshot(t0, 24510, "2026-12-31", chain, _make_atm(24510, 14.0, 14.0))
+    summary = payload["summary"]
+    assert summary["bias"] == "BULLISH"
+    assert summary["strength"] in ("MODERATE", "HIGH")
+    assert any("PCR" in line for line in summary["evidence"])
+    assert any("volatility context only" in line for line in summary["evidence"])
+
+
+def test_session_rollover_resets_state():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    p1 = pub.build_snapshot(datetime(2026, 12, 28, 11, 0, tzinfo=IST), 24500, "2026-12-31", chain, _make_atm(24500, 14.0, 14.0))
+    assert len(p1["iv_series"]) == 1
+
+    p2 = pub.build_snapshot(datetime(2026, 12, 29, 9, 20, tzinfo=IST), 24600, "2026-12-31", chain, _make_atm(24600, 15.0, 15.0))
+    assert p2["session_date"] == "2026-12-29"
+    assert len(p2["iv_series"]) == 1
+    assert p2["iv_state"]["session_open_iv"] == 15.0
+
+
+def test_observe_publishes_single_row_once_per_minute():
+    async def run():
+        pub = MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=[])
+        table.upsert.return_value.execute.return_value = SimpleNamespace(data=[])
+
+        chain = _make_chain()
+        atm = _make_atm(24500, 13.0, 13.2)
+        t0 = datetime(2026, 12, 28, 10, 5, 10, tzinfo=IST)
+
+        pub.observe(t0, 24500, "2026-12-31", chain, atm, db)
+        assert pub._pending is not None
+        await pub._pending
+
+        # Same minute bucket must NOT upsert again.
+        pub.observe(t0 + timedelta(seconds=25), 24505, "2026-12-31", chain, atm, db)
+        assert table.upsert.call_count == 1
+
+        # Next minute bucket publishes.
+        pub.observe(t0 + timedelta(minutes=1), 24510, "2026-12-31", chain, atm, db)
+        await pub._pending
+        assert table.upsert.call_count == 2
+        db.table.assert_called_with("nifty_market_context")
+
+    asyncio.run(run())
