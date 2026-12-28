@@ -45,6 +45,19 @@ baseline. The dashboard hides the compatibility values `NEUTRAL` and `LOW` for
 `INSUFFICIENT_OI` and identifies the missing side. A reported PE total of zero
 gives PCR zero when CE is positive. A zero CE denominator has no defined ratio.
 
+## Recovering omitted walls
+The publisher stores omitted strikes in the same row's private `wall_history`
+JSONB array. Relay continues to select only dashboard fields. Each compact entry
+stores side, strike, peak OI, last OI, percentage change, first seen and last
+seen in that order. The timestamps preserve subsecond precision. A restart
+loads visible walls first and restores omitted strikes only for the current
+session. The next chain refresh recomputes status and marks missing quotes stale.
+
+The migration permits up to 3,750 entries (375 minutes × 10 new leaders) and
+640 KiB of JSONB text. Existing rows default to an empty array. Reapply the
+migration before deploying the publisher if the table already exists. Strikes
+omitted before this update cannot be reconstructed from legacy rows.
+
 ## Rollout
 1. Apply `migrations/20261228_nifty_market_context.sql` in Supabase SQL Editor.
 2. Deploy ARES (starts populating `public.nifty_market_context` on the next live tick).

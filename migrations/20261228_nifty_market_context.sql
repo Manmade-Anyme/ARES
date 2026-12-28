@@ -28,6 +28,15 @@ create table if not exists public.nifty_market_context (
     updated_at timestamptz not null
 );
 
+-- Publisher-only recovery state, up to 375 minutes x 10 promotions.
+alter table public.nifty_market_context
+    add column if not exists wall_history jsonb not null default '[]'::jsonb
+    check (
+        jsonb_typeof(wall_history) = 'array'
+        and jsonb_array_length(wall_history) <= 3750
+        and octet_length(wall_history::text) <= 655360
+    );
+
 alter table public.nifty_market_context enable row level security;
 revoke all on public.nifty_market_context from public, anon, authenticated;
 grant select, insert, update on public.nifty_market_context to service_role;

@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-100 preserves omitted wall history across restarts in a bounded `wall_history` column. Apply the updated migration before deploying ARES.
+
 - TASK-100 withholds PCR and directional conclusions when an entire side lacks valid OI. Explicit zero remains a reported value.
 
 - TASK-100 now requires both ATM legs and elapsed-time coverage for IV measurements. The top five current OI walls per side remain visible alongside retained walls. Stale and zero-OI walls no longer influence the range or directional bias.

@@ -4,12 +4,14 @@ A chronological log of session updates, technical decisions, and validation step
 
 ## NIFTY Home market context (TASK-100)
 
+- Added private recovery data for walls outside the dashboard limit. Verified that restarting after a rotation preserves the original peak and first observation when a strike returns at roughly 80% of peak OI. Checked session reset, duplicate records, and a full day of promotions.
+
 - Verified missing CE, PE and both sides at open and during the session. PCR starts with the first valid ratio and retains that baseline across data gaps. Tests distinguish reported zeros from missing observations.
 
 - Added a single-row publisher using the existing option-chain snapshot. Migration and deployment remain pending.
 - Verified that missing ATM legs and short observation windows cannot manufacture IV moves, including after a restart. The publisher stores sample seconds and allows 15 seconds of scheduling jitter.
 - Current leaders take priority over historical walls. The publisher flags retained walls with missing OI as stale and excludes them and zero-OI walls from directional evidence and the active range.
-- All 17 publisher tests passed, including the full-session JSONB size check.
+- All 19 publisher tests passed, including the full-session JSONB size check.
 
 ## Hostinger VPS CI/CD Deploy Cutover (TASK-20261226)
 

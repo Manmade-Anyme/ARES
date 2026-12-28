@@ -527,6 +527,7 @@ class MarketContextPublisher:
             "iv_state": iv_state,
             "iv_series": list(self._iv_series),
             "oi_walls": oi_walls,
+            "wall_history": self._wall_history(oi_walls),
             "summary": summary,
             "updated_at": ts.isoformat(),
         }
@@ -787,6 +788,15 @@ class MarketContextPublisher:
             "pe_walls": pe_walls,
         }
 
+    def _wall_history(self, walls: dict[str, Any]) -> list[list[Any]]:
+        """Persist only omitted strikes. The next tick recomputes derived fields."""
+        visible = {(w["side"], w["strike"]) for w in walls["ce_walls"] + walls["pe_walls"]}
+        return [
+            [side, strike, w["peak_oi"], w["oi"], w["oi_change_pct"], w["first_seen"], w["last_seen"]]
+            for (side, strike), w in sorted(self._tracked_walls.items())
+            if (side, strike) not in visible
+        ]
+
     def _hydrate_from_row(self, row: dict[str, Any], session_date: date) -> None:
         if row.get("session_date") != session_date.isoformat():
             return
@@ -842,10 +852,26 @@ class MarketContextPublisher:
                     else:
                         self._tracked_walls[key] = dict(wall)
 
+        for entry in row.get("wall_history") or ():
+            if not isinstance(entry, list) or len(entry) != 7:
+                continue
+            side, strike, peak, oi, change, first, last = entry
+            if side not in ("CE", "PE") or type(strike) is not int or strike <= 0:
+                continue
+            if type(peak) is not int or type(oi) is not int or not 0 <= oi <= peak:
+                continue
+            start, end = _parse_iso(first), _parse_iso(last)
+            if not start or not end or start.date() != session_date or end.date() != session_date or start > end:
+                continue
+            self._tracked_walls.setdefault((side, strike), {
+                "peak_oi": peak, "oi": oi, "oi_change_pct": _safe_float(change),
+                "first_seen": first, "last_seen": last,
+            })
+
     def _hydrate_sync(self, db: Any) -> Optional[dict[str, Any]]:
         resp = (
             db.table("nifty_market_context")
-            .select("session_date,iv_series,oi_walls")
+            .select("session_date,iv_series,oi_walls,wall_history")
             .eq("id", "NIFTY")
             .limit(1)
             .execute()

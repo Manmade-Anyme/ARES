@@ -217,6 +217,7 @@ def test_mid_session_restart_hydrates_open_iv_pcr_and_wall_peaks():
         pub.observe(datetime(2026, 12, 28, 10, 20, 5, tzinfo=IST), 24500, "2026-12-31", chain, atm, db)
         await pub._pending
 
+        table.select.assert_called_once_with("session_date,iv_series,oi_walls,wall_history")
         payload = table.upsert.call_args.args[0]
         assert payload["iv_state"]["session_open_iv"] == 16.5
         assert payload["iv_state"]["regime"] != "INSUFFICIENT_HISTORY"
@@ -417,3 +418,51 @@ def test_explicit_zero_oi_is_available_but_zero_denominator_has_no_ratio():
         assert walls[f"total_{side}_oi"] == 0
         assert walls["pcr_oi"] == walls["pcr_open"] == (0 if side == "pe" else None)
         assert snapshot["summary"]["structure"] != "INSUFFICIENT_OI"
+
+
+def test_restart_preserves_omitted_walls_and_day_reset():
+    now = datetime(2026, 12, 28, 10, 0, 5, 123456, tzinfo=IST)
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    pub.build_snapshot(now, 24500, "2026-12-31", chain)
+    chain.extend(dict(chain[-1], strike=k, ce_oi=10_000_000) for k in range(24750, 25000, 50))
+    prior = pub.build_snapshot(now + timedelta(minutes=1), 24500, "2026-12-31", chain)
+    visible = prior["oi_walls"]["ce_walls"]
+    assert len(visible) == 8 and all(w["strike"] != 24500 for w in visible)
+    restored = MarketContextPublisher()
+    restored.reset_session(now.date())
+    saved = json.loads(json.dumps(prior))
+    saved["wall_history"].extend([
+        ["CE", 24500, 99999999, 1, 0, now.isoformat(), now.isoformat()],
+        ["CE", 26000, 10, 20, 1, now.isoformat(), now.isoformat()],
+        ["CE", 26050, 10, 5, 1, "invalid", now.isoformat()],
+    ])
+    restored._hydrate_from_row(saved, now.date())
+    assert restored._tracked_walls.keys() == pub._tracked_walls.keys()
+    assert len(prior["wall_history"]) == 2
+    for minute, rows in enumerate((chain[5:], _make_chain(ce_oi_scale=0.8)), 2):
+        args = (now + timedelta(minutes=minute), 24500, "2026-12-31", rows)
+        expected = pub.build_snapshot(*args)
+        actual = restored.build_snapshot(*args)
+        assert actual["oi_walls"] == expected["oi_walls"]
+        assert actual["wall_history"] == expected["wall_history"]
+    wall = actual["oi_walls"]["ce_walls"][0]
+    assert wall["strike"] == 24500 and wall["status"] == "UNWINDING"
+    assert wall["peak_oi"] == 5_200_000 and wall["first_seen"] == now.isoformat()
+    fresh = restored.build_snapshot(now + timedelta(days=1), 24500, "2026-12-31", _make_chain())
+    assert fresh["wall_history"] == []
+    assert fresh["oi_walls"]["ce_walls"][0]["first_seen"] != now.isoformat()
+
+
+def test_internal_history_fits_daily_promotion_bound():
+    now = datetime(2026, 12, 28, 10, 0, 5, 123456, tzinfo=IST)
+    pub = MarketContextPublisher()
+    pub.reset_session(now.date())
+    for strike in range(10000, 13750):
+        pub._tracked_walls[("CE", strike)] = dict(
+            peak_oi=999999999999, oi=999999999998, oi_change_pct=-99.99,
+            first_seen=now.isoformat(), last_seen=now.isoformat(),
+        )
+    history = pub._wall_history({"ce_walls": [], "pe_walls": []})
+    assert len(history) == 3750
+    assert len(json.dumps(history).encode()) <= 655360
