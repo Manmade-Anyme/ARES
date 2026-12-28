@@ -2,6 +2,21 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## NIFTY Home market context (TASK-100)
+
+- Added restart and retry checks for missing IV, Supabase UTC timestamps, stale observations, session changes, alternating publishers and timeouts before or after commit. The SQL guard keeps the first committed snapshot per minute.
+
+- Verified a reversal crossing both tracked wall types with bearish net evidence. The dashboard reports both breaches independently of direction. Verified IV labels before and after the configured anchor and with a malformed setting.
+
+- Added private recovery data for walls outside the dashboard limit. Verified that restarting after a rotation preserves the original peak and first observation when a strike returns at roughly 80% of peak OI. Checked session reset, duplicate records, and a full day of promotions.
+
+- Verified missing CE, PE and both sides at open and during the session. PCR starts with the first valid ratio and retains that baseline across data gaps. Tests distinguish reported zeros from missing observations.
+
+- Added a single-row publisher using the existing option-chain snapshot. Migration and deployment remain pending.
+- Verified that missing ATM legs and short observation windows cannot manufacture IV moves, including after a restart. The publisher stores sample seconds and allows 15 seconds of scheduling jitter.
+- Current leaders take priority over historical walls. The publisher flags retained walls with missing OI as stale and excludes them and zero-OI walls from directional evidence and the active range.
+- All 24 publisher tests passed, including the full-session JSONB size check.
+
 ## Hostinger VPS CI/CD Deploy Cutover (TASK-20261226)
 
 - Updated `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` to deploy `ares-xzy-gq` to the Hostinger Mumbai KVM 2 VPS via shared `scripts/deploy_hostinger.sh` (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, pinned `VPS_HOST_KEY` in isolated `mktemp` files under `umask 077`), using a two-step SSH archive upload (avoiding pipe+heredoc stdin collision), atomic `/opt/apps/src/ares` replacement, `ERR`-trap `.prev` rollback (no `&&` chaining; rebuilds/restarts previous release only if restart started), `docker inspect` off-hours guard (preventing Saturday `05:30 IST` ML cron / weekend wakes), and unit coverage in `tests/unit/test_deploy_hostinger.py`.
