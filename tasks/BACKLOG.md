@@ -1,6 +1,17 @@
 # Backlog
 
 ## High Priority
+- **TASK-20261209**: Decoupled Shadow Market Regime Monitor (`FLAT` vs. `TRENDING` 3rd observational alert indicator).
+  - [x] Empirical 3-week + 4-week Supabase & market regime audit (`docs/ARES_Market_Regime_Audit_2026-12-09.md`)
+  - [x] Create PM directive (`directives/TASK-20261209_shadow-market-regime-monitor.md`) and task breakdown (`tasks/TASK-20261209_shadow-market-regime-monitor.md`)
+  - [x] Draft Architect ADR (`directives/adr/TASK-20261209_shadow-market-regime-monitor.md`) and index in `directives/adr/INDEX.md`
+  - [ ] Human review & approval of Directive + ADR before Phase 1 implementation
+  - [ ] Implement standalone `market_regime/` package (`T1`)
+  - [ ] Wire non-blocking shadow observer & startup 5m warmup in `main.py` (`T2`)
+  - [ ] Add 3rd Regime field to Discord / Telegram / console signal alerts + `market_context` persistence (`T3`)
+  - [ ] Add shadow evaluation scorecard `scripts/audit_shadow_regime.py` & verify full `pytest` + `system_one` coverage (`T4`)
+  - [ ] Observe live alerts across trading sessions before deciding Phase 2 trade-blocking rules
+
 - **MANM-258**: Update Jev (`typesafe-sdk`) to latest version (0.7.5).
   - [x] Create intent document / directive for MANM-258 (PM) - directives/TASK-258_update-jev-to-latest-version.md
   - [x] Draft ADR-258 for Jev SDK bump and model compatibility assessment (Architect) - directives/adr/TASK-258_update-jev-to-latest-version.md
