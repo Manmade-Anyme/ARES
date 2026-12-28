@@ -95,24 +95,31 @@ def test_oi_walls_are_retained_when_cooling_unwinding_or_breached():
     p1 = pub.build_snapshot(t0, 24500, "2026-12-31", c1, atm)
     assert any(w["strike"] == 24600 and w["status"] == "BUILDING" for w in p1["oi_walls"]["ce_walls"])
 
-    # Growth cools: still retained as COOLING (not dropped).
+    # Growth eases to steady +0.2% at peak OI: retained as HOLDING.
     c2 = _make_chain(ce_chg=0.2, pe_chg=1.5)
     p2 = pub.build_snapshot(t0 + timedelta(minutes=1), 24500, "2026-12-31", c2, atm)
-    w_cool = next(w for w in p2["oi_walls"]["ce_walls"] if w["strike"] == 24600)
+    w_hold = next(w for w in p2["oi_walls"]["ce_walls"] if w["strike"] == 24600)
+    assert w_hold["status"] == "HOLDING"
+
+    # Negative drift (-0.5%) while above 90% peak: retained as COOLING.
+    c2b = _make_chain(ce_chg=-0.5, pe_chg=1.5)
+    p2b = pub.build_snapshot(t0 + timedelta(minutes=2), 24500, "2026-12-31", c2b, atm)
+    w_cool = next(w for w in p2b["oi_walls"]["ce_walls"] if w["strike"] == 24600)
     assert w_cool["status"] == "COOLING"
 
     # Unwinding: OI drops below 90% of peak / negative change -> retained as UNWINDING.
     c3 = _make_chain(ce_oi_scale=0.8, ce_chg=-3.0, pe_chg=2.0)
-    p3 = pub.build_snapshot(t0 + timedelta(minutes=2), 24500, "2026-12-31", c3, atm)
+    p3 = pub.build_snapshot(t0 + timedelta(minutes=3), 24500, "2026-12-31", c3, atm)
     w_unwind = next(w for w in p3["oi_walls"]["ce_walls"] if w["strike"] == 24600)
     assert w_unwind["status"] == "UNWINDING"
 
-    # Spot crosses above 24600: wall MUST still appear as BREACHED.
+    # Spot crosses above 24600: wall MUST still appear as BREACHED with accurate evidence wording.
     c4 = _make_chain(ce_oi_scale=0.8, ce_chg=-3.0, pe_chg=3.5)
-    p4 = pub.build_snapshot(t0 + timedelta(minutes=3), 24625, "2026-12-31", c4, _make_atm(24625, 13.0, 13.0))
+    p4 = pub.build_snapshot(t0 + timedelta(minutes=4), 24625, "2026-12-31", c4, _make_atm(24625, 13.0, 13.0))
     breached = [w for w in p4["oi_walls"]["ce_walls"] if w["strike"] == 24600]
     assert len(breached) == 1
     assert breached[0]["status"] == "BREACHED"
+    assert any("Spot 24625 breached above CE 24600 wall" in line for line in p4["summary"]["evidence"])
 
 
 def test_summary_bias_evidence_separates_iv_from_oi_direction():
@@ -218,6 +225,34 @@ def test_mid_session_restart_hydrates_open_iv_pcr_and_wall_peaks():
         wall_24600 = next(w for w in payload["oi_walls"]["ce_walls"] if w["strike"] == 24600)
         assert wall_24600["peak_oi"] == 7_500_000
         assert wall_24600["first_seen"] == "2026-12-28T09:16:00+05:30"
+
+    asyncio.run(run())
+
+
+def test_pre_anchor_iv_high_is_labeled_session_high():
+    pub = MarketContextPublisher()
+    chain = _make_chain()
+    payload = pub.build_snapshot(
+        datetime(2026, 12, 28, 9, 20, tzinfo=IST), 24500, "2026-12-31", chain, _make_atm(24500, 15.0, 15.0)
+    )
+    assert payload["iv_state"]["session_high_anchored"] is False
+    assert any("vs session high" in line for line in payload["summary"]["evidence"])
+
+
+def test_hydrate_failure_defers_write_and_retries():
+    async def run():
+        pub = MarketContextPublisher()
+        db = MagicMock()
+        table = db.table.return_value
+        table.select.return_value.eq.return_value.limit.return_value.execute.side_effect = RuntimeError("db timeout")
+        chain = _make_chain()
+        atm = _make_atm(24500, 13.5, 13.5)
+
+        pub.observe(datetime(2026, 12, 28, 10, 20, 5, tzinfo=IST), 24500, "2026-12-31", chain, atm, db)
+        await pub._pending
+
+        assert pub._hydrated is False
+        assert table.upsert.call_count == 0
 
     asyncio.run(run())
 

@@ -41,7 +41,7 @@ SESSION_OPEN = time(9, 15)
 SESSION_CLOSE = time(15, 30)
 IV_SERIES_MAXLEN = 385
 WALL_SIDE_LIMIT = 5
-MAX_WALLS_PER_SIDE = 6
+MAX_WALLS_PER_SIDE = 8
 SAMPLE_TOLERANCE_SECONDS = 90
 
 _REGIME_LABELS = {
@@ -270,9 +270,11 @@ def _wall_status(
         and oi >= peak_oi * 0.99
     ):
         return "BUILDING"
-    if oi_change_pct is not None and -1.0 < oi_change_pct < arm_min_change:
-        return "COOLING"
-    return "HOLDING"
+    if (oi_change_pct is None or oi_change_pct >= 0.0) and (
+        peak_oi <= 0 or oi >= peak_oi * 0.97
+    ):
+        return "HOLDING"
+    return "COOLING"
 
 
 def _relative_percentile(oi: int, pool: Sequence[int]) -> Optional[float]:
@@ -301,17 +303,20 @@ def _select_side_walls(
     )[:WALL_SIDE_LIMIT]
     chosen_strikes = {w["strike"] for w in active}
 
-    breached = sorted(
+    retained = sorted(
         (
             w
             for w in side_entries
-            if w["status"] == "BREACHED" and w["strike"] not in chosen_strikes
+            if w["strike"] not in chosen_strikes
+            and w["status"] in ("BREACHED", "UNWINDING", "COOLING")
         ),
         key=lambda w: (-w["peak_oi"], abs(w["distance_pts"])),
     )
     selected = list(active)
-    if breached and len(selected) < MAX_WALLS_PER_SIDE:
-        selected.append(breached[0])
+    for wall in retained:
+        if len(selected) >= MAX_WALLS_PER_SIDE:
+            break
+        selected.append(wall)
 
     return sorted(selected, key=lambda w: w["strike"], reverse=(side == "PE"))
 
@@ -372,17 +377,17 @@ def _build_summary(
         )
 
     if breached_ce:
-        top_b = breached_ce[0]
+        top_b = max(breached_ce, key=lambda w: (w["strike"], w["peak_oi"]))
         bull += 1
         evidence.append(
-            f"CE {top_b['strike']} wall breached above spot {spot:.0f} "
+            f"Spot {spot:.0f} breached above CE {top_b['strike']} wall "
             f"(peak {_fmt_lakhs(top_b['peak_oi'])}, now {_fmt_lakhs(top_b['oi'])})"
         )
     if breached_pe:
-        top_b = breached_pe[0]
+        top_b = min(breached_pe, key=lambda w: (w["strike"], -w["peak_oi"]))
         bear += 1
         evidence.append(
-            f"PE {top_b['strike']} wall breached below spot {spot:.0f} "
+            f"Spot {spot:.0f} breached below PE {top_b['strike']} wall "
             f"(peak {_fmt_lakhs(top_b['peak_oi'])}, now {_fmt_lakhs(top_b['oi'])})"
         )
 
@@ -440,9 +445,10 @@ def _build_summary(
     regime_label = iv_state.get("regime_label") or "Building IV history"
     drop_pct = iv_state.get("session_drop_pct")
     iv_avg = iv_state.get("atm_avg_iv")
+    high_label = "09:30 high" if iv_state.get("session_high_anchored", True) else "session high"
     iv_detail = (
         f"{regime_label}: ATM avg {iv_avg:.2f}"
-        + (f" ({drop_pct:+.1f}% vs 09:30 high)" if drop_pct is not None else "")
+        + (f" ({drop_pct:+.1f}% vs {high_label})" if drop_pct is not None else "")
         + " — volatility context only"
         if iv_avg is not None
         else f"{regime_label} — volatility context only"
@@ -584,7 +590,8 @@ class MarketContextPublisher:
             for sample_ts, iv_val in self._iv_samples
             if sample_ts.time() >= anchor_time and sample_ts <= ts
         ]
-        ref_high = max(post_anchor) if post_anchor else self._session_high_iv
+        session_high_anchored = bool(post_anchor)
+        ref_high = max(post_anchor) if session_high_anchored else self._session_high_iv
         session_drop_pct = (
             ((avg_iv - ref_high) / ref_high) * 100.0
             if (avg_iv is not None and ref_high is not None and ref_high > 0.0)
@@ -643,6 +650,7 @@ class MarketContextPublisher:
             "iv_skew": _round(ce_iv - pe_iv, 2) if (ce_iv is not None and pe_iv is not None) else None,
             "session_open_iv": _round(self._session_open_iv, 2),
             "session_high_iv": _round(ref_high, 2),
+            "session_high_anchored": session_high_anchored,
             "session_low_iv": _round(self._session_low_iv, 2),
             "session_drop_pct": _round(session_drop_pct, 2),
             "session_change_pct": _round(session_change_pct, 2),
@@ -877,13 +885,14 @@ class MarketContextPublisher:
     ) -> None:
         try:
             if not self._hydrated:
-                self._hydrated = True
                 try:
                     row = await asyncio.to_thread(self._hydrate_sync, db)
                     if row is not None:
                         self._hydrate_from_row(row, ts.date())
+                    self._hydrated = True
                 except Exception as exc:
-                    logger.warning("Market context hydrate skipped (%s)", type(exc).__name__)
+                    logger.warning("Market context hydrate failed; deferring write (%s)", type(exc).__name__)
+                    return
             # Build after hydrating so session_open_iv, pcr_open, iv_state, and walls reflect the full day.
             payload = self.build_snapshot(ts, spot, expiry_date, full_chain, atm)
             if payload is None:
