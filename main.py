@@ -10,6 +10,7 @@ from inspect import iscoroutinefunction
 from typing import Optional, Tuple
 
 from option_expansion import ExpansionPublisher
+from market_context import MarketContextPublisher
 from engine import AresEngine
 from fetchers.price_fetcher import PriceFetcher, ReferencePriceDeferred
 from fetchers.oi_fetcher import OIFetcher
@@ -1370,6 +1371,7 @@ async def run(shutdown_started=None):
     price_fetcher = PriceFetcher()
     oi_fetcher = OIFetcher()
     expansion = ExpansionPublisher()
+    market_context = MarketContextPublisher()
     level_fetcher = LevelFetcher()
     storage = Storage()
     position_manager = PositionManager(candle_source=price_fetcher)
@@ -1610,6 +1612,10 @@ async def run(shutdown_started=None):
                             expansion.observe(observed_at, full_chain, settings.strike_interval, qs.supabase)
                         except Exception as exc:
                             logger.warning("Option expansion sample failed (%s)", type(exc).__name__)
+                        try:
+                            market_context.observe(observed_at, spot, expiry_date, full_chain, atm, qs.supabase)
+                        except Exception as exc:
+                            logger.warning("Market context sample failed (%s)", type(exc).__name__)
                     qs.record_spot_quote(
                         spot,
                         candle.timestamp,

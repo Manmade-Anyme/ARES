@@ -4,6 +4,18 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-100 skips previously committed minutes after restart and checks persisted state after a publication gap or uncertain write. Reapply the migration for database protection against competing writers.
+
+- TASK-100 reports simultaneous call and put wall breaches without implying direction and publishes the effective IST anchor for IV high labels.
+
+- TASK-100 preserves omitted wall history across restarts in a bounded `wall_history` column. Apply the updated migration before deploying ARES.
+
+- TASK-100 withholds PCR and directional conclusions when an entire side lacks valid OI. Explicit zero remains a reported value.
+
+- TASK-100 now requires both ATM legs and elapsed-time coverage for IV measurements. The top five current OI walls per side remain visible alongside retained walls. Stale and zero-OI walls no longer influence the range or directional bias.
+
+- TASK-100: Add read-only `MarketContextPublisher` (`market_context.py`) and `migrations/20261228_nifty_market_context.sql` to upsert a single-row `NIFTY` market-context snapshot (intraday ATM IV behavior + non-cancelling CE/PE OI walls + deterministic bias evidence) once per minute by reusing ARES's already-fetched option chain and ATM snapshot (zero extra Dhan API calls, zero changes to existing detectors/watch/Discord). See `docs/TASK-100-nifty-market-context.md`.
+
 - Switch `.github/workflows/deploy.yml` and `.github/workflows/ml_training.yml` production deploys from Fly.io to the Hostinger Mumbai VPS via shared `scripts/deploy_hostinger.sh` (`VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, pinned `VPS_HOST_KEY` in isolated `mktemp` files under `umask 077`), using two-step SSH archive upload, atomic source swap, `ERR`-trap `.prev` rollback (rebuilding/restarting previous image if restart had begun) with no `&&` suppression, and conditional restart via `docker inspect` (never wakes stopped off-hours/weekend container).
 
 - Preserve measured ATM movement and its evidence when only a neighbouring strike changes quote source. Directional claims remain suppressed.
