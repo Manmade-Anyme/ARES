@@ -4,6 +4,8 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- TASK-108: Add independent, disabled-by-default 15-minute NIFTY Jev Market Outlook worker (`market_outlook.py`), service-role-only migration (`migrations/20261228_nifty_market_outlook.sql`), guarded `main.py` snapshot handoff, and unit tests (`tests/unit/test_market_outlook.py`). Starts in shadow mode (`JEV_MARKET_OUTLOOK_ENABLED=false`, `JEV_MARKET_OUTLOOK_RELEASED=false`), isolates inference off the trading loop with one active slot and one replaceable pending slot, enforces close cutoff and same-contract IV/premium comparisons, and rejects crossed quotes, stale/misaligned clocks, out-of-order cumulative probabilities, and late results (`>= 75s`).
+
 - TASK-100 skips previously committed minutes after restart and checks persisted state after a publication gap or uncertain write. Reapply the migration for database protection against competing writers.
 
 - TASK-100 reports simultaneous call and put wall breaches without implying direction and publishes the effective IST anchor for IV high labels.
