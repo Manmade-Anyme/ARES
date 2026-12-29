@@ -920,7 +920,7 @@ class TestTask20261221bHardenedFilters:
         assert base.iv_gate_min_expected_d_ltp == 2.0
         assert base.iv_gate_session_high_anchor_ist == "09:30"
         assert base.iv_gate_pullback_excess_bleed_pts == -2.0
-        assert base.iv_gate_late_expiry_override_ist == "13:00"
+        assert not hasattr(base, "iv_gate_late_expiry_override_ist")
         assert NON_EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -2.0
         assert EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -2.0
         assert not hasattr(base, "iv_option_gate_shadow_only")
@@ -1390,7 +1390,7 @@ class TestTask20261229bFalseBlockFixes:
         assert res.allowed is True
         assert res.metrics["tr15_iv"] >= 0.50
 
-        # Falling 15m IV still vetoes OPTION_LOW_DELTA_CAPTURE
+        # Falling 15m IV still vetoes OPTION_LOW_DELTA_CAPTURE (Branch 1)
         t_fall = ContractHistoryTracker()
         s_fall = []
         for i in range(12):
@@ -1400,4 +1400,34 @@ class TestTask20261229bFalseBlockFixes:
         r_fall = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_fall), c_fall, a_fall, t_fall, EXPIRY_CONFIG)
         assert r_fall.allowed is False
         assert r_fall.reason_code == "OPTION_LOW_DELTA_CAPTURE"
+
+        # Branch 2 (excess_d_ltp <= -1.0, d1_iv <= -0.25, capture >= 0.40) exempt when tr15_iv >= +0.50
+        t_b2_rise = ContractHistoryTracker()
+        s_b2_rise = [
+            {"spot": 25900.0, "ce_iv": 14.0 + i * 0.12, "pe_iv": 14.0 + i * 0.12, "ce_ltp": 100.0}
+            for i in range(12)
+        ]
+        s_b2_tail = [
+            {"spot": 25900.0, "ce_iv": 15.95, "pe_iv": 15.95, "ce_ltp": 100.0},  # -3m (d3=-0.25 > -0.30 so mild ACUTE_IV_CRUSH does not mask Branch 2)
+            {"spot": 25903.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 101.5},
+            {"spot": 25906.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 103.0},
+            {"spot": 25910.0, "ce_iv": 15.7, "pe_iv": 15.7, "ce_ltp": 103.5},  # exp~4.9, act=3.5 (cap~0.71 >= 0.40), excess~-1.4, d1=-0.30
+        ]
+        s_b2_rise.extend(s_b2_tail)
+        c_b2_r, a_b2_r, ts_b2_r = _feed_series(t_b2_rise, s_b2_rise)
+        r_b2_r = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_b2_r), c_b2_r, a_b2_r, t_b2_rise, EXPIRY_CONFIG)
+        assert r_b2_r.allowed is True
+        assert r_b2_r.metrics["tr15_iv"] >= 0.50
+
+        # Same Branch 2 scenario with falling 15m IV still vetoes OPTION_LOW_DELTA_CAPTURE
+        t_b2_fall = ContractHistoryTracker()
+        s_b2_fall = [
+            {"spot": 25900.0, "ce_iv": 17.5 - i * 0.12, "pe_iv": 17.5 - i * 0.12, "ce_ltp": 100.0}
+            for i in range(12)
+        ]
+        s_b2_fall.extend(s_b2_tail)
+        c_b2_f, a_b2_f, ts_b2_f = _feed_series(t_b2_fall, s_b2_fall)
+        r_b2_f = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_b2_f), c_b2_f, a_b2_f, t_b2_fall, EXPIRY_CONFIG)
+        assert r_b2_f.allowed is False
+        assert r_b2_f.reason_code == "OPTION_LOW_DELTA_CAPTURE"
 

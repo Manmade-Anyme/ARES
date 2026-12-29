@@ -927,8 +927,6 @@ def evaluate_iv_option_gate(
             **p2_kwargs,
             iv_crushing=False,
         )
-        resp_5m_metrics = resp_metrics.get("resp_5m") or {}
-        signed_d_spot_5m = resp_5m_metrics.get("signed_d_spot")
 
     metrics: dict[str, Any] = {
         "iv_now": _round_opt(iv_now),
