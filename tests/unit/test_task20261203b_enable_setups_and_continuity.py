@@ -445,21 +445,40 @@ def _drive_bull_continuation_resumption(engine: AresEngine) -> AresSignal | None
     return engine.tick(confirm, [], _atm(confirm.close), 0.0, [])
 
 
-def test_continuation_leg_lock_rolls_back_on_rr_rejection():
-    """Engine R:R suppression must release continuation leg lock via quota rollback."""
+def _drive_next_bull_pullback(engine: AresEngine, start_ts: datetime, base_close: float, n_bars: int = 15) -> AresSignal | None:
+    for m in range(n_bars):
+        px = base_close + m * 0.5
+        engine.tick(_candle(start_ts + timedelta(minutes=m), close=px, vwap=24100.0), [], _atm(px), 0.0, [])
+    ema15 = engine.continuation_detector._ema15
+    pb = _candle(start_ts + timedelta(minutes=n_bars), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+    assert engine.tick(pb, [], _atm(pb.close), 0.0, []) is None
+    ema9 = engine.continuation_detector._ema9
+    confirm = _candle(start_ts + timedelta(minutes=n_bars + 1), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000)
+    return engine.tick(confirm, [], _atm(confirm.close), 0.0, [])
+
+
+def test_continuation_rr_rejection_does_not_block_next_valid_entry():
+    """Engine R:R suppression must not block a subsequent valid pullback on the same EMA leg."""
     settings.apply_profile(replace(NON_EXPIRY_CONFIG, min_rr_ratio=99.0))
     engine = AresEngine()
     _disable_unrelated_detectors(engine)
     try:
         out = _drive_bull_continuation_resumption(engine)
         assert out is None
-        assert engine.continuation_detector._leg_traded_bull is False
+        assert engine.continuation_detector._ema9 > engine.continuation_detector._ema15
+
+        settings.apply_profile(replace(NON_EXPIRY_CONFIG, min_rr_ratio=1.0))
+        t_next = datetime(2026, 12, 3, 9, 33, tzinfo=IST)
+        out2 = _drive_next_bull_pullback(engine, t_next, base_close=engine.continuation_detector._ema9 + 6.0)
+        assert out2 is not None
+        assert out2.setup_type == SetupType.TREND_CONTINUATION
+        assert out2.direction == Direction.BULLISH
     finally:
         settings.apply_profile(NON_EXPIRY_CONFIG)
 
 
-def test_continuation_leg_lock_rolls_back_on_iv_gate_rejection():
-    """Engine IV-gate suppression must release continuation leg lock via quota rollback."""
+def test_continuation_iv_gate_rejection_does_not_block_next_valid_entry():
+    """Engine IV-gate suppression must not permanently block future valid continuation entries."""
     settings.apply_profile(replace(NON_EXPIRY_CONFIG, iv_option_gate_enabled=True))
     engine = AresEngine()
     _disable_unrelated_detectors(engine)
@@ -468,9 +487,77 @@ def test_continuation_leg_lock_rolls_back_on_iv_gate_rejection():
         with patch("engine.evaluate_iv_option_gate", return_value=blocked):
             out = _drive_bull_continuation_resumption(engine)
         assert out is None
-        assert engine.continuation_detector._leg_traded_bull is False
+        assert engine.continuation_detector._ema9 > engine.continuation_detector._ema15
+
+        allowed = IVOptionGateResult(allowed=True, reason_code="PASS", summary="ok")
+        t_next = datetime(2026, 12, 3, 9, 33, tzinfo=IST)
+        with patch("engine.evaluate_iv_option_gate", return_value=allowed):
+            out2 = _drive_next_bull_pullback(engine, t_next, base_close=engine.continuation_detector._ema9 + 6.0)
+        assert out2 is not None
+        assert out2.setup_type == SetupType.TREND_CONTINUATION
+        assert out2.direction == Direction.BULLISH
     finally:
         settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_continuation_cooldown_enforced_between_same_leg_entries():
+    """Signal cooldown still suppresses a second continuation entry within signal_cooldown_minutes."""
+    settings.apply_profile(replace(NON_EXPIRY_CONFIG, continuation_regime_min_candles=3, signal_cooldown_minutes=10))
+    engine = AresEngine()
+    _disable_unrelated_detectors(engine)
+    try:
+        t0 = datetime(2026, 12, 3, 9, 15, tzinfo=IST)
+        engine.tick(_candle(t0, close=24109.5, vwap=24100.0), [], _atm(24109.5), 0.0, [])
+        # Warm through 09:30 with clean uptrend so 5m EMA9 > EMA15 and opening filter clears.
+        for m in range(1, 16):
+            px = 24110.0 + m * 0.5
+            engine.tick(_candle(t0 + timedelta(minutes=m), close=px, vwap=24100.0), [], _atm(px), 0.0, [])
+        ema15 = engine.continuation_detector._ema15
+        pb1 = _candle(t0 + timedelta(minutes=16), close=ema15 + 0.5, vwap=24100.0, open_=ema15 + 2.0, low=ema15 - 1.0)
+        assert engine.tick(pb1, [], _atm(pb1.close), 0.0, []) is None
+        ema9 = engine.continuation_detector._ema9
+        sig1 = engine.tick(
+            _candle(t0 + timedelta(minutes=17), close=ema9 + 6.0, vwap=24100.0, open_=ema15, volume=150_000),
+            [], _atm(ema9 + 6.0), 0.0, [],
+        )
+        assert sig1 is not None
+        assert sig1.setup_type == SetupType.TREND_CONTINUATION
+
+        # Second valid setup completing 5 minutes later (09:37) is still inside the 10m cooldown.
+        suppressed = _drive_next_bull_pullback(
+            engine, t0 + timedelta(minutes=18), base_close=ema9 + 6.5, n_bars=3,
+        )
+        assert suppressed is None
+
+        # A third valid setup completing after the 10m cooldown (>= 09:42) emits normally.
+        sig2 = _drive_next_bull_pullback(
+            engine, t0 + timedelta(minutes=23), base_close=engine.continuation_detector._ema9 + 2.0, n_bars=3,
+        )
+        assert sig2 is not None
+        assert sig2.setup_type == SetupType.TREND_CONTINUATION
+        assert sig2.direction == Direction.BULLISH
+    finally:
+        settings.apply_profile(NON_EXPIRY_CONFIG)
+
+
+def test_other_detector_quota_release_unaffected():
+    """IV_GATED_BREAKOUT and TREND_EXPANSION quota rollbacks remain intact after leg-lock removal."""
+    engine = AresEngine()
+    engine.iv_breakout_detector.fired_today = True
+    engine._release_suppressed_detector_quota(
+        _dummy_signal(SetupType.IV_GATED_BREAKOUT, datetime(2026, 12, 3, 10, 0, tzinfo=IST))
+    )
+    assert engine.iv_breakout_detector.fired_today is False
+
+    engine.trend_expansion_detector._trades_today = 2
+    engine._release_suppressed_detector_quota(
+        _dummy_signal(SetupType.TREND_EXPANSION_BREAKOUT, datetime(2026, 12, 3, 10, 5, tzinfo=IST))
+    )
+    assert engine.trend_expansion_detector._trades_today == 1
+    engine._release_suppressed_detector_quota(
+        _dummy_signal(SetupType.TREND_EXPANSION_RECLAIM, datetime(2026, 12, 3, 10, 10, tzinfo=IST))
+    )
+    assert engine.trend_expansion_detector._trades_today == 0
 
 
 @pytest.mark.asyncio
