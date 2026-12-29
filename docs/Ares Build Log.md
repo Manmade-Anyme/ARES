@@ -2,6 +2,21 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-29 · Remove One-Trade-Per-EMA-Leg Restriction from Trend Continuation (`TASK-20261229`)
+
+Removed the directional leg-lock gate (`continuation_one_trade_per_leg`) introduced in `TASK-20261216b` (PR #247/#248) so `TrendContinuationDetector` can take multiple independent pullback-and-resumption entries within sustained EMA9/15 trends on both `EXPIRY_CONFIG` and `NON_EXPIRY_CONFIG`.
+- **Changes**:
+  - `config_profiles.py`: Removed `continuation_one_trade_per_leg: bool = True` from `TuningConfig`.
+  - `detectors/continuation.py`: Removed `_leg_traded_bull`, `_leg_traded_bear`, `release_leg_lock()`, Gate 5a entry blocking, leg-lock assignment/reset logic, and the `"one_trade_per_leg"` telemetry key. Updated docstrings/comments to reflect the 4 remaining trend-quality gates plus the `14:15 IST` cutoff.
+  - `engine.py`: Removed the `SetupType.TREND_CONTINUATION` branch from `_release_suppressed_detector_quota()`; preserved quota-release behavior for `IV_GATED_BREAKOUT` (`fired_today`) and `TREND_EXPANSION_*` (`_trades_today`).
+- **Post-signal state reset inspection (`self.state = None`)**: Retained unchanged. Resetting state on resolution keeps `continuation_regime_min_candles` (`15` non-expiry / `10` expiry, advancing during the `10m` cooldown via `observe()`) plus mandatory fresh EMA15 pullback + 1-bar EMA9 resumption, preventing consecutive-candle duplicates. Hypothetical `keep_armed` produced `129` vs `64` detector-only signals (`maxDD 162.0` vs `72.0`) over 32 sessions.
+- **Historical validation (read-only production `ml_collection` replay, `2026-11-12`–`2026-12-29`, `32` sessions, `SL=18` / `T1=22`, `2.0 pt` friction; detector-level only — IV gate and execution fills excluded)**:
+  - **All 32 sessions** (`23` trending, `9` sideways): Baseline `48` (`30 T1 / 18 SL`, `62.5%` WR, `+336.0` gross, `+240.0` net, `72.0` maxDD) → Modified `64` (`+16`, `40 T1 / 24 SL`, `62.5%` WR, `+448.0` gross, `+320.0` net, `72.0` maxDD). Trending: `37 -> 50` (`+294.0 -> +340.0` gross, `+220.0 -> +240.0` net). Sideways: `11 -> 14` (`+42.0 -> +108.0` gross, `+20.0 -> +80.0` net, `50.0 -> 36.0` maxDD).
+  - **Last 7 sessions (`2026-12-18`–`2026-12-29`)**: Baseline `14` (`7 T1 / 7 SL`, `50.0%` WR, `+28.0` gross, `+0.0` net, `64.0` maxDD) → Modified `21` (`+7`, `12 T1 / 9 SL`, `57.1%` WR, `+102.0` gross, `+60.0` net, `36.0` maxDD).
+  - **`2026-12-29` regression scenario** (trending down, `eff=0.619`, `376` candles): Baseline `2` (`10:42 T1`, `12:39 T1`, `100.0%` WR, `+44.0` gross, `+40.0` net, `0.0` maxDD) → Modified `4` (`+2`: `11:10 BEARISH T1 +22`, `13:18 BEARISH SL -18`, `75.0%` WR, `+48.0` gross, `+40.0` net, `18.0` maxDD).
+  - **Recorded live option performance (`trade_analytics`, `n=38`, unmodified prod)**: `spot_pnl_points +112.22`, `option_pnl_points -19.33` (`n=37`), `option_reference_pnl_points -132.10` (`n=37`); `2026-12-29` single live trade (`12:38 IST BEARISH STOPPED_OUT_AT_BE`, spot `+15.4`, opt `+5.8`, opt_ref `-7.5`). Dhan live 1m cross-check skipped because `ares-xzy-gq` was stopped off-hours (`15:45 IST` cron).
+- **Verification**: Targeted continuation/config suites `72 passed, 2 subtests passed` (`detectors/continuation.py` `0` missed statements, `98%` branch coverage); `ruff check` clean; full suite `3,309 passed, 9 warnings, 50 subtests passed`; `system_one` `100.00%` branch & statement coverage (`464 passed, 35 subtests passed`).
+
 ## NIFTY Jev Market Outlook (TASK-108)
 
 - Added disabled-by-default `market_outlook.py` (`Outlook`, `build_features`, `forecast`, `classify_endpoint`), service-role-only `migrations/20261228_nifty_market_outlook.sql`, and guarded synchronous snapshot handoff in `main.py`.

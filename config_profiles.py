@@ -239,7 +239,6 @@ class TuningConfig:
     continuation_min_chop_er: float = 0.15
     continuation_require_vwap_alignment: bool = True
     continuation_require_5m_ema_alignment: bool = True
-    continuation_one_trade_per_leg: bool = True
     continuation_latest_entry_ist: str = "14:15"
 
     # IV-Gated Dynamic Breakout Detector
