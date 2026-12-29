@@ -30,10 +30,9 @@ class TrendContinuationDetector:
     regime (no PDH/PDL dependency, no 55-pt VWAP extension cap, and no opposing
     OI-wall room-to-run block), waits for a pullback to touch the 15 EMA while
     EMAs remain stacked, enters on a single confirmation candle closing back
-    past the 9 EMA, and enforces five quality gates: (1) session directional
-    efficiency, (2) local 30-bar non-chop ER, (3) hard VWAP alignment, (4)
-    completed 5m EMA9/15 stack, and (5) one trade per 1m EMA9/15 leg +
-    late-session IST cutoff.
+    past the 9 EMA, and enforces four trend-quality gates: (1) session
+    directional efficiency, (2) local 30-bar non-chop ER, (3) hard VWAP
+    alignment, (4) completed 5m EMA9/15 stack, plus a late-session IST cutoff.
     """
 
     def __init__(self, calibration_policy=None):
@@ -42,7 +41,7 @@ class TrendContinuationDetector:
         self._reset_session_state(None)
 
     def _reset_session_state(self, session_date) -> None:
-        """Clear intraday EMAs, regime state, 5m bars, and leg locks for a session."""
+        """Clear intraday EMAs, regime state, and 5m bars for a session."""
         self.state: Optional[ContinuationState] = None
         self._ema9: Optional[float] = None
         self._ema15: Optional[float] = None
@@ -55,15 +54,6 @@ class TrendContinuationDetector:
         self._5m_bucket_close: Optional[float] = None
         self._ema9_5m: Optional[float] = None
         self._ema15_5m: Optional[float] = None
-        self._leg_traded_bull: bool = False
-        self._leg_traded_bear: bool = False
-
-    def release_leg_lock(self, direction: Direction) -> None:
-        """Release directional leg lock when downstream engine gates veto a signal."""
-        if direction == Direction.BULLISH:
-            self._leg_traded_bull = False
-        elif direction == Direction.BEARISH:
-            self._leg_traded_bear = False
 
     @staticmethod
     def _step_ema9_15(
@@ -124,17 +114,12 @@ class TrendContinuationDetector:
         ts_ist: Optional[datetime],
         window: int,
     ) -> Optional[Dict[str, Any]]:
-        """Evaluate the five trend-quality entry gates before emitting a signal."""
+        """Evaluate the trend-quality entry gates before emitting a signal."""
         bull = direction == Direction.BULLISH
 
-        # Gate 5b: Block late-session chop at or after configured IST cutoff.
+        # Late-session cutoff: block chop at or after configured IST time.
         cutoff = parse_ist_time(getattr(settings, "continuation_latest_entry_ist", "14:15"))
         if ts_ist is not None and cutoff is not None and ts_ist.time() >= cutoff:
-            return None
-
-        # Gate 5a: Allow at most one signal per directional 1m EMA9/15 leg.
-        one_trade_per_leg = bool(getattr(settings, "continuation_one_trade_per_leg", True))
-        if one_trade_per_leg and (self._leg_traded_bull if bull else self._leg_traded_bear):
             return None
 
         # Gate 3: Hard trend-side VWAP alignment on confirmation candle.
@@ -164,7 +149,6 @@ class TrendContinuationDetector:
 
         return {
             "entry_time_ist": ts_ist.strftime("%H:%M") if ts_ist is not None else None,
-            "one_trade_per_leg": one_trade_per_leg,
             "vwap_aligned": vwap_aligned,
             "session_efficiency": round(day_eff, 4),
             "chop_er": round(chop_er, 4),
@@ -248,10 +232,6 @@ class TrendContinuationDetector:
 
         prev_ema9, prev_ema15 = self._ema9, self._ema15
         self._ema9, self._ema15 = self._step_ema9_15(float(candle.close), self._ema9, self._ema15)
-        if self._ema9 <= self._ema15:
-            self._leg_traded_bull = False
-        if self._ema9 >= self._ema15:
-            self._leg_traded_bear = False
 
         is_uptrend = prev_ema9 is not None and self._ema9 > self._ema15 and candle.close > self._ema15
         is_downtrend = prev_ema9 is not None and self._ema9 < self._ema15 and candle.close < self._ema15
@@ -341,11 +321,6 @@ class TrendContinuationDetector:
             avg_volume=avg_volume,
             gate_telemetry=gate_telemetry,
         )
-        if signal is not None:
-            if state.direction == Direction.BULLISH:
-                self._leg_traded_bull = True
-            else:
-                self._leg_traded_bear = True
         self.state = None  # Reset after resolving, win or under-score
         return signal
 
