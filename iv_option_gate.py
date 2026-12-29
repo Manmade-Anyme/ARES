@@ -33,6 +33,11 @@ RESPONSIVE_OVERRIDE_CAPTURE_RATIO = 0.75
 RESPONSIVE_OVERRIDE_MIN_LTP_GAIN = 3.0
 FLAT_SPOT_BLEED_PCT = -0.06
 FLAT_SPOT_IV_DROP_5M = -0.20
+# TASK-20261229b calibrated false-block refinements (10-day DhanHQ + Supabase audit)
+FAKE_FLIP_MAX_1M_IV = 0.50
+PULLBACK_REBOUND_1M_IV = 0.20
+LOW_CAPTURE_RISING_15M_IV_EXEMPT = 0.50
+DEEP_CRUSH_OVERRIDE_MIN_5M_SPOT_PTS = 5.0
 STRIKE_BAND_PTS = 300.0
 HISTORY_MAXLEN = 45
 # shortcut: 1500 slots (~3.9x a 385-bar 1m IST session) keeps full post-anchor history without evicting 09:30 peaks
@@ -593,6 +598,7 @@ def _evaluate_pillar_2_responsiveness(
     flat_bleed_pts = float(getattr(config, "iv_gate_flat_spot_bleed_pts", -3.5))
     min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
     pullback_bleed_pts = float(getattr(config, "iv_gate_pullback_excess_bleed_pts", -2.0))
+    rising_15m_iv = tr15_iv is not None and tr15_iv >= LOW_CAPTURE_RISING_15M_IV_EXEMPT
     sign = 1.0 if option_type == "CE" else -1.0
     abs_delta = abs(delta_now)
     strong_response = False
@@ -642,6 +648,7 @@ def _evaluate_pillar_2_responsiveness(
                 capture_ratio is not None
                 and capture_ratio < MIN_DELTA_CAPTURE_RATIO
                 and veto_code is None
+                and not rising_15m_iv
                 and (
                     iv_crushing
                     or (d3_iv is not None and d3_iv < 0.0)
@@ -655,6 +662,7 @@ def _evaluate_pillar_2_responsiveness(
                 )
             elif (
                 veto_code is None
+                and not rising_15m_iv
                 and excess_d_ltp <= -1.0
                 and d1_iv is not None
                 and d1_iv <= -0.25
@@ -701,6 +709,7 @@ def _evaluate_pillar_2_responsiveness(
             and d5_iv <= -0.25
             and tr15_iv is not None
             and tr15_iv <= -0.15
+            and (d1_iv is None or d1_iv < PULLBACK_REBOUND_1M_IV)
         ):
             veto_code = "OPTION_EXCESS_BLEED_ON_PULLBACK"
             veto_summary = (
@@ -822,7 +831,7 @@ def evaluate_iv_option_gate(
 
     fake_skew_bar = (
         d1_iv is not None
-        and d1_iv > 0.0
+        and 0.0 < d1_iv < FAKE_FLIP_MAX_1M_IV
         and d1_avg_iv is not None
         and d1_avg_iv <= 0.0
     )
@@ -853,12 +862,17 @@ def evaluate_iv_option_gate(
         )
         and fake_skew_bar
     )
-    acute_iv_crush = (
-        (d3_iv is not None and d3_iv <= -0.30 and d1_iv is not None and d1_iv <= -0.15)
-        or (d1_iv is not None and d1_iv <= -0.45)
+    acute_hard_crash = d1_iv is not None and d1_iv <= -0.45
+    acute_mild_crush = (
+        d3_iv is not None and d3_iv <= -0.30 and d1_iv is not None and d1_iv <= -0.15
     )
-    crush_candidate = sustained_bleed or deep_session_crush or fake_single_side_flip or acute_iv_crush
-    prelim_crush = (not genuine_1m_flip) and crush_candidate
+    prelim_crush = (not genuine_1m_flip) and (
+        sustained_bleed
+        or deep_session_crush
+        or fake_single_side_flip
+        or acute_hard_crash
+        or acute_mild_crush
+    )
 
     p2_kwargs: dict[str, Any] = {
         "option_type": opt_type,
@@ -881,6 +895,20 @@ def evaluate_iv_option_gate(
         iv_crushing=prelim_crush,
     )
 
+    resp_5m_metrics = resp_metrics.get("resp_5m") or {}
+    excess_5m = resp_5m_metrics.get("excess_d_ltp")
+    signed_d_spot_5m = resp_5m_metrics.get("signed_d_spot")
+    acute_mild_exempt = (
+        tr15_iv is not None
+        and tr15_iv > 0.0
+        and excess_5m is not None
+        and excess_5m >= 0.0
+    )
+    acute_iv_crush = acute_hard_crash or (acute_mild_crush and not acute_mild_exempt)
+    crush_candidate = (
+        sustained_bleed or deep_session_crush or fake_single_side_flip or acute_iv_crush
+    )
+
     sustained_3m_flip = (
         d3_iv is not None
         and d3_iv >= REBOUND_3M_OVERRIDE
@@ -899,6 +927,8 @@ def evaluate_iv_option_gate(
             **p2_kwargs,
             iv_crushing=False,
         )
+        resp_5m_metrics = resp_metrics.get("resp_5m") or {}
+        signed_d_spot_5m = resp_5m_metrics.get("signed_d_spot")
 
     metrics: dict[str, Any] = {
         "iv_now": _round_opt(iv_now),
@@ -936,21 +966,19 @@ def evaluate_iv_option_gate(
             expiry_date = date.fromisoformat(expiry) if expiry else None
         except ValueError:
             expiry_date = None
-        override_time = parse_ist_time(getattr(config, "iv_gate_late_expiry_override_ist", "13:00"))
-        is_late_expiry = (
-            expiry_date is not None
-            and expiry_date == ts.date()
-            and override_time is not None
-            and ts.time() >= override_time
-        )
-        late_expiry_override = (
-            is_late_expiry
+        is_0dte = expiry_date is not None and expiry_date == ts.date()
+        deep_crush_0dte_override = (
+            is_0dte
             and deep_session_crush
             and not fake_single_side_flip
             and strong_response
             and (d1_price is None or d1_price >= 0.0)
+            and (
+                signed_d_spot_5m is not None
+                and signed_d_spot_5m >= DEEP_CRUSH_OVERRIDE_MIN_5M_SPOT_PTS
+            )
         )
-        if (only_sustained_or_acute and strong_response) or late_expiry_override:
+        if (only_sustained_or_acute and strong_response) or deep_crush_0dte_override:
             return IVOptionGateResult(
                 allowed=True,
                 reason_code="OPTION_RESPONSIVE_OVERRIDE",

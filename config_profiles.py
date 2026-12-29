@@ -366,5 +366,5 @@ EXPIRY_CONFIG = TuningConfig(
     # IV & Option Responsiveness Gate — tighter 0DTE vega/premium bleed thresholds
     iv_gate_vega_bleed_15m_pts=-2.0,
     iv_gate_flat_spot_bleed_pts=-2.5,
-    iv_gate_pullback_excess_bleed_pts=-1.75,
+    iv_gate_pullback_excess_bleed_pts=-2.0,
 )

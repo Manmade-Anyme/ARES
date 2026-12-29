@@ -2,6 +2,22 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2026-12-29 · Fix 5 IV & Option Responsiveness Gate False-Block Blind Spots (`TASK-20261229b`)
+
+Audited all `71` historical IV-gate evaluations (`2026-12-15`–`2026-12-29`, `45 allowed` / `26 blocked`) in self-hosted Supabase against DhanHQ v2 1-minute Spot and Option candles (including `2026-12-29`'s 7 blocked 0DTE trades: 3 morning winners `+103.5` spot / `+60.25` opt vs 4 afternoon losers `-66.0` spot / `-29.04` opt). Implemented 5 targeted refinements in `iv_option_gate.py` and `config_profiles.py` to stop blocking winners while keeping loser protection intact:
+- **Changes**:
+  - `iv_option_gate.py`: Added `FAKE_FLIP_MAX_1M_IV=0.50`, `PULLBACK_REBOUND_1M_IV=0.20`, `LOW_CAPTURE_RISING_15M_IV_EXEMPT=0.50`, and `DEEP_CRUSH_OVERRIDE_MIN_5M_SPOT_PTS=5.0`.
+  - Allowed 0DTE `DEEP_SESSION_IV_CRUSH` to trigger `OPTION_RESPONSIVE_OVERRIDE` at any time of day when `strong_response`, `not fake_single_side_flip`, `d1_price >= 0`, and `resp_5m.signed_d_spot >= 5.0`. Non-0DTE remains non-overridable.
+  - Skipped `OPTION_EXCESS_BLEED_ON_PULLBACK` when `d1_iv >= +0.20`; aligned `EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts` to `-2.0` in `config_profiles.py`.
+  - Exempted mild `ACUTE_IV_CRUSH` (`d3 <= -0.30, d1 <= -0.15`) when `tr15_iv > 0` and `resp_5m.excess_d_ltp >= 0` (hard crash `d1 <= -0.45` unchanged; wired into existing two-pass Pillar 2 re-evaluation).
+  - Capped `fake_skew_bar` to `0.0 < d1_iv < 0.50` so strong directional 1m IV surges pass as genuine rebounds.
+  - Exempted `OPTION_LOW_DELTA_CAPTURE` when `tr15_iv >= +0.50`.
+- **10-Day Audit Impact (`71` signals, `2026-12-15`–`2026-12-29`)**:
+  - Rescued: `6W / 0L` (`100.0%` WR, `+161.0` spot pts; `+60.25` opt pts on `2026-12-29`).
+  - Still blocked: `3W / 17L` (`15.0%` WR, `-231.5` spot pts — gate saves `+231.5` pts vs `+70.5` previously).
+  - Allowed portfolio: `21W / 24L` (`-2.36` spot pts) → `27W / 24L` (`+158.64` spot pts).
+- **Tests**: `tests/unit/test_iv_option_gate.py` (`49 passed`, including new `TestTask20261229bFalseBlockFixes` covering all 5 fixes and loser-protection regressions); `ruff check` clean.
+
 ## 2026-12-29 · Remove One-Trade-Per-EMA-Leg Restriction from Trend Continuation (`TASK-20261229`)
 
 Removed the directional leg-lock gate (`continuation_one_trade_per_leg`) introduced in `TASK-20261216b` (PR #247/#248) so `TrendContinuationDetector` can take multiple independent pullback-and-resumption entries within sustained EMA9/15 trends on both `EXPIRY_CONFIG` and `NON_EXPIRY_CONFIG`.
