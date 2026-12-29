@@ -374,19 +374,46 @@ class TestPillar2OptionResponsiveness:
         assert res.reason_code == "OPTION_RESPONSIVE_OVERRIDE"
 
     def test_strong_option_response_does_not_override_deep_session_crush(self):
-        """Deep session crush (-25% + active 1m drop) cannot be overridden by OPTION_RESPONSIVE_OVERRIDE."""
+        """Non-0DTE deep session crush and 0DTE crush without 5m spot progress still veto."""
+        # 1. Non-0DTE expiry still cannot be overridden by strong_response
         tracker = ContractHistoryTracker()
         steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
-        for i in range(1, 13):
+        for _ in range(1, 13):
             steps.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
         steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})
         steps.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})
         steps.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})  # d1=-0.50, capture=1.0
-        chain, atm, ts = _feed_series(tracker, steps)
+        start_ts = datetime(2026, 12, 15, 10, 0, tzinfo=IST)
+        chain = []
+        for idx, step in enumerate(steps):
+            t_i = start_ts + timedelta(minutes=idx)
+            row = _chain_row(
+                25900, step["spot"], ce_iv=step["ce_iv"], pe_iv=step["pe_iv"],
+                pe_ltp=step["pe_ltp"], expiry="2026-12-22",
+            )
+            tracker.observe(t_i, step["spot"], [row], atm=None)
+            chain = [row]
+        ts = start_ts + timedelta(minutes=len(steps) - 1)
         sig = _make_signal(Direction.BEARISH, spot=25888.0, ts=ts)
-        res = evaluate_iv_option_gate(sig, chain, atm, tracker, EXPIRY_CONFIG)
+        res = evaluate_iv_option_gate(sig, chain, None, tracker, EXPIRY_CONFIG)
         assert res.allowed is False
         assert res.reason_code == "DEEP_SESSION_IV_CRUSH"
+
+        # 2. 0DTE with < 5.0 pts 5m favorable spot progress still vetoes
+        t_0dte = ContractHistoryTracker()
+        s_weak_5m = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
+        for _ in range(1, 10):
+            s_weak_5m.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
+        s_weak_5m.append({"spot": 25890.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 65.0})  # -5m: spot 25890
+        s_weak_5m.append({"spot": 25894.0, "ce_iv": 15.1, "pe_iv": 15.1, "pe_ltp": 63.0})  # -4m
+        s_weak_5m.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})  # -3m: spot 25900
+        s_weak_5m.append({"spot": 25896.0, "ce_iv": 14.95, "pe_iv": 14.95, "pe_ltp": 62.0})  # -2m
+        s_weak_5m.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})  # -1m
+        s_weak_5m.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})  # +12 vs 3m, +2 vs 5m (< 5)
+        c2, a2, ts2 = _feed_series(t_0dte, s_weak_5m, start_ts=start_ts)
+        res2 = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25888.0, ts=ts2), c2, a2, t_0dte, EXPIRY_CONFIG)
+        assert res2.allowed is False
+        assert res2.reason_code == "DEEP_SESSION_IV_CRUSH"
 
     def test_flat_spot_pure_premium_bleed_vetoes(self):
         """Spot flat (< 6 pts over 5m), 5m IV fell -0.30, option bled -3.0 on EXPIRY -> VETO."""
@@ -893,9 +920,9 @@ class TestTask20261221bHardenedFilters:
         assert base.iv_gate_min_expected_d_ltp == 2.0
         assert base.iv_gate_session_high_anchor_ist == "09:30"
         assert base.iv_gate_pullback_excess_bleed_pts == -2.0
-        assert base.iv_gate_late_expiry_override_ist == "13:00"
+        assert not hasattr(base, "iv_gate_late_expiry_override_ist")
         assert NON_EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -2.0
-        assert EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -1.75
+        assert EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts == -2.0
         assert not hasattr(base, "iv_option_gate_shadow_only")
         assert not hasattr(base, "iv_gate_sustained_15m_drop")
 
@@ -1229,3 +1256,178 @@ class TestTask20261221bHardenedFilters:
             res = evaluate_iv_option_gate(sig, [], None, tracker, EXPIRY_CONFIG)
         assert res.allowed is False
         assert res.reason_code == "DEEP_SESSION_IV_CRUSH"
+
+
+class TestTask20261229bFalseBlockFixes:
+    def test_0dte_morning_deep_session_crush_overrides_with_5m_spot_confirmation(self):
+        """0DTE morning (11:20 IST) DEEP_SESSION_IV_CRUSH passes when strong_response & 5m spot >= 5 pts."""
+        morning_start = datetime(2026, 12, 15, 11, 5, tzinfo=IST)
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
+        for _ in range(12):
+            steps.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
+        steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})
+        steps.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})
+        steps.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})
+        chain, atm, ts = _feed_series(tracker, steps, start_ts=morning_start)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25888.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "OPTION_RESPONSIVE_OVERRIDE"
+
+        # 0DTE afternoon with 5m favorable spot < 5.0 pts still vetoes DEEP_SESSION_IV_CRUSH (Dec 15 14:36 loser)
+        aft_start = datetime(2026, 12, 15, 14, 21, tzinfo=IST)
+        t_aft = ContractHistoryTracker()
+        s_aft = [{"spot": 25900.0, "ce_iv": 20.0, "pe_iv": 20.0, "pe_ltp": 90.0}]
+        for _ in range(9):
+            s_aft.append({"spot": 25900.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 60.0})
+        s_aft.append({"spot": 25891.0, "ce_iv": 15.2, "pe_iv": 15.2, "pe_ltp": 64.5})  # -5m spot
+        s_aft.append({"spot": 25895.0, "ce_iv": 15.1, "pe_iv": 15.1, "pe_ltp": 62.5})  # -4m
+        s_aft.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 60.0})  # -3m spot
+        s_aft.append({"spot": 25896.0, "ce_iv": 14.95, "pe_iv": 14.95, "pe_ltp": 62.0})  # -2m
+        s_aft.append({"spot": 25894.0, "ce_iv": 14.9, "pe_iv": 14.9, "pe_ltp": 63.0})  # -1m
+        s_aft.append({"spot": 25888.0, "ce_iv": 14.4, "pe_iv": 14.4, "pe_ltp": 66.0})  # 5m spot = +3.0 < 5.0
+        c_aft, a_aft, ts_aft = _feed_series(t_aft, s_aft, start_ts=aft_start)
+        r_aft = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25888.0, ts=ts_aft), c_aft, a_aft, t_aft, EXPIRY_CONFIG)
+        assert r_aft.allowed is False
+        assert r_aft.reason_code == "DEEP_SESSION_IV_CRUSH"
+
+    def test_pullback_excess_bleed_skipped_when_1m_iv_rebounding(self):
+        """Pullback excess bleed passes when d1_iv >= +0.20, still vetoes when d1_iv is flat/falling."""
+        tracker = ContractHistoryTracker()
+        steps = []
+        for i in range(11):
+            steps.append({"spot": 25900.0, "ce_iv": 16.5 - i * 0.02, "pe_iv": 16.5 - i * 0.02, "pe_ltp": 100.0})
+        for j in range(1, 5):
+            steps.append({
+                "spot": 25900.0 + j * 2.0,
+                "ce_iv": 16.28 - j * 0.14,
+                "pe_iv": 16.28 - j * 0.14,
+                "pe_ltp": 100.0 - j * 1.5,
+            })
+        # Signal bar rebounds +0.22 (still d5 ~ -0.34 <= -0.25, tr15 <= -0.15, excess < -2.0)
+        steps.append({"spot": 25910.0, "ce_iv": 15.94, "pe_iv": 15.94, "pe_ltp": 92.5})
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25910.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+
+        # Flat/falling d1_iv with excess <= -2.0 still vetoes
+        t_loss = ContractHistoryTracker()
+        s_loss = [dict(s) for s in steps]
+        s_loss[-1] = {"spot": 25910.0, "ce_iv": 15.72, "pe_iv": 15.72, "pe_ltp": 92.5}  # d1=0.0
+        c_loss, a_loss, ts_loss = _feed_series(t_loss, s_loss)
+        r_loss = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25910.0, ts=ts_loss), c_loss, a_loss, t_loss, EXPIRY_CONFIG)
+        assert r_loss.allowed is False
+        assert r_loss.reason_code == "OPTION_EXCESS_BLEED_ON_PULLBACK"
+
+    def test_mild_acute_iv_crush_exempt_when_tr15_positive_and_5m_excess_nonnegative(self):
+        """Mild ACUTE_IV_CRUSH passes when tr15_iv > 0 and resp_5m.excess_d_ltp >= 0; hard crash & falling tr15 still veto."""
+        tracker = ContractHistoryTracker()
+        steps = []
+        # Rising 15m IV drift so tr15_iv > 0
+        for i in range(11):
+            steps.append({"spot": 25900.0, "ce_iv": 15.0 + i * 0.04, "pe_iv": 15.0 + i * 0.04, "pe_ltp": 60.0})
+        steps.append({"spot": 25900.0, "ce_iv": 15.5, "pe_iv": 15.5, "pe_ltp": 60.0})  # -4m
+        steps.append({"spot": 25900.0, "ce_iv": 15.9, "pe_iv": 15.9, "pe_ltp": 60.5})  # -3m
+        steps.append({"spot": 25900.0, "ce_iv": 15.85, "pe_iv": 15.85, "pe_ltp": 60.5})
+        steps.append({"spot": 25898.0, "ce_iv": 15.80, "pe_iv": 15.80, "pe_ltp": 61.5})
+        steps.append({"spot": 25895.0, "ce_iv": 15.55, "pe_iv": 15.55, "pe_ltp": 63.5})  # d1=-0.25, d3=-0.35, 5m excess > 0
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25895.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "IV_HEALTHY"
+
+        # Same mild crush with negative 5m excess still vetoes
+        t_neg = ContractHistoryTracker()
+        s_neg = [dict(s) for s in steps]
+        s_neg[-1] = {"spot": 25895.0, "ce_iv": 15.55, "pe_iv": 15.55, "pe_ltp": 60.5}  # 5m excess < 0
+        c_neg, a_neg, ts_neg = _feed_series(t_neg, s_neg)
+        r_neg = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25895.0, ts=ts_neg), c_neg, a_neg, t_neg, EXPIRY_CONFIG)
+        assert r_neg.allowed is False
+        assert r_neg.reason_code == "ACUTE_IV_CRUSH"
+
+        # Hard 1m crash (d1 <= -0.45) still vetoes even with tr15 > 0 and 5m excess >= 0
+        t_hard = ContractHistoryTracker()
+        s_hard = [dict(s) for s in steps]
+        s_hard[-1] = {"spot": 25895.0, "ce_iv": 15.30, "pe_iv": 15.30, "pe_ltp": 63.5}  # d1=-0.50
+        c_hard, a_hard, ts_hard = _feed_series(t_hard, s_hard)
+        r_hard = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25895.0, ts=ts_hard), c_hard, a_hard, t_hard, EXPIRY_CONFIG)
+        assert r_hard.allowed is False
+        assert r_hard.reason_code == "ACUTE_IV_CRUSH"
+
+    def test_strong_single_side_iv_surge_not_blocked_as_fake_flip(self):
+        """d1_iv >= +0.50 passes as genuine rebound even if opposite side drags avg IV <= 0; weak flips still veto."""
+        tracker = ContractHistoryTracker()
+        steps = [{"spot": 25900.0, "ce_iv": 19.0, "pe_iv": 19.0, "pe_ltp": 90.0}]
+        for _ in range(14):
+            steps.append({"spot": 25900.0, "ce_iv": 15.0, "pe_iv": 15.0, "pe_ltp": 65.0})
+        steps.append({"spot": 25898.0, "ce_iv": 13.0, "pe_iv": 15.85, "pe_ltp": 68.0})  # pe +0.85, avg 15.0 -> 14.425
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25898.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "IV_SUDDEN_REBOUND_OVERRIDE"
+
+        # Weak flip (+0.12) still vetoes FAKE_SINGLE_SIDE_IV_FLIP
+        t_weak = ContractHistoryTracker()
+        s_weak = [dict(s) for s in steps]
+        s_weak[-1] = {"spot": 25898.0, "ce_iv": 14.5, "pe_iv": 15.12, "pe_ltp": 65.5}
+        c_weak, a_weak, ts_weak = _feed_series(t_weak, s_weak)
+        r_weak = evaluate_iv_option_gate(_make_signal(Direction.BEARISH, spot=25898.0, ts=ts_weak), c_weak, a_weak, t_weak, EXPIRY_CONFIG)
+        assert r_weak.allowed is False
+        assert r_weak.reason_code == "FAKE_SINGLE_SIDE_IV_FLIP"
+
+    def test_low_delta_capture_exempt_when_tr15_strongly_rising(self):
+        """OPTION_LOW_DELTA_CAPTURE skipped when tr15_iv >= +0.50; still vetoes when tr15_iv <= 0."""
+        tracker = ContractHistoryTracker()
+        steps = []
+        for i in range(12):
+            steps.append({"spot": 25900.0, "ce_iv": 14.0 + i * 0.12, "pe_iv": 14.0 + i * 0.12, "ce_ltp": 100.0})
+        steps.append({"spot": 25900.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 100.0})  # -3m
+        steps.append({"spot": 25902.0, "ce_iv": 15.9, "pe_iv": 15.9, "ce_ltp": 100.4})
+        steps.append({"spot": 25905.0, "ce_iv": 15.8, "pe_iv": 15.8, "ce_ltp": 100.8})
+        steps.append({"spot": 25910.0, "ce_iv": 15.7, "pe_iv": 15.7, "ce_ltp": 101.2})  # capture~24%, d3=-0.30, tr15 > +0.50
+        chain, atm, ts = _feed_series(tracker, steps)
+        res = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts), chain, atm, tracker, EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.metrics["tr15_iv"] >= 0.50
+
+        # Falling 15m IV still vetoes OPTION_LOW_DELTA_CAPTURE (Branch 1)
+        t_fall = ContractHistoryTracker()
+        s_fall = []
+        for i in range(12):
+            s_fall.append({"spot": 25900.0, "ce_iv": 17.5 - i * 0.12, "pe_iv": 17.5 - i * 0.12, "ce_ltp": 100.0})
+        s_fall.extend(steps[-4:])
+        c_fall, a_fall, ts_fall = _feed_series(t_fall, s_fall)
+        r_fall = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_fall), c_fall, a_fall, t_fall, EXPIRY_CONFIG)
+        assert r_fall.allowed is False
+        assert r_fall.reason_code == "OPTION_LOW_DELTA_CAPTURE"
+
+        # Branch 2 (excess_d_ltp <= -1.0, d1_iv <= -0.25, capture >= 0.40) exempt when tr15_iv >= +0.50
+        t_b2_rise = ContractHistoryTracker()
+        s_b2_rise = [
+            {"spot": 25900.0, "ce_iv": 14.0 + i * 0.12, "pe_iv": 14.0 + i * 0.12, "ce_ltp": 100.0}
+            for i in range(12)
+        ]
+        s_b2_tail = [
+            {"spot": 25900.0, "ce_iv": 15.95, "pe_iv": 15.95, "ce_ltp": 100.0},  # -3m (d3=-0.25 > -0.30 so mild ACUTE_IV_CRUSH does not mask Branch 2)
+            {"spot": 25903.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 101.5},
+            {"spot": 25906.0, "ce_iv": 16.0, "pe_iv": 16.0, "ce_ltp": 103.0},
+            {"spot": 25910.0, "ce_iv": 15.7, "pe_iv": 15.7, "ce_ltp": 103.5},  # exp~4.9, act=3.5 (cap~0.71 >= 0.40), excess~-1.4, d1=-0.30
+        ]
+        s_b2_rise.extend(s_b2_tail)
+        c_b2_r, a_b2_r, ts_b2_r = _feed_series(t_b2_rise, s_b2_rise)
+        r_b2_r = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_b2_r), c_b2_r, a_b2_r, t_b2_rise, EXPIRY_CONFIG)
+        assert r_b2_r.allowed is True
+        assert r_b2_r.metrics["tr15_iv"] >= 0.50
+
+        # Same Branch 2 scenario with falling 15m IV still vetoes OPTION_LOW_DELTA_CAPTURE
+        t_b2_fall = ContractHistoryTracker()
+        s_b2_fall = [
+            {"spot": 25900.0, "ce_iv": 17.5 - i * 0.12, "pe_iv": 17.5 - i * 0.12, "ce_ltp": 100.0}
+            for i in range(12)
+        ]
+        s_b2_fall.extend(s_b2_tail)
+        c_b2_f, a_b2_f, ts_b2_f = _feed_series(t_b2_fall, s_b2_fall)
+        r_b2_f = evaluate_iv_option_gate(_make_signal(Direction.BULLISH, spot=25910.0, ts=ts_b2_f), c_b2_f, a_b2_f, t_b2_fall, EXPIRY_CONFIG)
+        assert r_b2_f.allowed is False
+        assert r_b2_f.reason_code == "OPTION_LOW_DELTA_CAPTURE"
+

@@ -4,6 +4,16 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Fix 5 IV & Option Responsiveness Gate False-Block Blind Spots (`TASK-20261229b`):**
+  - Updated `iv_option_gate.py` with four calibrated constants (`FAKE_FLIP_MAX_1M_IV=0.50`, `PULLBACK_REBOUND_1M_IV=0.20`, `LOW_CAPTURE_RISING_15M_IV_EXEMPT=0.50`, `DEEP_CRUSH_OVERRIDE_MIN_5M_SPOT_PTS=5.0`):
+    1. **`DEEP_SESSION_IV_CRUSH` 0DTE all-day responsive override:** Removed the `>= 13:00 IST` restriction on `OPTION_RESPONSIVE_OVERRIDE` for 0DTE contracts and required `resp_5m.signed_d_spot >= 5.0` pts alongside `strong_response`, `not fake_single_side_flip`, and non-negative 1m option price change. Non-0DTE `DEEP_SESSION_IV_CRUSH` remains non-overridable.
+    2. **`OPTION_EXCESS_BLEED_ON_PULLBACK` rebounding 1m IV guard + 0DTE threshold alignment:** Skipped veto when `d1_iv >= +0.20`; aligned `EXPIRY_CONFIG.iv_gate_pullback_excess_bleed_pts` from `-1.75` to `-2.0` in `config_profiles.py`.
+    3. **`ACUTE_IV_CRUSH` mild-branch confirmation:** Preserved the hard crash branch (`d1_iv <= -0.45`); skipped the mild branch (`d3_iv <= -0.30 and d1_iv <= -0.15`) when `tr15_iv > 0` and `resp_5m.excess_d_ltp >= 0` (triggering the existing two-pass Pillar 2 re-eval when cleared).
+    4. **`FAKE_SINGLE_SIDE_IV_FLIP` weak-flip cap:** Restricted `fake_skew_bar` to `0.0 < d1_iv < 0.50` so strong directional 1m IV surges (`>= +0.50`) pass as `IV_SUDDEN_REBOUND_OVERRIDE` while weak single-side flips still veto.
+    5. **`OPTION_LOW_DELTA_CAPTURE` rising-15m-IV exemption:** Skipped both `OPTION_LOW_DELTA_CAPTURE` branches when `tr15_iv >= +0.50`.
+  - **10-day audit (self-hosted Supabase + DhanHQ v2 1m candles, `2026-12-15`–`2026-12-29`, `71` evaluations):** Rescued `6W / 0L` (`100.0%` WR, `+161.0` spot pts; `+60.25` opt pts on `2026-12-29` alone); remaining blocked `3W / 17L` (`15.0%` WR, saving `+231.5` spot pts vs `+70.5` previously); allowed portfolio shifts from `21W / 24L` (`-2.36` spot pts) to `27W / 24L` (`+158.64` spot pts).
+  - **Tests:** Updated and expanded `tests/unit/test_iv_option_gate.py` (`TestTask20261229bFalseBlockFixes`, `49 passed`).
+
 - **Remove One-Trade-Per-EMA-Leg Restriction from `TrendContinuationDetector` (`TASK-20261229`):**
   - Removed `continuation_one_trade_per_leg` from `config_profiles.py` (`TuningConfig`), applying to both `EXPIRY_CONFIG` and `NON_EXPIRY_CONFIG` profiles.
   - Removed `_leg_traded_bull`, `_leg_traded_bear`, `release_leg_lock()`, the Gate 5a entry block, leg-lock assignment/reset logic, and the `"one_trade_per_leg"` telemetry key from `detectors/continuation.py`.
