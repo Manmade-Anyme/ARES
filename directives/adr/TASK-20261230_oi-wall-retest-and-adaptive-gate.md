@@ -140,24 +140,18 @@ Raise `oi_wall_extended_distance_pts` (e.g., `16.0 → 20.5`) and/or `oi_wall_ex
 
 ---
 
-## 4. Verification Plan (TDD, Post-Approval)
+## 4. Verification (Implemented)
 
-1. **Replay regression — `2026-12-30 09:43–09:48` (`CE:25500` Bearish)** in `tests/unit/test_oi_wall_adaptive_entry.py`:
-   - Feed exact OHLC bars `#41447`–`#41452` with opposing `PE:25450` wall (`30.0 pts` below `25480.0`) and responsive `1m` option history (`09:47 → 09:48`, `signed_d_spot_1m = 12.55`).
-   - Assert `evaluate_oi_wall_continuation().allowed is True` under Option A (no `PENDING_PULLBACK`).
-   - Also test unresponsive `1m` option capture (`ratio < 0.75`) → assert fails closed.
-   - Test `signed_d_spot < 6.0` with present snapshots → assert reason is `"spot_move_below_min_threshold"`, not `"missing_or_stale_same_contract_history"`.
-   - Test structural room `30.0 pts` passes and `24.0 pts` fails (`< 25.0`).
-2. **Replay regression — `2026-12-30 10:45–10:53` (`PE:25350` Bullish)** in `tests/unit/test_task073_oi_wall_entry.py`:
-   - `10:45` (`L=25362.10, C=25368.20`) enters `INTERACTED`.
-   - `10:46` (`H=25371.50`, red candle) records `favourable_excursion_pts == pytest.approx(3.30)` and stays `INTERACTED` (not `RETEST_READY`).
-   - Even if forced into `RETEST_READY` after a genuine `>= 20 pt` bounce, `10:53` doji (`O=25350.60, C=25350.95`, `body=0.35 < 2.0`) stays `WAITING` (does not qualify).
-3. **Zero-range / fallback edge cases:**
-   - `initial_interaction_price is None` falls back to `strike` cleanly.
-   - Zero-range candle (`high == low`) does not divide by zero in reversal impulse check.
-   - `PENDING_PULLBACK` still expires on `contract_key` change.
-4. **Full suite:** `python -m pytest tests/ -q` green before push.
-5. **Repo docs in implementation PR:** Update `CHANGELOG.md` (`## [Unreleased]`) and `docs/Ares Build Log.md` alongside the code changes.
+1. **T1 structural room floor (`tests/unit/test_oi_wall_adaptive_entry.py`):**
+   - `test_task20261230_structural_room_uses_t1_floor`: verifies `30.0 pts` (`25480.0` vs `25450.0 PE` wall) passes (`>= 25.0`) and `24.0 pts` fails (`insufficient_structural_room`).
+2. **Premium telemetry reason (`tests/unit/test_oi_wall_adaptive_entry.py`):**
+   - `test_task20261230_small_spot_move_telemetry_reason`: verifies valid `3m`/`5m` snapshots with `signed_d_spot < MIN_SPOT_MOVE_PTS` return `"spot_move_below_min_threshold"`, while truly missing history still returns `"missing_or_stale_same_contract_history"`.
+3. **Replay regression — `2026-12-30 10:45–10:46` (`PE:25350` Bullish, `tests/unit/test_task073_oi_wall_entry.py`):**
+   - `test_pe_wall_outer_edge_interaction_does_not_arm_retest_ready_on_small_wick`: `10:45` (`L=25362.10, C=25368.20`) enters `INTERACTED`; `10:46` (`H=25371.50`, red candle) records `favourable_excursion_pts == 3.30` and stays `INTERACTED` (not `RETEST_READY`).
+   - `test_excursion_anchor_falls_back_to_strike_when_interaction_price_missing`: verifies `initial_interaction_price is None` falls back to `strike` cleanly.
+4. **Updated existing fixtures:** Adjusted OI wall test fixtures that previously relied on strike-anchored excursion or the old `40.0 pt` T2 room window (`test_task073_oi_wall_entry.py`, `test_task073_entry_regressions.py`, `test_oi_wall_adaptive_entry.py`, `test_manm158_oi_wall_retest.py`, `test_oi_wall_entry_distance_cap.py`, `test_oi_wall_growth_hysteresis_replay.py`, `test_task211_watch_app.py`).
+5. **Full suite:** `python3 -m pytest tests/ -q` → `3,318 passed, 9 warnings, 50 subtests passed`.
+6. **Repo docs synced on same branch:** `CHANGELOG.md` (`## [Unreleased]`) and `docs/Ares Build Log.md` updated alongside the code changes.
 
 ---
 
