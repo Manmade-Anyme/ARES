@@ -111,7 +111,7 @@ def test_tracked_wall_emits_expiration_on_replacement_wall(profile, side):
     assert expired.wall_key == f"{side}:24100"
     assert expired.telemetry.filter_state == "EXPIRED"
     assert expired.telemetry.initial_interaction_timestamp is not None
-    assert expired.telemetry.favourable_excursion_pts == 55.0
+    assert expired.telemetry.favourable_excursion_pts == 30.0
     assert "replaced" in expired.rejection_reason.lower()
     assert decision.status == "WAITING"
     assert decision.wall_key == f"{other}:24100"

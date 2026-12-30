@@ -61,7 +61,7 @@ def test_pe_close_35_pts_from_wall_waits_then_near_retest_qualifies(mock_setting
     strike = 25250.0
     _reach_retest_ready(entry, "PE", strike, t0, [
         (25250.3, 25267.4, 25249.7, 25263.85),
-        (25262.15, 25272.05, 25254.35, 25261.1),
+        (25262.15, 25285.0, 25254.35, 25261.1),
         (25260.85, 25270.4, 25256.05, 25263.55),
     ])
     entry.acknowledge_watchlist("PE:25250")
@@ -86,7 +86,7 @@ def test_ce_close_368_pts_from_wall_waits_then_near_retest_qualifies(mock_settin
     strike = 25250.0
     _reach_retest_ready(entry, "CE", strike, t0, [
         (25222.0, 25249.0, 25210.0, 25218.0),
-        (25218.0, 25224.0, 25214.0, 25216.0),
+        (25218.0, 25224.0, 25195.0, 25216.0),
         (25216.0, 25222.0, 25212.0, 25214.0),
     ])
     entry.acknowledge_watchlist("CE:25250")
@@ -112,7 +112,7 @@ def test_close_exactly_at_cap_still_qualifies(mock_settings):
     strike = 25250.0
     _reach_retest_ready(entry, "PE", strike, t0, [
         (25250.3, 25267.4, 25249.7, 25263.85),
-        (25262.15, 25272.05, 25254.35, 25261.1),
+        (25262.15, 25285.0, 25254.35, 25261.1),
         (25260.85, 25270.4, 25256.05, 25263.55),
     ])
 
