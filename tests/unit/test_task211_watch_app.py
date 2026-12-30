@@ -530,14 +530,14 @@ def test_first_ready_snapshot_contains_actual_filter_excursion_and_interaction()
     entry = OIWallEntryFilter()
     detector_bias = bias(persistence=2)
     entry.update(detector_bias, candle(low=24065), [])
-    entry.update(bias(minutes=1), candle(1, close=24075, high=24085, low=24070), [])
+    entry.update(bias(minutes=1), candle(1, close=24075, high=24085, low=24045), [])
     snapshot = entry.latest_watch_observation
     assert snapshot.bias.initial_interaction_timestamp == T0
     assert snapshot.bias.initial_interaction_price == 24075
     assert snapshot.bias.favourable_excursion_pts == 30
     assert detector_bias.initial_interaction_timestamp is None
     assert detector_bias.favourable_excursion_pts == 0
-    entry.update(bias(minutes=2), candle(2, close=24045, high=24072, low=24040), [])
+    entry.update(bias(minutes=2), candle(2, close=24045, high=24072, low=24015), [])
     assert entry.favourable_excursion_pts == 60
     assert entry.latest_watch_observation is snapshot
     assert snapshot.bias.favourable_excursion_pts == 30

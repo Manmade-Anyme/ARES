@@ -97,7 +97,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         bias2 = self._make_ce_bias(persistence=2)
         self.filter.update(bias=bias2, candle=candle2, levels=[])
         self.assertEqual(self.filter.state, "INTERACTED")
-        self.assertAlmostEqual(self.filter.favourable_excursion_pts, 50.0)  # 24100 - 24050 = 50.0
+        self.assertAlmostEqual(self.filter.favourable_excursion_pts, 25.0)  # 24075 - 24050 = 25.0 (interaction-anchored)
 
         # 3. Snapshot 3: Persistence reaches 3, excursion (50 >= 12) -> transitions to RETEST_READY and emits watchlist alert
         t2 = self.t0 + timedelta(minutes=2)
@@ -205,7 +205,7 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.filter.update(bias=self._make_ce_bias(persistence=1), candle=interaction, levels=[])
 
         arm_time = self.t0 + timedelta(minutes=1)
-        arm_candle = OHLCVCandle(timestamp=arm_time, open=24075.0, high=24085.0, low=24070.0, close=24080.0, volume=1000)
+        arm_candle = OHLCVCandle(timestamp=arm_time, open=24075.0, high=24085.0, low=24055.0, close=24080.0, volume=1000)
         self.filter.update(bias=self._make_ce_bias(persistence=3), candle=arm_candle, levels=[])
 
         retest_time = self.t0 + timedelta(minutes=2)
@@ -637,6 +637,39 @@ class TestOIWallEntryFilter(unittest.TestCase):
         self.assertEqual(dec.status, "EXPIRED")
         self.assertIsNotNone(flt.latest_expired_decision)
         self.assertEqual(flt.latest_expired_decision.wall_key, "PE:25900")
+
+    def test_pe_wall_outer_edge_interaction_does_not_arm_retest_ready_on_small_wick(self):
+        """Regression for 2026-12-30 10:45-10:46 PE:25350 (#0595)."""
+        t0 = datetime(2026, 12, 30, 10, 45)
+        c_interact = OHLCVCandle(
+            timestamp=t0, open=25365.30, high=25371.10, low=25362.10, close=25368.20, volume=697886,
+        )
+        d0 = self.filter.update(bias=self._make_pe_bias(strike=25350.0, persistence=5), candle=c_interact, levels=[])
+        self.assertEqual(d0.status, "WAITING")
+        self.assertEqual(self.filter.state, "INTERACTED")
+        self.assertAlmostEqual(self.filter.initial_interaction_price, 25368.20)
+
+        # Next bar only ticks +3.30 pts above initial_interaction_price (25371.50 - 25368.20 = 3.30 < 20.0)
+        c_next = OHLCVCandle(
+            timestamp=t0 + timedelta(minutes=1), open=25368.20, high=25371.50, low=25360.05, close=25362.90, volume=659728,
+        )
+        d1 = self.filter.update(bias=self._make_pe_bias(strike=25350.0, persistence=6), candle=c_next, levels=[])
+        self.assertEqual(d1.status, "WAITING")
+        self.assertEqual(self.filter.state, "INTERACTED")
+        self.assertAlmostEqual(self.filter.favourable_excursion_pts, 3.30)
+
+    def test_excursion_anchor_falls_back_to_strike_when_interaction_price_missing(self):
+        t0 = datetime(2026, 12, 30, 10, 45)
+        self.filter.current_wall_key = "PE:25350"
+        self.filter.state = "INTERACTED"
+        self.filter.initial_interaction_timestamp = t0
+        self.filter.initial_interaction_price = None
+        c_next = OHLCVCandle(
+            timestamp=t0 + timedelta(minutes=1), open=25360.0, high=25372.0, low=25355.0, close=25368.0, volume=1000,
+        )
+        self.filter.update(bias=self._make_pe_bias(strike=25350.0, persistence=3), candle=c_next, levels=[])
+        self.assertAlmostEqual(self.filter.favourable_excursion_pts, 22.0)  # 25372.0 - 25350.0
+        self.assertEqual(self.filter.state, "RETEST_READY")
 
 
 if __name__ == "__main__":

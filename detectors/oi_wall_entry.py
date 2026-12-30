@@ -145,10 +145,12 @@ def _option_responsiveness_for_continuation(
 
     ts_norm = _normalize_ist_timestamp(timestamp)
     min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
+    saw_valid_snapshot = False
     for lookback in (3, 5):
         snap = tracker.sample_ago(key, ts_norm, lookback, tolerance_seconds=SAMPLE_TOLERANCE_SECONDS)
         if snap is None or snap.spot_from_chain is False or snap.ltp <= 0.0 or snap.spot <= 0.0:
             continue
+        saw_valid_snapshot = True
         signed_d_spot = (spot_val - snap.spot) * expected_sign
         if signed_d_spot < MIN_SPOT_MOVE_PTS:
             continue
@@ -163,6 +165,8 @@ def _option_responsiveness_for_continuation(
             return True, round(ratio, 3), "option_responsive"
         return False, round(ratio, 3), "option_low_capture_ratio"
 
+    if saw_valid_snapshot:
+        return False, None, "spot_move_below_min_threshold"
     return False, None, "missing_or_stale_same_contract_history"
 
 
@@ -176,7 +180,7 @@ def _structural_room_for_continuation(
     """Verify sufficient room before the nearest opposing structural level or OI wall."""
     per_type = getattr(config, "per_type_levels", None) or {}
     oiw_levels = per_type.get("OI_WALL_REJECTION")
-    min_room = float(getattr(oiw_levels, "target_2_fallback_pts", 40.0))
+    min_room = float(getattr(oiw_levels, "target_1_pts", 25.0))
     min_oi = float(getattr(config, "oi_wall_min_oi", 4_000_000))
     sign = 1.0 if direction == Direction.BULLISH else -1.0
     opposing_key = "pe_oi" if direction == Direction.BEARISH else "ce_oi"
@@ -949,9 +953,17 @@ class OIWallEntryFilter:
 
         too_far_reason = None
         if self.initial_interaction_timestamp is not None:
-            # Excursion must be measured on a later candle
+            # Excursion must be measured on a later candle from the interaction anchor
             if candle.timestamp > self.initial_interaction_timestamp:
-                current_excursion = (strike - candle.low) if is_bearish else (candle.high - strike)
+                anchor_price = (
+                    self.initial_interaction_price
+                    if self.initial_interaction_price is not None
+                    else strike
+                )
+                raw_excursion = (
+                    (anchor_price - candle.low) if is_bearish else (candle.high - anchor_price)
+                )
+                current_excursion = max(0.0, raw_excursion)
                 if current_excursion > self.favourable_excursion_pts:
                     self.favourable_excursion_pts = current_excursion
 
