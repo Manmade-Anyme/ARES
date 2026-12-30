@@ -1059,74 +1059,28 @@ def test_finding5_absolute_3min_deadline_enforced_with_missing_candles():
         assert f.pending_pullback is None
 
 
-def test_task20261230_ce25500_reversal_impulse_replay():
-    """Regression for 2026-12-30 09:43-09:48 CE:25500 bearish rejection."""
-    t_end = datetime(2026, 12, 30, 9, 48)
-    candles = [
-        _candle(t_end - timedelta(minutes=5), 25469.45, 25477.80, 25468.75, 25477.50),
-        _candle(t_end - timedelta(minutes=4), 25476.90, 25481.20, 25472.75, 25474.50),
-        _candle(t_end - timedelta(minutes=3), 25473.95, 25478.30, 25471.40, 25474.45),
-        _candle(t_end - timedelta(minutes=2), 25474.35, 25495.40, 25472.85, 25491.50),
-        _candle(t_end - timedelta(minutes=1), 25490.65, 25495.55, 25488.05, 25492.55),
-        _candle(t_end, 25492.75, 25496.30, 25479.70, 25480.00),
-    ]
-    tracker = ContractHistoryTracker()
-    # 3m and 5m spot were below 25480.0 (negative bearish d_spot); 1m spot dropped 12.55 pts
-    for mins, spot, pe_ltp in (
-        (5, 25477.50, 151.0),
-        (3, 25474.45, 152.0),
-        (1, 25492.55, 144.0),
-    ):
-        row = _chain_row(
-            25450, spot=spot, expiry="2027-01-05",
-            pe_ltp=pe_ltp, pe_delta=-0.50, pe_oi=4_806_620,
-        )
-        tracker.observe(t_end - timedelta(minutes=mins), spot, [row])
-    chain = [
+def test_task20261230_structural_room_uses_t1_floor():
+    """Regression for 2026-12-30: adjacent 50-pt strike OI wall leaves 30 pts (>= 25 T1 floor)."""
+    levels = [ResistanceLevel(price=25450.0, source="OI_WALL", strength=2)]
+    chain_ok = [
         _chain_row(25450, spot=25480.0, expiry="2027-01-05", pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620),
         _chain_row(25500, spot=25480.0, expiry="2027-01-05", pe_ltp=180.0, pe_delta=-0.65, ce_oi=8_920_080),
     ]
-    levels = [ResistanceLevel(price=25450.0, source="OI_WALL", strength=2)]  # 30.0 pts >= 25.0 T1 floor
-    res = evaluate_oi_wall_continuation(
-        direction=Direction.BEARISH,
-        candidate_spot=25480.0,
-        timestamp=t_end,
-        candles=candles,
-        full_chain=chain,
-        atm=_atm(25480.0, pe_ltp=150.0),
-        tracker=tracker,
-        levels=levels,
-        config=settings,
+    assert _structural_room_for_continuation(Direction.BEARISH, 25480.0, levels, chain_ok, settings) == (
+        True, 30.0, "sufficient_structural_room",
     )
-    assert res.allowed is True
-    assert res.momentum_ok is True
-    assert res.metrics["momentum_reason"] == "strong_reversal_impulse"
-    assert res.premium_ok is True
-    assert res.room_ok is True
 
-    # Unresponsive 1m option (capture ratio < 0.75) still fails closed.
-    chain_weak = [
-        _chain_row(25450, spot=25480.0, expiry="2027-01-05", pe_ltp=146.0, pe_delta=-0.50, pe_oi=4_806_620),
-        _chain_row(25500, spot=25480.0, expiry="2027-01-05", pe_ltp=180.0, pe_delta=-0.65, ce_oi=8_920_080),
+    chain_tight = [
+        _chain_row(25450, spot=25474.0, expiry="2027-01-05", pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620),
+        _chain_row(25500, spot=25474.0, expiry="2027-01-05", pe_ltp=180.0, pe_delta=-0.65, ce_oi=8_920_080),
     ]
-    res_weak = evaluate_oi_wall_continuation(
-        direction=Direction.BEARISH,
-        candidate_spot=25480.0,
-        timestamp=t_end,
-        candles=candles,
-        full_chain=chain_weak,
-        atm=_atm(25480.0, pe_ltp=146.0),
-        tracker=tracker,
-        levels=levels,
-        config=settings,
+    assert _structural_room_for_continuation(Direction.BEARISH, 25474.0, levels, chain_tight, settings) == (
+        False, 24.0, "insufficient_structural_room",
     )
-    assert res_weak.allowed is False
-    assert res_weak.premium_ok is False
-    assert res_weak.metrics["premium_reason"] == "option_low_capture_ratio"
 
 
-def test_task20261230_small_spot_move_telemetry_and_zero_range_guard():
-    """Valid snapshots with < MIN_SPOT_MOVE_PTS report spot_move_below_min_threshold; zero-range bar is safe."""
+def test_task20261230_small_spot_move_telemetry_reason():
+    """Valid 3m/5m snapshots with < MIN_SPOT_MOVE_PTS report spot_move_below_min_threshold; missing history stays distinct."""
     t_end = datetime(2026, 12, 30, 9, 48)
     candles = [
         _candle(t_end - timedelta(minutes=5), 25477.5, 25478.0, 25476.0, 25477.5),
@@ -1134,10 +1088,10 @@ def test_task20261230_small_spot_move_telemetry_and_zero_range_guard():
         _candle(t_end - timedelta(minutes=3), 25476.0, 25477.0, 25474.0, 25475.0),
         _candle(t_end - timedelta(minutes=2), 25475.0, 25482.0, 25474.0, 25481.0),
         _candle(t_end - timedelta(minutes=1), 25481.0, 25483.0, 25479.0, 25480.0),
-        _candle(t_end, 25480.0, 25480.0, 25480.0, 25480.0),  # zero range
+        _candle(t_end, 25480.0, 25480.0, 25480.0, 25480.0),
     ]
     tracker = ContractHistoryTracker()
-    for mins, spot in ((5, 25477.5), (3, 25475.0), (1, 25480.0)):
+    for mins, spot in ((5, 25477.5), (3, 25475.0)):
         row = _chain_row(
             25450, spot=spot, expiry="2027-01-05",
             pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620,
@@ -1161,3 +1115,17 @@ def test_task20261230_small_spot_move_telemetry_and_zero_range_guard():
     assert res.allowed is False
     assert res.momentum_ok is False
     assert res.metrics["premium_reason"] == "spot_move_below_min_threshold"
+
+    # Truly missing history still reports missing_or_stale_same_contract_history.
+    res_missing = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25480.0,
+        timestamp=t_end,
+        candles=candles,
+        full_chain=chain,
+        atm=_atm(25480.0, pe_ltp=150.0),
+        tracker=ContractHistoryTracker(),
+        levels=levels,
+        config=settings,
+    )
+    assert res_missing.metrics["premium_reason"] == "missing_or_stale_same_contract_history"

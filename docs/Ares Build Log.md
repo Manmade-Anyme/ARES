@@ -2,15 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
-## 2026-12-30 · Fix OI Wall Excursion Anchor & Adaptive Continuation False-Blocks (`TASK-20261230`)
+## 2026-12-30 · Fix OI Wall Excursion Anchor, Structural Room Floor & Premium Telemetry (`TASK-20261230`)
 
-Investigated two live `2026-12-30` `OI_WALL_REJECTION` defects in self-hosted `supabase-db` (`ml_collection` `#41447`–`#41454` and `#41505`–`#41518`). Implemented pure bug fixes only in `detectors/oi_wall_entry.py` (no new gates, no new config fields; `config_profiles.py` untouched; proposed `oi_wall_min_retest_body_pts` body gate dropped per user direction).
+Investigated two live `2026-12-30` `OI_WALL_REJECTION` defects in self-hosted `supabase-db` (`ml_collection` `#41447`–`#41454` and `#41505`–`#41518`). Implemented the 3 pure bug fixes only in `detectors/oi_wall_entry.py` (no new gates, no new logic, no new config fields; `config_profiles.py` untouched; proposed `oi_wall_min_retest_body_pts` body gate, single-bar reversal impulse fallback, and `1m` option lookback dropped per user direction).
 - **Bug fixes applied (`detectors/oi_wall_entry.py`):**
   1. Anchored `current_excursion` to `self.initial_interaction_price` (clamped `>= 0.0`, fallback to `strike` if `None`) instead of `strike` — fixes latent `TASK-073` loophole where `10:45–10:46 PE:25350` armed `RETEST_READY` on a `+3.30 pt` wick after interacting `+18.20 pts` from `25350` (December split: `23` true `>= 20 pt` bounces `+2.27 pts` avg vs `43` shallow `< 20 pt` bounces `-1.10 pts` avg).
   2. Changed `_structural_room_for_continuation()` `min_room` from `target_2_fallback_pts` (`40.0`) to `target_1_pts` (`25.0`) so adjacent `50.0 pt` strike walls do not auto-block extended rejections.
-  3. Added single-bar reversal impulse fallback in `_directional_efficiency_and_move()` using existing `oi_wall_extended_body_pts` (`signed_body >= ext_body` and `signed_body / range >= 0.65`) to fix the reversal-vs-momentum paradox (`2026-12-30 09:48 CE:25500`: `body=12.75`, `range=16.60`, `ratio=0.7681`).
-  4. Extended `_option_responsiveness_for_continuation()` lookbacks from `(3, 5)` to `(3, 5, 1)` and distinguished `"spot_move_below_min_threshold"` from `"missing_or_stale_same_contract_history"`.
-- **Preserved unchanged:** `PENDING_PULLBACK` contract-change expiry guard and all fail-closed option responsiveness / forward OI coverage checks.
+  3. Kept `_option_responsiveness_for_continuation()` lookbacks `(3, 5)` unchanged and distinguished `"spot_move_below_min_threshold"` from `"missing_or_stale_same_contract_history"`.
+- **Preserved unchanged:** `_directional_efficiency_and_move()`, `lookback=(3, 5)`, `PENDING_PULLBACK` contract-change expiry guard, and all fail-closed option responsiveness / forward OI coverage checks.
 - **Docs & PR:** Updated Problem Brief and ADR on branch `feature/TASK-20261230-oi-wall-retest-and-adaptive-gate-fixes` (PR #279 targeting `staging`).
 
 ## 2026-12-29 · Fix 5 IV & Option Responsiveness Gate False-Block Blind Spots (`TASK-20261229b`)

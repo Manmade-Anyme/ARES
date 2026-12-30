@@ -84,8 +84,9 @@ min_room = float(getattr(oiw_levels, "target_1_pts", 25.0))
 
 ---
 
-### Decision 4 — Single-Bar Reversal Impulse Relaxation (`IMPLEMENTED` — Option A)
-**Status:** Implemented as a bug-fix relaxation of the overly strict 3m/5m continuation check using **only** the existing `oi_wall_extended_body_pts` config field (no new config knobs or gates). Option B was not selected.
+### Decision 4 — Single-Bar Reversal Impulse & `1m` Lookback (`DROPPED`)
+**Status:** **Explicitly dropped / reverted** per human direction (*"please dont make changes which will change the dynamics. lets fix the bug only."*).
+Both `_directional_efficiency_and_move` and the `(3, 5)` lookback tuple in `_option_responsiveness_for_continuation` remain identical to `origin/staging`. Option B was not selected.
 
 #### **Option A (Recommended) — Single-Bar Reversal Impulse Fallback + `1m` Option Responsiveness**
 Keep the existing 3m/5m continuation check intact, and allow a **single-bar reversal impulse** fallback when the multi-bar check fails:
@@ -132,8 +133,8 @@ Raise `oi_wall_extended_distance_pts` (e.g., `16.0 → 20.5`) and/or `oi_wall_ex
 | :--- | :--- | :--- |
 | `detectors/oi_wall_entry.py` | `OIWallEntryFilter.update` | Measure `current_excursion` from `initial_interaction_price` (clamped `>= 0.0`, fallback `strike` if `None`). No body gate added. |
 | `detectors/oi_wall_entry.py` | `_structural_room_for_continuation` | `min_room` uses `target_1_pts` (`25.0`) instead of `target_2_fallback_pts` (`40.0`). |
-| `detectors/oi_wall_entry.py` | `_directional_efficiency_and_move` | Add single-bar reversal impulse fallback (`signed_body >= ext_body` and `signed_body / range >= 0.65`) using existing `oi_wall_extended_body_pts`. |
-| `detectors/oi_wall_entry.py` | `_option_responsiveness_for_continuation` | Try lookbacks `(3, 5, 1)`; return `"spot_move_below_min_threshold"` when valid snapshots exist but `signed_d_spot < MIN_SPOT_MOVE_PTS`. |
+| `detectors/oi_wall_entry.py` | `_directional_efficiency_and_move` | **Unchanged** (reversal impulse fallback dropped). |
+| `detectors/oi_wall_entry.py` | `_option_responsiveness_for_continuation` | Keep lookbacks `(3, 5)` **unchanged**; return `"spot_move_below_min_threshold"` when valid snapshots exist but `signed_d_spot < MIN_SPOT_MOVE_PTS`. |
 | `detectors/oi_wall_entry.py` | `PENDING_PULLBACK` contract check | Intentionally unchanged (fail-closed). |
 | `config_profiles.py` | — | **Untouched** (no new config fields or gates). |
 
@@ -164,6 +165,6 @@ Raise `oi_wall_extended_distance_pts` (e.g., `16.0 → 20.5`) and/or `oi_wall_ex
 - [x] **Decision 1** implemented (interaction-anchored excursion)
 - [x] **Decision 2** dropped per human direction (no new body gate / no `config_profiles.py` changes)
 - [x] **Decision 3** implemented (`target_1_pts = 25.0` structural room floor)
-- [x] **Decision 4** implemented (**Option A** single-bar reversal impulse + `1m` option responsiveness)
+- [x] **Decision 4** dropped per human direction (single-bar reversal impulse & `1m` lookback reverted to preserve existing dynamics)
 - [x] **Decision 5** implemented (`"spot_move_below_min_threshold"` telemetry label)
 - [x] **Decision 6** preserved (`PENDING_PULLBACK` contract-change guard unchanged)

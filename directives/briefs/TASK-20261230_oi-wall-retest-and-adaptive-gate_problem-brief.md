@@ -77,7 +77,7 @@ Two distinct `OI_WALL_REJECTION` defects surfaced on 2026-12-30:
 4. **Equal Test Distance and Excursion Distance (`LOGIC`):** With `oi_wall_test_distance = 20.0` and `oi_wall_min_excursion_pts = 20.0` (both `15.0` on expiry) and strike-anchored excursion, a candle can satisfy both "tested the wall" and "excursed away from the wall" simultaneously without moving away from the interaction point.
 
 ## Clarifying Questions (Resolved)
-1. **Adaptive gate scope:** Pure bug-fix relaxation applied (no new gate/config field) — added single-bar reversal impulse fallback using existing `oi_wall_extended_body_pts` (`body / range >= 0.65`), `1m` option responsiveness lookback, and `target_1_pts = 25.0` structural room floor.
+1. **Adaptive gate scope:** **Pure bug fixes only** — fixed the `target_1_pts = 25.0` structural room floor (was `40.0` T2 fallback against Nifty's `50.0 pt` strike grid). Proposed single-bar reversal impulse (`body/range >= 0.65`) and `1m` option lookback were **dropped** per human direction to avoid adding new logic or changing strategy dynamics.
 2. **Retest body floor (`oi_wall_min_retest_body_pts`):** **Dropped** per human direction (no new gates). Fixing the interaction-anchored excursion already prevents `10:46` from arming `RETEST_READY` on `#0595`.
 3. **Telemetry label:** Fixed `"spot_move_below_min_threshold"` vs `"missing_or_stale_same_contract_history"`.
 
