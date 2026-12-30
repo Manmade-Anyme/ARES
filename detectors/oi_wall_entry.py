@@ -80,6 +80,7 @@ def _directional_efficiency_and_move(
     candles: Sequence[OHLCVCandle],
     direction: Direction,
     er_window: int,
+    ext_body: Optional[float] = None,
 ) -> Tuple[bool, Optional[float], Optional[float], str]:
     """Reuse Kaufman-style efficiency ratio signed in trade direction over completed 1m bars."""
     sign = 1.0 if direction == Direction.BULLISH else -1.0
@@ -106,6 +107,23 @@ def _directional_efficiency_and_move(
     if move_3m is None:
         return False, round(signed_er, 4), None, "insufficient_3m_history"
     if signed_er < min_er or move_3m <= 0.0:
+        # Allow a decisive single-bar reversal impulse off the wall when the
+        # required prior approach into the wall skews the 3m/5m window.
+        min_ext_body = (
+            float(ext_body)
+            if ext_body is not None
+            else float(getattr(settings, "oi_wall_extended_body_pts", 8.0))
+        )
+        last = candles[-1]
+        candle_range = float(last.high) - float(last.low)
+        signed_body = (float(last.close) - float(last.open)) * sign
+        if (
+            isfinite(candle_range)
+            and candle_range > 0.0
+            and signed_body >= min_ext_body
+            and (signed_body / candle_range) >= 0.65
+        ):
+            return True, round(signed_er, 4), round(move_3m, 2), "strong_reversal_impulse"
         return False, round(signed_er, 4), round(move_3m, 2), "weak_directional_momentum"
     return True, round(signed_er, 4), round(move_3m, 2), "strong_directional_momentum"
 
@@ -145,10 +163,12 @@ def _option_responsiveness_for_continuation(
 
     ts_norm = _normalize_ist_timestamp(timestamp)
     min_exp = float(getattr(config, "iv_gate_min_expected_d_ltp", 2.0))
-    for lookback in (3, 5):
+    saw_valid_snapshot = False
+    for lookback in (3, 5, 1):
         snap = tracker.sample_ago(key, ts_norm, lookback, tolerance_seconds=SAMPLE_TOLERANCE_SECONDS)
         if snap is None or snap.spot_from_chain is False or snap.ltp <= 0.0 or snap.spot <= 0.0:
             continue
+        saw_valid_snapshot = True
         signed_d_spot = (spot_val - snap.spot) * expected_sign
         if signed_d_spot < MIN_SPOT_MOVE_PTS:
             continue
@@ -163,6 +183,8 @@ def _option_responsiveness_for_continuation(
             return True, round(ratio, 3), "option_responsive"
         return False, round(ratio, 3), "option_low_capture_ratio"
 
+    if saw_valid_snapshot:
+        return False, None, "spot_move_below_min_threshold"
     return False, None, "missing_or_stale_same_contract_history"
 
 
@@ -176,7 +198,7 @@ def _structural_room_for_continuation(
     """Verify sufficient room before the nearest opposing structural level or OI wall."""
     per_type = getattr(config, "per_type_levels", None) or {}
     oiw_levels = per_type.get("OI_WALL_REJECTION")
-    min_room = float(getattr(oiw_levels, "target_2_fallback_pts", 40.0))
+    min_room = float(getattr(oiw_levels, "target_1_pts", 25.0))
     min_oi = float(getattr(config, "oi_wall_min_oi", 4_000_000))
     sign = 1.0 if direction == Direction.BULLISH else -1.0
     opposing_key = "pe_oi" if direction == Direction.BEARISH else "ce_oi"
@@ -245,8 +267,9 @@ def evaluate_oi_wall_continuation(
     """Require momentum, same-contract premium responsiveness, and structural room."""
     cfg = config if config is not None else settings
     er_window = int(getattr(cfg, "oi_wall_continuation_er_window", 5))
+    ext_body = float(getattr(cfg, "oi_wall_extended_body_pts", 8.0))
     mom_ok, signed_er, move_3m, mom_reason = _directional_efficiency_and_move(
-        candles, direction, er_window
+        candles, direction, er_window, ext_body=ext_body
     )
     prem_ok, capture_ratio, prem_reason = _option_responsiveness_for_continuation(
         direction, candidate_spot, timestamp, full_chain, atm, tracker, cfg
@@ -949,9 +972,17 @@ class OIWallEntryFilter:
 
         too_far_reason = None
         if self.initial_interaction_timestamp is not None:
-            # Excursion must be measured on a later candle
+            # Excursion must be measured on a later candle from the interaction anchor
             if candle.timestamp > self.initial_interaction_timestamp:
-                current_excursion = (strike - candle.low) if is_bearish else (candle.high - strike)
+                anchor_price = (
+                    self.initial_interaction_price
+                    if self.initial_interaction_price is not None
+                    else strike
+                )
+                raw_excursion = (
+                    (anchor_price - candle.low) if is_bearish else (candle.high - anchor_price)
+                )
+                current_excursion = max(0.0, raw_excursion)
                 if current_excursion > self.favourable_excursion_pts:
                     self.favourable_excursion_pts = current_excursion
 

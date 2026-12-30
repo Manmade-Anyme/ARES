@@ -40,7 +40,7 @@ def test_september_28_falling_pe_retest_waits_then_wall_breach_expires():
     candles = [
         (22974.85, 22974.85, 22946.20, 22957.35),
         (22966.65, 22970.80, 22963.95, 22967.95),
-        (22970.40, 22977.45, 22966.00, 22966.20),
+        (22970.40, 22988.00, 22966.00, 22966.20),
     ]
     for minute, prices in enumerate(candles):
         update(entry_filter, "PE", strike, t0 + timedelta(minutes=minute), minute + 1, prices)
@@ -64,7 +64,7 @@ def test_pe_retest_can_qualify_on_later_bullish_candle():
     strike = 22950.0
     update(entry_filter, "PE", strike, t0, 2, (22966.65, 22970.80, 22963.95, 22967.95))
     update(entry_filter, "PE", strike, t0 + timedelta(minutes=1), 3,
-           (22970.40, 22977.45, 22966.00, 22966.20))
+           (22970.40, 22988.00, 22966.00, 22966.20))
     contrary = update(entry_filter, "PE", strike, t0 + timedelta(minutes=2), 4,
                       (22966.85, 22967.85, 22953.05, 22954.10))
     assert (contrary.status, entry_filter.state) == ("WAITING", "RETEST_READY")

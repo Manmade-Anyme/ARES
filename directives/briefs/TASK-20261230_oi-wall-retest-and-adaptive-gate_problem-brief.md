@@ -1,6 +1,6 @@
 # Problem Brief — TASK-20261230
 **Date:** 2026-12-30
-**Status:** draft (awaiting human review in PR)
+**Status:** approved (pure bug-fix scope — no new gates, no new config fields)
 **Scope:** `OI_WALL_REJECTION` secondary retest state machine & adaptive extended-entry gate (`detectors/oi_wall_entry.py`, `config_profiles.py`, `engine.py`)
 
 ## Problem Statement (Original)
@@ -76,10 +76,10 @@ Two distinct `OI_WALL_REJECTION` defects surfaced on 2026-12-30:
 3. **Misleading Telemetry String (`OBSERVABILITY`):** `_option_responsiveness_for_continuation()` returns `"missing_or_stale_same_contract_history"` even when valid history exists and was skipped solely because `signed_d_spot < MIN_SPOT_MOVE_PTS`.
 4. **Equal Test Distance and Excursion Distance (`LOGIC`):** With `oi_wall_test_distance = 20.0` and `oi_wall_min_excursion_pts = 20.0` (both `15.0` on expiry) and strike-anchored excursion, a candle can satisfy both "tested the wall" and "excursed away from the wall" simultaneously without moving away from the interaction point.
 
-## Clarifying Questions (max 3)
-1. For **Incident 1 (adaptive extended-entry gate)**, do you prefer **Option A** (add a single-bar reversal impulse path `body / range >= 0.65` + `1m` option responsiveness lookback + `25 pt` T1 room gate) or **Option B** (raise `oi_wall_extended_distance_pts` / `oi_wall_extended_body_pts` so normal `<= 20 pt` retests skip `PENDING_PULLBACK`)?
-2. For **Incident 2 (retest body floor)**, is `oi_wall_min_retest_body_pts = 2.0` (`1.5` on expiry) acceptable, or would you prefer to also allow strong pin-bar wicks (small body + long rejection wick) off the wall?
-3. Should we check historical `options_snapshots` for `2026-12-30 09:47–09:48` and verify `1m` option capture ratio before locking the Option A `lookback=1` threshold?
+## Clarifying Questions (Resolved)
+1. **Adaptive gate scope:** Pure bug-fix relaxation applied (no new gate/config field) — added single-bar reversal impulse fallback using existing `oi_wall_extended_body_pts` (`body / range >= 0.65`), `1m` option responsiveness lookback, and `target_1_pts = 25.0` structural room floor.
+2. **Retest body floor (`oi_wall_min_retest_body_pts`):** **Dropped** per human direction (no new gates). Fixing the interaction-anchored excursion already prevents `10:46` from arming `RETEST_READY` on `#0595`.
+3. **Telemetry label:** Fixed `"spot_move_below_min_threshold"` vs `"missing_or_stale_same_contract_history"`.
 
 ## Recommended Next Step
-Review and approve the companion ADR ([`directives/adr/TASK-20261230_oi-wall-retest-and-adaptive-gate.md`](../adr/TASK-20261230_oi-wall-retest-and-adaptive-gate.md)) in this PR, confirm Decision 4 (**Option A** vs **Option B**) and Decision 2 (`oi_wall_min_retest_body_pts`), then proceed to TDD implementation on a follow-up code commit on this branch (or a fresh implementation PR targeting `staging`).
+Complete verification and review on PR #279 targeting `staging` (companion ADR: [`directives/adr/TASK-20261230_oi-wall-retest-and-adaptive-gate.md`](../adr/TASK-20261230_oi-wall-retest-and-adaptive-gate.md)).

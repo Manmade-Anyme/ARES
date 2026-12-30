@@ -113,10 +113,10 @@ def _atm(spot, strike=25450, ce_ltp=100.0, pe_ltp=60.0, ce_iv=14.5, pe_iv=14.9):
 def _arm_to_retest_ready(f, side, strike, t0):
     if side == "CE":
         c0 = _candle(t0, strike - 5, strike - 1, strike - 20, strike - 10)
-        c1 = _candle(t0 + timedelta(minutes=1), strike - 10, strike - 8, strike - 25, strike - 20)
+        c1 = _candle(t0 + timedelta(minutes=1), strike - 10, strike - 8, strike - 30, strike - 20)
     else:
         c0 = _candle(t0, strike + 5, strike + 20, strike + 1, strike + 10)
-        c1 = _candle(t0 + timedelta(minutes=1), strike + 10, strike + 25, strike + 8, strike + 20)
+        c1 = _candle(t0 + timedelta(minutes=1), strike + 10, strike + 30, strike + 8, strike + 20)
     f.update(_bias(strike, side, t0, persistence=2), c0, [])
     f.update(_bias(strike, side, t0 + timedelta(minutes=1), persistence=3), c1, [])
     assert f.state == "RETEST_READY"
@@ -249,8 +249,8 @@ def test_continuation_strong_premium_insufficient_room_waits():
     t0 = datetime(2026, 12, 22, 10, 10)
     candles = _build_momentum_candles(t0 - timedelta(minutes=5), [25468, 25462, 25456, 25450, 25444, 25432])
     tracker, chain = _setup_tracker_and_chain(t0, spot_then=25456.0, spot_now=25432.0, ltp_then=48.0, ltp_now=60.0)
-    # Opposing support only 32 pts away (< 40.0 target_2_fallback_pts)
-    levels = [ResistanceLevel(price=25400.0, source="ROUND", strength=2)]
+    # Opposing support only 20 pts away (< 25.0 target_1_pts)
+    levels = [ResistanceLevel(price=25412.0, source="ROUND", strength=2)]
     res = evaluate_oi_wall_continuation(
         direction=Direction.BEARISH,
         candidate_spot=25432.0,
@@ -732,7 +732,7 @@ def test_engine_momentum_override_allows_immediate_extended_entry(shift, drift, 
         (0, 25448.0, 25449.0, 25440.0, 25446.0, 46.0),  # interaction (dist < 80, high >= 25430)
         (1, 25446.0, 25447.0, 25438.0, 25444.0, 47.0),  # persistence=2
         (2, 25444.0, 25445.0, 25420.0, 25442.0, 48.0),  # excursion=30>=20, persistence=3 -> RETEST_READY
-        (3, 25442.0, 25443.0, 25425.0, 25428.0, 55.0),  # close dist=22 > 20 -> stays RETEST_READY
+        (3, 25442.0, 25443.0, 25422.0, 25428.0, 55.0),  # close dist=22 > 20 -> stays RETEST_READY (low 25422 ensures >=20pt bounce when shifted)
         (4, 25436.0, 25437.0, 25427.0, 25429.0, 54.5),  # close dist=21 > 20 -> stays RETEST_READY
         (5, 25441.0, 25441.0, 25430.0, 25431.0, 60.0),  # extended retest: er5=0.71, m3=+11, cap=2.18, room=61
     ]
@@ -904,8 +904,8 @@ def test_finding2_wick_only_50pct_touch_does_not_qualify_bearish_and_bullish():
 
 
 @pytest.mark.parametrize("direction,spot,level,strike,side", [
-    (Direction.BEARISH, 25432, 25370, 25400, "pe_oi"),
-    (Direction.BULLISH, 25418, 25480, 25450, "ce_oi"),
+    (Direction.BEARISH, 25420, 25370, 25400, "pe_oi"),
+    (Direction.BULLISH, 25430, 25480, 25450, "ce_oi"),
 ])
 def test_missing_intermediate_strike_blocks_override(direction, spot, level, strike, side):
     levels = [ResistanceLevel(price=level, source="ROUND", strength=2)]
@@ -937,16 +937,18 @@ def test_finding3_incomplete_forward_structural_coverage_fails_closed():
     assert res_no_ahead.allowed is False
     assert res_no_ahead.room_ok is False
 
-    # Distant opposing level (25370, 62 pts ahead), BUT incomplete PE OI on an ahead strike within 40 pts -> fail closed!
-    row_incomplete = _chain_row(25400, spot=25432.0, expiry="2026-12-29", pe_oi=None)
+    # Distant opposing level (25370, 50 pts ahead), BUT incomplete PE OI on an ahead strike within 25 pts (25400) -> fail closed!
+    candles_bear_20 = _build_momentum_candles(t0 - timedelta(minutes=5), [25468, 25462, 25456, 25450, 25444, 25420])
+    tracker_bear_20, chain_bear_20 = _setup_tracker_and_chain(t0, spot_then=25456.0, spot_now=25420.0, ltp_then=48.0, ltp_now=66.0)
+    row_incomplete = _chain_row(25400, spot=25420.0, expiry="2026-12-29", pe_oi=None)
     res_inc_oi = evaluate_oi_wall_continuation(
         direction=Direction.BEARISH,
-        candidate_spot=25432.0,
+        candidate_spot=25420.0,
         timestamp=t0,
-        candles=candles_bear,
-        full_chain=chain_bear + [row_incomplete],
-        atm=_atm(25432.0, pe_ltp=60.0),
-        tracker=tracker_bear,
+        candles=candles_bear_20,
+        full_chain=chain_bear_20 + [row_incomplete],
+        atm=_atm(25420.0, pe_ltp=66.0),
+        tracker=tracker_bear_20,
         levels=[ResistanceLevel(price=25370.0, source="PDL", strength=3)],
         config=settings,
     )
@@ -956,6 +958,7 @@ def test_finding3_incomplete_forward_structural_coverage_fails_closed():
     # Bullish symmetry: missing opposing CE levels ahead -> fail closed!
     candles_bull = _build_momentum_candles(t0 - timedelta(minutes=5), [25382, 25388, 25394, 25400, 25406, 25418])
     tracker_bull, chain_bull = _setup_tracker_and_chain(t0, opt_type="CE", spot_then=25394.0, spot_now=25418.0, ltp_then=48.0, ltp_now=60.0, delta=0.50)
+    chain_bull = [{**r, "ce_oi": 0} for r in chain_bull]
     res_bull_no_ahead = evaluate_oi_wall_continuation(
         direction=Direction.BULLISH,
         candidate_spot=25418.0,
@@ -1054,3 +1057,107 @@ def test_finding5_absolute_3min_deadline_enforced_with_missing_candles():
         assert d_late.status == "EXPIRED"
         assert "deadline" in (d_late.rejection_reason or "").lower()
         assert f.pending_pullback is None
+
+
+def test_task20261230_ce25500_reversal_impulse_replay():
+    """Regression for 2026-12-30 09:43-09:48 CE:25500 bearish rejection."""
+    t_end = datetime(2026, 12, 30, 9, 48)
+    candles = [
+        _candle(t_end - timedelta(minutes=5), 25469.45, 25477.80, 25468.75, 25477.50),
+        _candle(t_end - timedelta(minutes=4), 25476.90, 25481.20, 25472.75, 25474.50),
+        _candle(t_end - timedelta(minutes=3), 25473.95, 25478.30, 25471.40, 25474.45),
+        _candle(t_end - timedelta(minutes=2), 25474.35, 25495.40, 25472.85, 25491.50),
+        _candle(t_end - timedelta(minutes=1), 25490.65, 25495.55, 25488.05, 25492.55),
+        _candle(t_end, 25492.75, 25496.30, 25479.70, 25480.00),
+    ]
+    tracker = ContractHistoryTracker()
+    # 3m and 5m spot were below 25480.0 (negative bearish d_spot); 1m spot dropped 12.55 pts
+    for mins, spot, pe_ltp in (
+        (5, 25477.50, 151.0),
+        (3, 25474.45, 152.0),
+        (1, 25492.55, 144.0),
+    ):
+        row = _chain_row(
+            25450, spot=spot, expiry="2027-01-05",
+            pe_ltp=pe_ltp, pe_delta=-0.50, pe_oi=4_806_620,
+        )
+        tracker.observe(t_end - timedelta(minutes=mins), spot, [row])
+    chain = [
+        _chain_row(25450, spot=25480.0, expiry="2027-01-05", pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620),
+        _chain_row(25500, spot=25480.0, expiry="2027-01-05", pe_ltp=180.0, pe_delta=-0.65, ce_oi=8_920_080),
+    ]
+    levels = [ResistanceLevel(price=25450.0, source="OI_WALL", strength=2)]  # 30.0 pts >= 25.0 T1 floor
+    res = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25480.0,
+        timestamp=t_end,
+        candles=candles,
+        full_chain=chain,
+        atm=_atm(25480.0, pe_ltp=150.0),
+        tracker=tracker,
+        levels=levels,
+        config=settings,
+    )
+    assert res.allowed is True
+    assert res.momentum_ok is True
+    assert res.metrics["momentum_reason"] == "strong_reversal_impulse"
+    assert res.premium_ok is True
+    assert res.room_ok is True
+
+    # Unresponsive 1m option (capture ratio < 0.75) still fails closed.
+    chain_weak = [
+        _chain_row(25450, spot=25480.0, expiry="2027-01-05", pe_ltp=146.0, pe_delta=-0.50, pe_oi=4_806_620),
+        _chain_row(25500, spot=25480.0, expiry="2027-01-05", pe_ltp=180.0, pe_delta=-0.65, ce_oi=8_920_080),
+    ]
+    res_weak = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25480.0,
+        timestamp=t_end,
+        candles=candles,
+        full_chain=chain_weak,
+        atm=_atm(25480.0, pe_ltp=146.0),
+        tracker=tracker,
+        levels=levels,
+        config=settings,
+    )
+    assert res_weak.allowed is False
+    assert res_weak.premium_ok is False
+    assert res_weak.metrics["premium_reason"] == "option_low_capture_ratio"
+
+
+def test_task20261230_small_spot_move_telemetry_and_zero_range_guard():
+    """Valid snapshots with < MIN_SPOT_MOVE_PTS report spot_move_below_min_threshold; zero-range bar is safe."""
+    t_end = datetime(2026, 12, 30, 9, 48)
+    candles = [
+        _candle(t_end - timedelta(minutes=5), 25477.5, 25478.0, 25476.0, 25477.5),
+        _candle(t_end - timedelta(minutes=4), 25477.0, 25478.0, 25475.0, 25476.0),
+        _candle(t_end - timedelta(minutes=3), 25476.0, 25477.0, 25474.0, 25475.0),
+        _candle(t_end - timedelta(minutes=2), 25475.0, 25482.0, 25474.0, 25481.0),
+        _candle(t_end - timedelta(minutes=1), 25481.0, 25483.0, 25479.0, 25480.0),
+        _candle(t_end, 25480.0, 25480.0, 25480.0, 25480.0),  # zero range
+    ]
+    tracker = ContractHistoryTracker()
+    for mins, spot in ((5, 25477.5), (3, 25475.0), (1, 25480.0)):
+        row = _chain_row(
+            25450, spot=spot, expiry="2027-01-05",
+            pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620,
+        )
+        tracker.observe(t_end - timedelta(minutes=mins), spot, [row])
+    chain = [
+        _chain_row(25450, spot=25480.0, expiry="2027-01-05", pe_ltp=150.0, pe_delta=-0.50, pe_oi=4_806_620),
+    ]
+    levels = [ResistanceLevel(price=25450.0, source="OI_WALL", strength=2)]
+    res = evaluate_oi_wall_continuation(
+        direction=Direction.BEARISH,
+        candidate_spot=25480.0,
+        timestamp=t_end,
+        candles=candles,
+        full_chain=chain,
+        atm=_atm(25480.0, pe_ltp=150.0),
+        tracker=tracker,
+        levels=levels,
+        config=settings,
+    )
+    assert res.allowed is False
+    assert res.momentum_ok is False
+    assert res.metrics["premium_reason"] == "spot_move_below_min_threshold"

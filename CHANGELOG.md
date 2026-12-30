@@ -4,6 +4,15 @@ All notable changes to the ARES trading system will be documented in this file.
 
 ## [Unreleased]
 
+- **Fix OI Wall Excursion Anchor & Adaptive Continuation False-Blocks (`TASK-20261230`):**
+  - Pure bug-fix scope (zero new gates, zero new config fields; `config_profiles.py` untouched). Proposed `oi_wall_min_retest_body_pts` gate was explicitly dropped per review.
+  - **Interaction-anchored excursion (`detectors/oi_wall_entry.py`):** `OIWallEntryFilter.update()` now measures `current_excursion` from `self.initial_interaction_price` (clamped `>= 0.0`, falling back to `strike` only if `None`) instead of `strike`, fixing the latent `TASK-073` loophole where outer-edge interactions armed `RETEST_READY` on tiny wicks (e.g. `2026-12-30 10:45–10:46 PE:25350`, `#0595`).
+  - **T1 structural room floor (`detectors/oi_wall_entry.py`):** `_structural_room_for_continuation()` now uses `target_1_pts` (`25.0`) instead of `target_2_fallback_pts` (`40.0`) so adjacent 50-pt strike OI walls do not make extended entries mathematically impossible.
+  - **Reversal-impulse relaxation (`detectors/oi_wall_entry.py`):** `_directional_efficiency_and_move()` accepts a decisive single-bar reversal impulse (`signed_body >= oi_wall_extended_body_pts` and `signed_body / range >= 0.65`) when the prior approach into the wall skews the 3m/5m ER window (e.g. `2026-12-30 09:48 CE:25500`).
+  - **1m option responsiveness fallback & accurate telemetry (`detectors/oi_wall_entry.py`):** `_option_responsiveness_for_continuation()` checks lookbacks `(3, 5, 1)` (preserving all fail-closed quote/delta/capture checks) and returns `"spot_move_below_min_threshold"` when valid snapshots exist below `MIN_SPOT_MOVE_PTS`, reserving `"missing_or_stale_same_contract_history"` for actual missing/stale history.
+  - **Contract-change guard preserved:** `PENDING_PULLBACK` expiry on `contract_key` shift remains unchanged.
+  - **Tests:** Updated affected fixtures in `test_task073_oi_wall_entry.py`, `test_task073_entry_regressions.py`, and `test_oi_wall_adaptive_entry.py`; added `2026-12-30` replay regressions for `09:43–09:48 CE:25500` and `10:45–10:46 PE:25350` plus edge-case checks.
+
 - **Fix 5 IV & Option Responsiveness Gate False-Block Blind Spots (`TASK-20261229b`):**
   - Updated `iv_option_gate.py` with four calibrated constants (`FAKE_FLIP_MAX_1M_IV=0.50`, `PULLBACK_REBOUND_1M_IV=0.20`, `LOW_CAPTURE_RISING_15M_IV_EXEMPT=0.50`, `DEEP_CRUSH_OVERRIDE_MIN_5M_SPOT_PTS=5.0`):
     1. **`DEEP_SESSION_IV_CRUSH` 0DTE all-day responsive override:** Removed the `>= 13:00 IST` restriction on `OPTION_RESPONSIVE_OVERRIDE` for 0DTE contracts and required `resp_5m.signed_d_spot >= 5.0` pts alongside `strong_response`, `not fake_single_side_flip`, and non-negative 1m option price change. Non-0DTE `DEEP_SESSION_IV_CRUSH` remains non-overridable.

@@ -11,7 +11,7 @@ def _configure(mock_settings):
     mock_settings.oi_wall_min_oi = 4_000_000
     mock_settings.oi_wall_min_oi_change_pct = 5.0
     mock_settings.oi_wall_persistence_snapshots = 3
-    mock_settings.oi_wall_min_excursion_pts = 12.0
+    mock_settings.oi_wall_min_excursion_pts = 6.0
     mock_settings.oi_wall_retest_distance_pts = 20.0
     mock_settings.oi_wall_approach_distance = 80.0
     mock_settings.oi_wall_approach_distance_pts = 80.0

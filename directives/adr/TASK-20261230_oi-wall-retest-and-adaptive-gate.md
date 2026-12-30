@@ -1,7 +1,7 @@
 # ADR — TASK-20261230: OI Wall Retest Integrity & Adaptive Extended-Entry Gate Fixes
 
 **Date:** 2026-12-30
-**Status:** Proposed (awaiting human review in PR)
+**Status:** Implemented (Pure Bug Fixes Only — zero new gates, zero new config fields)
 **Related Problem Brief:** [`directives/briefs/TASK-20261230_oi-wall-retest-and-adaptive-gate_problem-brief.md`](../briefs/TASK-20261230_oi-wall-retest-and-adaptive-gate_problem-brief.md)
 **Supersedes / Amends:**
 - `TASK-073` (`59cb218c`, 2026-09-05) excursion anchor calculation in `detectors/oi_wall_entry.py`
@@ -58,26 +58,9 @@ if current_excursion > self.favourable_excursion_pts:
 
 ---
 
-### Decision 2 — Minimum Retest Rejection Body (`config_profiles.py`, `detectors/oi_wall_entry.py`)
-**Change:** Add `oi_wall_min_retest_body_pts` to `TuningConfig` (`config_profiles.py`):
-- `NON_EXPIRY_CONFIG` default: `oi_wall_min_retest_body_pts: float = 2.0`
-- `EXPIRY_CONFIG` override: `oi_wall_min_retest_body_pts = 1.5`
-
-In `OIWallEntryFilter.update()` (around line 979), require directional body confirmation on the secondary retest candle:
-
-```python
-min_body = float(getattr(settings, "oi_wall_min_retest_body_pts", 2.0))
-body = abs(candle.close - candle.open)
-rejected = (
-    (candle.close < candle.open if is_bearish else candle.close > candle.open)
-    and body >= min_body
-)
-```
-
-*(Note: verify during review whether pure pin-bars with `body < 2.0` and strong rejection wicks should remain excluded or be allowed later.)*
-
-**Impact on 2026-12-30 `10:53` (`#0595`):**
-- `O=25350.60, C=25350.95` → `body = 0.35 pts < 2.0` → rejected (does not fire).
+### Decision 2 — Minimum Retest Rejection Body (`DROPPED`)
+**Status:** **Explicitly dropped / rejected** per human direction (*"Do not add new gates in this now please. Let's just work on bugs now."*).
+No new `oi_wall_min_retest_body_pts` config field was added, and `config_profiles.py` was left completely untouched. Fixing Decision 1 (interaction-anchored excursion) already resolves the `2026-12-30 10:45–10:46` false `RETEST_READY` arming behind `#0595`.
 
 ---
 
@@ -101,9 +84,8 @@ min_room = float(getattr(oiw_levels, "target_1_pts", 25.0))
 
 ---
 
-### Decision 4 — Reversal Impulse Path vs. Raising Extended Thresholds *(Open for Review)*
-
-Two approaches solve the reversal-vs-momentum paradox in `evaluate_oi_wall_continuation()`. Please confirm the preferred option in PR review:
+### Decision 4 — Single-Bar Reversal Impulse Relaxation (`IMPLEMENTED` — Option A)
+**Status:** Implemented as a bug-fix relaxation of the overly strict 3m/5m continuation check using **only** the existing `oi_wall_extended_body_pts` config field (no new config knobs or gates). Option B was not selected.
 
 #### **Option A (Recommended) — Single-Bar Reversal Impulse Fallback + `1m` Option Responsiveness**
 Keep the existing 3m/5m continuation check intact, and allow a **single-bar reversal impulse** fallback when the multi-bar check fails:
@@ -146,14 +128,14 @@ Raise `oi_wall_extended_distance_pts` (e.g., `16.0 → 20.5`) and/or `oi_wall_ex
 
 ## 3. Contract & Config Summary
 
-| File | Symbol | Proposed Change |
+| File | Symbol | Applied Change |
 | :--- | :--- | :--- |
-| `config_profiles.py` | `TuningConfig.oi_wall_min_retest_body_pts` | New field, default `2.0`; `EXPIRY_CONFIG` override `1.5`. |
-| `detectors/oi_wall_entry.py` | `OIWallEntryFilter.update` | Measure `current_excursion` from `initial_interaction_price` (fallback `strike`); enforce `abs(close - open) >= oi_wall_min_retest_body_pts`. |
+| `detectors/oi_wall_entry.py` | `OIWallEntryFilter.update` | Measure `current_excursion` from `initial_interaction_price` (clamped `>= 0.0`, fallback `strike` if `None`). No body gate added. |
 | `detectors/oi_wall_entry.py` | `_structural_room_for_continuation` | `min_room` uses `target_1_pts` (`25.0`) instead of `target_2_fallback_pts` (`40.0`). |
-| `detectors/oi_wall_entry.py` | `_directional_efficiency_and_move` *(Option A)* | Add single-bar reversal impulse fallback (`signed_body >= ext_body` and `signed_body / range >= 0.65`). |
-| `detectors/oi_wall_entry.py` | `_option_responsiveness_for_continuation` | Try lookbacks `(3, 5, 1)` *(Option A)*; return `"spot_move_below_min_threshold"` when history exists but move is below threshold. |
+| `detectors/oi_wall_entry.py` | `_directional_efficiency_and_move` | Add single-bar reversal impulse fallback (`signed_body >= ext_body` and `signed_body / range >= 0.65`) using existing `oi_wall_extended_body_pts`. |
+| `detectors/oi_wall_entry.py` | `_option_responsiveness_for_continuation` | Try lookbacks `(3, 5, 1)`; return `"spot_move_below_min_threshold"` when valid snapshots exist but `signed_d_spot < MIN_SPOT_MOVE_PTS`. |
 | `detectors/oi_wall_entry.py` | `PENDING_PULLBACK` contract check | Intentionally unchanged (fail-closed). |
+| `config_profiles.py` | — | **Untouched** (no new config fields or gates). |
 
 ---
 
@@ -178,9 +160,10 @@ Raise `oi_wall_extended_distance_pts` (e.g., `16.0 → 20.5`) and/or `oi_wall_ex
 
 ---
 
-## 5. Open Decisions for PR Review
-- [ ] Approve **Decision 1** (interaction-anchored excursion)
-- [ ] Approve **Decision 2** (`oi_wall_min_retest_body_pts = 2.0` / expiry `1.5`, confirm whether pin-bars need an exception)
-- [ ] Approve **Decision 3** (`target_1_pts = 25.0` structural room floor)
-- [ ] Select **Decision 4**: **Option A** (recommended) vs. **Option B**
-- [ ] Approve **Decision 5** (`"spot_move_below_min_threshold"` telemetry label)
+## 5. Final Scope Checklist
+- [x] **Decision 1** implemented (interaction-anchored excursion)
+- [x] **Decision 2** dropped per human direction (no new body gate / no `config_profiles.py` changes)
+- [x] **Decision 3** implemented (`target_1_pts = 25.0` structural room floor)
+- [x] **Decision 4** implemented (**Option A** single-bar reversal impulse + `1m` option responsiveness)
+- [x] **Decision 5** implemented (`"spot_move_below_min_threshold"` telemetry label)
+- [x] **Decision 6** preserved (`PENDING_PULLBACK` contract-change guard unchanged)
