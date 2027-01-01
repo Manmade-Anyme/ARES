@@ -267,6 +267,7 @@ async def test_report_fallback_runs_even_when_shutdown_drain_fails(loop, monkeyp
     ensure_reports.assert_awaited_with(
         ctx.storage.supabase, datetime(2026, 11, 6, 15, 40),
         {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
     )
     ctx.feed.stop.assert_called()
 
@@ -279,17 +280,19 @@ async def test_close_report_waits_for_drain_and_uses_fresh_cutoff(loop, monkeypa
     ctx = loop([None], [start, closed])
     monkeypatch.setattr(main, "_session_now", lambda: drained_at)
 
-    async def send(supabase, now, report_sent):
+    async def send(supabase, now, report_sent, *, client_lock=None):
         ctx.positions.flush_pending_trade_updates.assert_awaited_once()
         ctx.feed.stop.assert_not_called()
         assert now == drained_at
         assert report_sent == {"weekly": False, "monthly": False}
+        assert client_lock is ctx.storage._client_lock()
 
     reports = AsyncMock(side_effect=send)
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", reports)
     await main.run()
     reports.assert_awaited_once_with(
         ctx.storage.supabase, drained_at, {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
     )
     ctx.feed.stop.assert_called_once()
 
@@ -311,16 +314,20 @@ async def test_cancelled_session_drains_before_early_report(loop, monkeypatch):
     ctx = loop([None], [now])
     monkeypatch.setattr(main, "_sleep_with_tick_exits", AsyncMock(side_effect=asyncio.CancelledError))
 
-    async def report(supabase, report_time, report_sent):
+    async def report(supabase, report_time, report_sent, *, client_lock=None):
         ctx.positions.flush_pending_trade_updates.assert_awaited_once()
         ctx.feed.stop.assert_not_called()
         assert report_sent == {"weekly": False, "monthly": False}
+        assert client_lock is ctx.storage._client_lock()
 
     reports = AsyncMock(side_effect=report)
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", reports)
     with pytest.raises(asyncio.CancelledError):
         await main.run()
-    reports.assert_awaited_once_with(ctx.storage.supabase, now, {"weekly": False, "monthly": False})
+    reports.assert_awaited_once_with(
+        ctx.storage.supabase, now, {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
+    )
     ctx.feed.stop.assert_called_once()
 
 

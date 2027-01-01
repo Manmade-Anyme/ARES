@@ -95,25 +95,34 @@ def _window_bounds(now_ist: datetime, period: str) -> tuple[str, str, str]:
     return start_utc, end_utc, date_range
 
 
-def fetch_closed_trades(supabase: Any, start_utc: str, end_utc: str) -> list[dict]:
+def fetch_closed_trades(
+    supabase: Any,
+    start_utc: str,
+    end_utc: str,
+    *,
+    client_lock: Any = None,
+) -> list[dict]:
     """
     Fetch trades that CLOSED within [start_utc, end_utc]. Open trades (pnl_points
     NULL) are excluded — they ride multi-day and get counted the week they close.
     """
+    from contextlib import nullcontext
+
     rows = []
     start = 0
     while True:
-        response = (
-            supabase.table("trade_analytics")
-            .select("id, setup_type, direction, pnl_points, score, result_state, market_context, entry_timestamp, exit_timestamp, time_metrics_excluded")
-            .gte("exit_timestamp", start_utc)
-            .lte("exit_timestamp", end_utc)
-            .eq("time_metrics_excluded", False)
-            .order("exit_timestamp")
-            .order("id")
-            .range(start, start + REPORT_QUERY_PAGE_SIZE - 1)
-            .execute()
-        )
+        with (client_lock if client_lock is not None else nullcontext()):
+            response = (
+                supabase.table("trade_analytics")
+                .select("id, setup_type, direction, pnl_points, score, result_state, market_context, entry_timestamp, exit_timestamp, time_metrics_excluded")
+                .gte("exit_timestamp", start_utc)
+                .lte("exit_timestamp", end_utc)
+                .eq("time_metrics_excluded", False)
+                .order("exit_timestamp")
+                .order("id")
+                .range(start, start + REPORT_QUERY_PAGE_SIZE - 1)
+                .execute()
+            )
         page = getattr(response, "data", None) or []
         rows.extend(page)
         if len(page) < REPORT_QUERY_PAGE_SIZE:
@@ -402,7 +411,13 @@ def build_report_embed(period_label: str, date_range: str, metrics: dict) -> dic
     }
 
 
-async def send_performance_report(supabase: Any, now_ist: datetime, period: str) -> bool:
+async def send_performance_report(
+    supabase: Any,
+    now_ist: datetime,
+    period: str,
+    *,
+    client_lock: Any = None,
+) -> bool:
     """
     Build and post a weekly/monthly performance report to the main Discord webhook.
     Guarded end-to-end so a failure never blocks session shutdown.
@@ -417,7 +432,10 @@ async def send_performance_report(supabase: Any, now_ist: datetime, period: str)
     period_label = "WEEKLY" if period == "weekly" else "MONTHLY"
     try:
         start_utc, end_utc, date_range = _window_bounds(now_ist, period)
-        trades = fetch_closed_trades(supabase, start_utc, end_utc)
+        if client_lock is not None:
+            trades = fetch_closed_trades(supabase, start_utc, end_utc, client_lock=client_lock)
+        else:
+            trades = fetch_closed_trades(supabase, start_utc, end_utc)
         metrics = compute_metrics(trades)
         payload = {"embeds": [build_report_embed(period_label, date_range, metrics)]}
 

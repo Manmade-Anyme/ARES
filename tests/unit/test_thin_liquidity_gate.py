@@ -612,6 +612,24 @@ class TestStorageHelpers:
             st.fetch_recent_volume_history(baseline_days=10, current_date=date(2026, 12, 9))
             assert mock_retry.call_args.kwargs["lock"] is st._client_lock()
 
+    def test_reports_fetch_closed_trades_uses_optional_client_lock(self):
+        from reports import fetch_closed_trades
+
+        entered = []
+
+        class _TrackingLock:
+            def __enter__(self):
+                entered.append("enter")
+                return self
+
+            def __exit__(self, *_exc):
+                entered.append("exit")
+
+        sb = MagicMock()
+        sb.table.return_value.select.return_value.gte.return_value.lte.return_value.eq.return_value.order.return_value.order.return_value.range.return_value.execute.return_value = SimpleNamespace(data=[])
+        assert fetch_closed_trades(sb, "2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00", client_lock=_TrackingLock()) == []
+        assert entered == ["enter", "exit"]
+
     def _make_held_page_storage(self):
         import threading
 

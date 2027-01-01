@@ -705,15 +705,27 @@ def _close_bounded_delay(requested_seconds):
     return max(0.0, min(requested_seconds, (close - now).total_seconds()))
 
 
-async def _ensure_performance_reports_sent(supabase, now, report_sent: dict[str, bool]) -> None:
+async def _ensure_performance_reports_sent(
+    supabase,
+    now,
+    report_sent: dict[str, bool],
+    *,
+    client_lock=None,
+) -> None:
     """Ensure weekly and monthly digests are delivered once per period."""
+    kwargs = {"client_lock": client_lock} if client_lock is not None else {}
     if now.weekday() == 4 and not report_sent["weekly"]:
-        report_sent["weekly"] = await send_performance_report(supabase, now, "weekly")
+        report_sent["weekly"] = await send_performance_report(supabase, now, "weekly", **kwargs)
     if is_last_trading_day_of_month(now.date()) and not report_sent["monthly"]:
-        report_sent["monthly"] = await send_performance_report(supabase, now, "monthly")
+        report_sent["monthly"] = await send_performance_report(supabase, now, "monthly", **kwargs)
 
 
-async def _run_in_session_report_scheduler(supabase, report_sent: dict[str, bool]) -> None:
+async def _run_in_session_report_scheduler(
+    supabase,
+    report_sent: dict[str, bool],
+    *,
+    client_lock=None,
+) -> None:
     """
     Dedicated in-session background task for weekly & monthly performance reports.
     Runs concurrently while the Fly machine is activated by the 09:07–15:40 cron job.
@@ -728,7 +740,7 @@ async def _run_in_session_report_scheduler(supabase, report_sent: dict[str, bool
 
         active_now = _session_now()
         if time(15, 38) <= active_now.time() < time(15, 40):
-            await _ensure_performance_reports_sent(supabase, active_now, report_sent)
+            await _ensure_performance_reports_sent(supabase, active_now, report_sent, client_lock=client_lock)
             # If report failed due to transient error, retry once after 5s before session close
             needs_weekly = active_now.weekday() == 4 and not report_sent.get("weekly", False)
             needs_monthly = is_last_trading_day_of_month(active_now.date()) and not report_sent.get("monthly", False)
@@ -1527,7 +1539,11 @@ async def run(shutdown_started=None):
         candle_retry_attempt = 0
         if _session_now().time() < time(15, 40):
             report_scheduler_task = asyncio.create_task(
-                _run_in_session_report_scheduler(storage.supabase, report_sent)
+                _run_in_session_report_scheduler(
+                    storage.supabase,
+                    report_sent,
+                    client_lock=storage._client_lock() if hasattr(storage, "_client_lock") else None,
+                )
             )
 
         while True:
@@ -1559,7 +1575,12 @@ async def run(shutdown_started=None):
             # gives the 60s poll another chance, though a longer delayed cycle can still miss.
             # Persist a per-period marker if missed deliveries or in-window restarts matter.
             if is_performance_report_window(now):
-                await _ensure_performance_reports_sent(storage.supabase, now, report_sent)
+                await _ensure_performance_reports_sent(
+                    storage.supabase,
+                    now,
+                    report_sent,
+                    client_lock=storage._client_lock() if hasattr(storage, "_client_lock") else None,
+                )
 
             if current_time >= time(15, 40):
                 # One bounded drain belongs only to an already-running session.
@@ -2045,18 +2066,25 @@ async def run(shutdown_started=None):
                     try:
                         report_time = _session_now()
                         if session_activity_date == report_time.date():
-                            await _ensure_performance_reports_sent(storage.supabase, report_time, report_sent)
+                            await _ensure_performance_reports_sent(
+                                storage.supabase,
+                                report_time,
+                                report_sent,
+                                client_lock=storage._client_lock() if hasattr(storage, "_client_lock") else None,
+                            )
                     except Exception as report_err:
                         logger.warning("Performance report shutdown fallback failed: %s", report_err)
                     finally:
-                        market_outlook.close()
-                        tick_feed.stop()
-                        if volume_seed_task is not None and not volume_seed_task.done():
-                            volume_seed_task.cancel()
-                            try:
-                                await volume_seed_task
-                            except asyncio.CancelledError:
-                                pass
+                        try:
+                            market_outlook.close()
+                            tick_feed.stop()
+                        finally:
+                            if volume_seed_task is not None and not volume_seed_task.done():
+                                volume_seed_task.cancel()
+                                try:
+                                    await volume_seed_task
+                                except asyncio.CancelledError:
+                                    pass
 
 
 async def _run_with_sigterm():
