@@ -11,10 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 import json
-from math import isfinite
 from statistics import mean, median
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from iv_option_gate import _round_opt, _safe_pos_float
 from oi_watch_context import IST, _timestamp as _oi_parse_timestamp
 
 _SESSION_START_TIME = time(9, 15)
@@ -24,17 +24,6 @@ _SESSION_END_TIME = time(15, 39)
 def _is_session_minute(ts: datetime) -> bool:
     """Return True when ``ts`` falls within NSE session bounds (09:15–15:39 IST)."""
     return _SESSION_START_TIME <= ts.time() <= _SESSION_END_TIME
-
-
-def _parse_positive_float(value: Any) -> Optional[float]:
-    """Return a strictly positive finite float or None (rejects booleans/NaN/<=0)."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        num = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return num if (isfinite(num) and num > 0.0) else None
 
 
 def parse_ist_datetime(value: Any) -> Optional[datetime]:
@@ -93,7 +82,7 @@ def extract_volume_observation(row: Dict[str, Any]) -> Optional[Tuple[datetime, 
     if not isinstance(row, dict):
         return None
     feats = _decode_json_dict(row.get("candle_features"))
-    vol = _parse_positive_float(feats.get("volume"))
+    vol = _safe_pos_float(feats.get("volume"))
     if vol is None:
         return None
 
@@ -131,10 +120,6 @@ class ThinLiquidityGateResult:
         }
 
 
-def _round_opt(value: Optional[float], digits: int = 3) -> Optional[float]:
-    return round(value, digits) if value is not None else None
-
-
 class ThinLiquidityTracker:
     """Tracks per-session completed 1-minute volumes keyed by IST start minute.
 
@@ -159,10 +144,9 @@ class ThinLiquidityTracker:
         """Number of positive completed 1-minute bars recorded for the active session."""
         return len(self._current_bars)
 
-    def _trim_history(self, max_days: Optional[int] = None) -> None:
-        limit = max(1, int(max_days if max_days is not None else self._baseline_days))
-        if len(self._history) > limit:
-            for old_date in sorted(self._history)[:-limit]:
+    def _trim_history(self) -> None:
+        if len(self._history) > self._baseline_days:
+            for old_date in sorted(self._history)[:-self._baseline_days]:
                 del self._history[old_date]
 
     def seed_history(
@@ -184,7 +168,7 @@ class ThinLiquidityTracker:
         accepted = 0
         for raw_ts, raw_vol in rows:
             ts = _floor_to_minute_ist(raw_ts)
-            vol = _parse_positive_float(raw_vol)
+            vol = _safe_pos_float(raw_vol)
             if ts is None or vol is None or not _is_session_minute(ts):
                 continue
             row_date = ts.date()
@@ -209,7 +193,7 @@ class ThinLiquidityTracker:
         on IST date rollover so long-running processes stay current.
         """
         ts = _floor_to_minute_ist(timestamp)
-        vol = _parse_positive_float(volume)
+        vol = _safe_pos_float(volume)
         if ts is None or vol is None or not _is_session_minute(ts):
             return
         bar_date = ts.date()

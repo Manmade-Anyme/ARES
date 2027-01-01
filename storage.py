@@ -285,6 +285,8 @@ class Storage:
                 if used_legacy:
                     legacy_count += 1
                 observations.append((candle_ts, vol))
+            if len(batch) < (end - offset + 1):
+                break
             offset += len(batch)
             if offset >= max_rows:
                 truncated = True

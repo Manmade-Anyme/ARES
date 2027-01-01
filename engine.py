@@ -153,6 +153,24 @@ class AresEngine:
         if decision.status in ("CONSUMED", "EXPIRED"):
             self.oi_wall_detector.release_terminal_wall(decision.wall_key)
 
+    def _suppress_signal(
+        self,
+        signal: AresSignal,
+        oi_wall_decision: Any,
+        oi_wall_outcome: str,
+        reason_msg: str,
+    ) -> None:
+        """Log suppression, release OI-wall/detector quota, and consume the candidate."""
+        print(
+            f"[-] AresEngine: Suppressing {signal.setup_type.value} "
+            f"({signal.direction.value}) signal. Reason: {reason_msg}"
+        )
+        if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
+            ack = self.oi_wall_filter.acknowledge(oi_wall_decision, oi_wall_outcome)
+            self._release_terminal_oi_wall(ack)
+            self._latest_oi_wall_context = ack.telemetry.to_dict()
+        self._release_suppressed_detector_quota(signal)
+
     def _release_suppressed_detector_quota(self, signal: AresSignal) -> None:
         """Release detector daily quotas when an engine gate vetoes emission."""
         if signal.setup_type == SetupType.IV_GATED_BREAKOUT:
@@ -527,12 +545,12 @@ class AresEngine:
             # Degenerate SL placement (zero/negative risk) is always rejected
             if risk <= 0 or (reward / risk) < settings.min_rr_ratio:
                 rr = (reward / risk) if risk > 0 else 0.0
-                print(f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) signal. Reason: R:R {rr:.2f} below minimum {settings.min_rr_ratio:.2f} (risk {risk:.1f} pts vs reward {reward:.1f} pts).")
-                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
-                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_RR")
-                    self._release_terminal_oi_wall(ack)
-                    self._latest_oi_wall_context = ack.telemetry.to_dict()
-                self._release_suppressed_detector_quota(signal)
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_RR",
+                    f"R:R {rr:.2f} below minimum {settings.min_rr_ratio:.2f} (risk {risk:.1f} pts vs reward {reward:.1f} pts).",
+                )
                 signal = None
 
         # 6a. Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
@@ -546,15 +564,12 @@ class AresEngine:
             )
             self._latest_iv_gate_result = gate_res.to_dict()
             if not gate_res.allowed:
-                print(
-                    f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) "
-                    f"signal. Reason: [IV_GATE:{gate_res.reason_code}] {gate_res.summary}"
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_IV_GATE",
+                    f"[IV_GATE:{gate_res.reason_code}] {gate_res.summary}",
                 )
-                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
-                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_IV_GATE")
-                    self._release_terminal_oi_wall(ack)
-                    self._latest_oi_wall_context = ack.telemetry.to_dict()
-                self._release_suppressed_detector_quota(signal)
                 signal = None
             else:
                 signal.market_context["iv_option_gate"] = gate_res.to_dict()
@@ -567,15 +582,12 @@ class AresEngine:
             tl_res = self.thin_liquidity_tracker.evaluate(candle.timestamp, config=settings)
             self._latest_thin_liquidity_result = tl_res.to_dict()
             if not tl_res.allowed:
-                print(
-                    f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) "
-                    f"signal. Reason: [THIN_LIQUIDITY_GATE:{tl_res.reason_code}] {tl_res.summary}"
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_THIN_LIQUIDITY",
+                    f"[THIN_LIQUIDITY_GATE:{tl_res.reason_code}] {tl_res.summary}",
                 )
-                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
-                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_THIN_LIQUIDITY")
-                    self._release_terminal_oi_wall(ack)
-                    self._latest_oi_wall_context = ack.telemetry.to_dict()
-                self._release_suppressed_detector_quota(signal)
                 signal = None
             else:
                 signal.market_context["thin_liquidity_gate"] = tl_res.to_dict()

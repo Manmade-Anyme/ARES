@@ -1,6 +1,6 @@
 # Directive: TASK-20270101 — Strict 10m Cooldown (`clear_cooldown()` Removal) & Thin-Liquidity Gate (`rv10` + `rv30m`)
 
-**Status:** DRAFT — Revised per PR #281 Review (2027-01-01), Pending Final Sign-Off Before Implementation  
+**Status:** Implemented — Pending Human Review & Merge to `staging` (PR #281)  
 **Mode:** Design-First Mode (`.agents/AGENTS.md`)  
 **Branch:** `feature/TASK-20270101-cooldown-and-thin-liquidity-gate` (base: `origin/staging`, PR #281)  
 **ADR:** [`directives/adr/TASK-20270101_thin-liquidity-gate-and-strict-cooldown.md`](adr/TASK-20270101_thin-liquidity-gate-and-strict-cooldown.md)  
@@ -69,7 +69,7 @@ Audit of live self-hosted production (`supabase-db`) plus historical archive (`r
 ## 4. Scope
 
 ### In Scope
-- Remove `AresEngine.clear_cooldown()` and all 9 `main.py` call sites; update 7 test files referencing it.
+- Remove `AresEngine.clear_cooldown()` and all 9 `main.py` call sites; update 8 test files referencing it.
 - Seed `AresEngine.last_signal_time` at startup from `ares_signals` (`Storage.fetch_latest_signal_timestamp()`) to preserve remaining cooldown across mid-session restarts.
 - Add standalone `thin_liquidity_gate.py` (`ThinLiquidityTracker`, `ThinLiquidityGateResult`).
 - Persist `candle_timestamp` (completed candle start minute in IST) in `candle_features` inside `ml_signal/collector.py`.
@@ -89,25 +89,25 @@ Audit of live self-hosted production (`supabase-db`) plus historical archive (`r
 ## 5. Acceptance Criteria
 
 ### Thin-Liquidity Gate
-- [ ] Live evaluation and startup seeding both key bars by the **completed candle's start minute in IST** (`candle_timestamp`), never poll time.
-- [ ] `ml_signal/collector.py` persists `candle_features["candle_timestamp"]` (string ISO-8601 IST minute start; excluded automatically from numeric ML training features via `ml_signal/dataset.py::_numeric_only()`).
-- [ ] Pre-rollout rows missing `candle_timestamp` use the documented legacy fallback (`floor_to_minute(ml_collection.timestamp_ist) - 1m`, skipping rows `< 09:15 IST`).
-- [ ] `rv30m` uses the **last 30 strictly positive (`> 0`) 1-minute candles** up to and including the current completed candle start minute (matching the Dhan replay definition).
-- [ ] **`2027-01-01` replay acceptance test:** Against the `2027-01-01` Dhan 1-minute candle fixture (and prior 10 sessions' same-minute history), the gate:
+- [x] Live evaluation and startup seeding both key bars by the **completed candle's start minute in IST** (`candle_timestamp`), never poll time.
+- [x] `ml_signal/collector.py` persists `candle_features["candle_timestamp"]` (string ISO-8601 IST minute start; excluded automatically from numeric ML training features via `ml_signal/dataset.py::_numeric_only()`) and `meta_features["thin_liquidity_gate"]` (including blocked evaluations).
+- [x] Pre-rollout rows missing `candle_timestamp` use the documented legacy fallback (`floor_to_minute(ml_collection.timestamp_ist) - 1m`, skipping rows `< 09:15 IST`).
+- [x] `rv30m` uses the **last 30 strictly positive (`> 0`) 1-minute candles** up to and including the current completed candle start minute (matching the Dhan replay definition).
+- [x] **`2027-01-01` replay acceptance test:** Against the committed `tests/fixtures/task20270101_jan01_volumes.json` fixture (real `ml_collection` `2026-12-17`–`2027-01-01 15:09 IST` volumes, legacy `poll_minute - 1m` candle start), the gate:
   - **Blocks `7` of `8` recorded entries** (`10:13`, `10:14`, `10:45`, `11:17`, `12:25`, `12:58`, `14:39`),
-  - **Allows `13:37` (`#3335`)** via `RECENT_VOLUME_RECOVERY` when trailing 30-positive-candle volume recovers to **`85%`** (`>= 0.70x`),
-  - **Blocks `14:39` (`#4814`)** when trailing 30-positive-candle volume falls back to **`48%`** (`< 0.70x`).
-- [ ] Gate applies to every candidate reaching `engine.py` step `6a` (including `FAILED_BREAKOUT`, `IV_GATED_BREAKOUT`, `TREND_EXPANSION_*`), acknowledges OI-wall rejection as `"REJECTED_BY_THIN_LIQUIDITY"`, and releases detector quota cleanly on block.
-- [ ] Fail-open unit tests cover `< 15` session bars, `< 3` prior days, `< 5` trailing positive bars / missing 30m baseline, zero-volume glitch filtering, mid-session restart seeding parity, day rollover, and Supabase error fallback.
+  - **Allows `13:37` (`#3335`)** via `RECENT_VOLUME_RECOVERY` when trailing 30-positive-candle volume recovers to **`84.7%`** (`~85% >= 0.70x`),
+  - **Blocks `14:39` (`#4814`)** when trailing 30-positive-candle volume falls back to **`47.8%`** (`~48% < 0.70x`).
+- [x] Gate applies to every candidate reaching `engine.py` step `6a` (including `FAILED_BREAKOUT`, `IV_GATED_BREAKOUT`, `TREND_EXPANSION_*`), acknowledges OI-wall rejection as `"REJECTED_BY_THIN_LIQUIDITY"`, and releases detector quota cleanly on block.
+- [x] Fail-open unit tests cover `< 15` session bars, `< 3` prior days, `< 5` trailing positive bars / missing 30m baseline, zero-volume glitch filtering, mid-session restart seeding parity, day rollover, and Supabase error fallback.
 
 ### Strict 10m Cooldown
-- [ ] `AresEngine.clear_cooldown()` and all 9 `main.py` call sites are removed.
-- [ ] **`2026-12-09` production incident acceptance test:** With `#9620` emitted at `12:05` and `#9111` emitted at `12:25`, when `#9620` hits `SL_HIT` at `12:30:51` while `#9111` is still open:
+- [x] `AresEngine.clear_cooldown()` and all 9 `main.py` call sites are removed.
+- [x] **`2026-12-09` production incident acceptance test:** With `#9620` emitted at `12:05` and `#9111` emitted at `12:25`, when `#9620` hits `SL_HIT` at `12:30:51` while `#9111` is still open:
   - The **`12:32`** candidate (`#4046`) **remains blocked** by cooldown,
   - A candidate at **`12:34`** remains blocked,
   - Cooldown **expires at `12:35:00`** (allowing a `12:35` candidate).
-- [ ] **Mid-session restart acceptance test:** Restarting after emitting `#9111` at `12:25` seeds `engine.last_signal_time = 12:25 IST` from `ares_signals`, so the `12:32` candidate stays blocked and cooldown still expires at `12:35:00`. (If startup lookup fails, log warning and fail open.)
+- [x] **Mid-session restart acceptance test:** Restarting after emitting `#9111` at `12:25` seeds `engine.last_signal_time = 12:25 IST` from `ares_signals`, so the `12:32` candidate stays blocked and cooldown still expires at `12:35:00`. (If startup lookup fails, log warning and fail open.)
 
 ### Quality & Delivery Gates
-- [ ] `python3 -m pytest tests/ -q` passes, `ruff check` clean on touched files, and `system_one` coverage remains `100%`.
-- [ ] Independent PR review completed and findings fixed; `CHANGELOG.md`, `docs/Ares Build Log.md`, `README.md`, and docstrings updated on this same PR #281.
+- [x] `python3 -m pytest tests/ -q` passes, `ruff check` clean on touched files, and `system_one` coverage remains `100%`.
+- [x] Independent PR review completed and findings fixed; `CHANGELOG.md`, `docs/Ares Build Log.md`, `README.md`, and docstrings updated on this same PR #281.

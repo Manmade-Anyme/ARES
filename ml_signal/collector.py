@@ -148,6 +148,7 @@ class MLCollector:
         trade_binding_status: Optional[str] = None,
         wait_for_completion: bool = False,
         iv_gate_result: Optional[Dict[str, Any]] = None,
+        thin_liquidity_result: Optional[Dict[str, Any]] = None,
     ):
         trade_id = trade_id or None
         candle_dict = self._candle_to_dict(candle)
@@ -230,6 +231,8 @@ class MLCollector:
         )
         if iv_gate_result is not None:
             meta_feats["iv_option_gate"] = iv_gate_result
+        if thin_liquidity_result is not None:
+            meta_feats["thin_liquidity_gate"] = thin_liquidity_result
 
         signal_generated = signal is not None
         # Bridge mode retains the legacy bigint key only for reconciliation;

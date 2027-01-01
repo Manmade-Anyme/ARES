@@ -1427,8 +1427,9 @@ async def run(shutdown_started=None):
     session_now = _session_now()
     session_today = session_now.date()
     try:
+        from datetime import datetime as _dt_cls
         latest_sig_ts = await asyncio.to_thread(storage.fetch_latest_signal_timestamp, session_today)
-        if isinstance(latest_sig_ts, datetime):
+        if isinstance(latest_sig_ts, _dt_cls):
             from oi_watch_context import normalize_ist_timestamp
             restored_ts = normalize_ist_timestamp(latest_sig_ts).replace(second=0, microsecond=0)
             if restored_ts <= normalize_ist_timestamp(session_now):
@@ -1884,6 +1885,7 @@ async def run(shutdown_started=None):
                         if signal else "NOT_APPLICABLE"
                     ),
                     iv_gate_result=engine.latest_iv_gate_result,
+                    thin_liquidity_result=engine.latest_thin_liquidity_result,
                 )
 
                 # Update active trades with new spot price. Candle high/low enable

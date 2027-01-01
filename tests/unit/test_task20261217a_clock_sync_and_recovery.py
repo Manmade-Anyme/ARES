@@ -99,7 +99,12 @@ async def test_run_retries_within_minute_and_snaps_back_to_boundary(monkeypatch)
     c1 = OHLCVCandle(datetime(2026, 12, 17, 10, 6, 0), 25495.0, 25505.0, 25490.0, 25500.0, 1000, 25500.0)
     c2 = OHLCVCandle(datetime(2026, 12, 17, 10, 7, 0), 25500.0, 25508.0, 25492.0, 25502.0, 1000, 25501.0)
 
-    engine = MagicMock(candle_buffer=[c1], latest_oi_wall_context=None, latest_iv_gate_result=None)
+    engine = MagicMock(
+        candle_buffer=[c1],
+        latest_oi_wall_context=None,
+        latest_iv_gate_result=None,
+        latest_thin_liquidity_result=None,
+    )
     engine.tick.return_value = None
     price = MagicMock()
     price.fetch_latest_candle = AsyncMock(side_effect=[c1, c2, c2])

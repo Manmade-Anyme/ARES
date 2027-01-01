@@ -167,24 +167,31 @@ class TestTimestampAndLegacyFallback:
 
 class TestThinLiquidityGateRules:
     def test_jan_01_acceptance_blocks_7_of_8_allows_1337_and_blocks_1439(self):
-        """Acceptance test mirroring TASK-20270101 Dhan 1m replay semantics:
-        blocks 7/8 entries, allows 13:37 (#3335) on 85% recent-volume recovery,
-        and blocks 14:39 (#4814) when recent 30-positive-candle volume falls to 48%.
+        """Acceptance test replaying exported real ml_collection volumes
+        (2026-12-17..2027-01-01 15:09 IST, legacy poll_minute - 1m candle start):
+        blocks 7/8 entries, allows 13:37 (#3335) on ~85% recent-volume recovery,
+        and blocks 14:39 (#4814) when trailing 30-positive-candle volume falls to ~48%.
         """
-        tracker = ThinLiquidityTracker(baseline_days=10)
-        _seed_baseline_days(tracker, start_date=date(2026, 12, 18), days=10, vol=600_000.0)
+        from pathlib import Path
 
-        cur = _ist(2027, 1, 1, 9, 15)
-        end = _ist(2027, 1, 1, 14, 40)
-        while cur <= end:
-            if _ist(2027, 1, 1, 13, 8) <= cur <= _ist(2027, 1, 1, 13, 37):
-                vol = 510_000.0  # 85% of 600k baseline
-            elif _ist(2027, 1, 1, 14, 10) <= cur <= _ist(2027, 1, 1, 14, 39):
-                vol = 288_000.0  # 48% of 600k baseline
-            else:
-                vol = 280_000.0  # ~47% dead holiday tape
-            tracker.observe(cur, vol)
-            cur += timedelta(minutes=1)
+        fixture_path = Path(__file__).resolve().parent.parent / "fixtures" / "task20270101_jan01_volumes.json"
+        payload = json.loads(fixture_path.read_text())
+        prior_rows = []
+        jan1_rows = []
+        for day_str, bars in payload["days"].items():
+            d = date.fromisoformat(day_str)
+            for hm, vol in bars:
+                hh, mm = map(int, hm.split(":"))
+                ts = _ist(d.year, d.month, d.day, hh, mm)
+                if day_str < "2027-01-01":
+                    prior_rows.append((ts, float(vol)))
+                else:
+                    jan1_rows.append((ts, float(vol)))
+
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        tracker.seed_history(prior_rows, current_date=date(2027, 1, 1))
+        for ts, vol in jan1_rows:
+            tracker.observe(ts, vol)
 
         entry_times = ["10:13", "10:14", "10:45", "11:17", "12:25", "12:58", "13:37", "14:39"]
         results = {}
@@ -197,9 +204,9 @@ class TestThinLiquidityGateRules:
         assert blocked == ["10:13", "10:14", "10:45", "11:17", "12:25", "12:58", "14:39"]
         assert allowed == ["13:37"]
         assert results["13:37"].reason_code == "RECENT_VOLUME_RECOVERY"
-        assert results["13:37"].metrics["rv30m"] == pytest.approx(0.85, abs=0.001)
+        assert results["13:37"].metrics["rv30m"] == pytest.approx(0.847, abs=0.002)
         assert results["14:39"].reason_code == "THIN_LIQUIDITY_BLOCKED"
-        assert results["14:39"].metrics["rv30m"] == pytest.approx(0.48, abs=0.001)
+        assert results["14:39"].metrics["rv30m"] == pytest.approx(0.478, abs=0.002)
 
     def test_rv30m_uses_last_30_strictly_positive_candles_ignoring_zero_glitches(self):
         tracker = ThinLiquidityTracker(baseline_days=10)
@@ -464,8 +471,8 @@ class TestStorageHelpers:
         )
         st.supabase.table.return_value.select.return_value.gte.return_value.lt.assert_called_once()
 
-    def test_fetch_recent_volume_history_paginates_newest_first_and_reverses(self):
-        # First page (newest) returns 10:29; second page (older) returns 09:15; third is empty.
+    def test_fetch_recent_volume_history_paginates_newest_first_and_stops_on_short_page(self):
+        # First page fills page_size=2 (10:29 + zero-vol row); second page is short (09:15) so loop stops without a 3rd query.
         page1 = [
             {
                 "id": 2,
@@ -478,22 +485,14 @@ class TestStorageHelpers:
         st = self._make_storage([
             SimpleNamespace(data=page1),
             SimpleNamespace(data=page2),
-            SimpleNamespace(data=[]),
         ])
-        rows = st.fetch_recent_volume_history(baseline_days=10, current_date=date(2027, 1, 1), page_size=1000)
+        rows = st.fetch_recent_volume_history(baseline_days=10, current_date=date(2027, 1, 1), page_size=2)
         assert rows == [(_ist(2027, 1, 1, 9, 15), 400000.0), (_ist(2027, 1, 1, 10, 29), 300000.0)]
+        assert st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.call_count == 2
 
-    @pytest.mark.asyncio
-    async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch):
-        future_ts = _ist(2026, 12, 9, 13, 0)
+    def _patch_main_startup(self, monkeypatch, storage, engine):
         now_ts = _ist(2026, 12, 9, 12, 30)
         end_ts = _ist(2026, 12, 9, 15, 45)
-        engine = AresEngine()
-        assert engine.last_signal_time is None
-
-        storage = MagicMock()
-        storage.fetch_latest_signal_timestamp.return_value = future_ts
-        storage.fetch_recent_volume_history.side_effect = RuntimeError("db down")
         positions = MagicMock(
             heal_stranded_option_exits=AsyncMock(return_value=[]),
             flush_pending_trade_updates=AsyncMock(return_value=True),
@@ -544,11 +543,38 @@ class TestStorageHelpers:
         }.items():
             monkeypatch.setattr(main, name, value)
 
+    @pytest.mark.asyncio
+    async def test_main_startup_restores_cooldown_and_seeds_volume_baseline(self, monkeypatch):
+        engine = AresEngine()
+        storage = MagicMock()
+        storage.fetch_latest_signal_timestamp.return_value = _ist(2026, 12, 9, 12, 25, 14)
+        storage.fetch_recent_volume_history.return_value = [
+            (_ist(2026, 12, 8, 9, 15), 600_000.0),
+            (_ist(2026, 12, 9, 9, 15), 500_000.0),
+        ]
+        self._patch_main_startup(monkeypatch, storage, engine)
+
         await main.run()
-        assert engine.last_signal_time is None
+        assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
+        assert engine.thin_liquidity_tracker.baseline_day_count == 1
+        assert engine.thin_liquidity_tracker.current_bar_count == 1
 
     @pytest.mark.asyncio
-    async def test_ml_collector_persists_completed_candle_timestamp_in_candle_features(self):
+    async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch, capsys):
+        engine = AresEngine()
+        storage = MagicMock()
+        storage.fetch_latest_signal_timestamp.return_value = _ist(2026, 12, 9, 13, 0)
+        storage.fetch_recent_volume_history.side_effect = RuntimeError("db down")
+        self._patch_main_startup(monkeypatch, storage, engine)
+
+        await main.run()
+        out = capsys.readouterr().out
+        assert engine.last_signal_time is None
+        assert "ignored future signal timestamp" in out
+        assert "Volume Baseline : unavailable" in out
+
+    @pytest.mark.asyncio
+    async def test_ml_collector_persists_candle_timestamp_and_thin_liquidity_result(self):
         from ml_signal.collector import MLCollector
 
         collector = object.__new__(MLCollector)
@@ -570,6 +596,21 @@ class TestStorageHelpers:
             spot=25286.7,
             timestamp=_ist(2027, 1, 1, 11, 59, 1),  # poll time differs from candle start
             wait_for_completion=True,
+            thin_liquidity_result={"allowed": False, "reason_code": "THIN_LIQUIDITY_BLOCKED"},
         )
         feats = json.loads(captured["candle_features"])
+        meta = json.loads(captured["meta_features"])
         assert feats["candle_timestamp"] == "2027-01-01T11:58:00+05:30"
+        assert meta["thin_liquidity_gate"] == {"allowed": False, "reason_code": "THIN_LIQUIDITY_BLOCKED"}
+
+        captured.clear()
+        await collector.snapshot(
+            candle=candle,
+            atm=atm,
+            full_chain=[],
+            levels=[],
+            spot=25286.7,
+            timestamp=_ist(2027, 1, 1, 11, 59, 1),
+            wait_for_completion=True,
+        )
+        assert "thin_liquidity_gate" not in json.loads(captured["meta_features"])

@@ -1,6 +1,6 @@
 # ADR: TASK-20270101 — Thin-Liquidity Gate Alongside IV Gate & Strict 10m Cooldown
 
-**Status:** Proposed — Revised per PR #281 Review (2027-01-01)  
+**Status:** Accepted — Implemented on PR #281 (Pending Merge to `staging`)  
 **Directive:** [`directives/TASK-20270101_clear-cooldown-and-thin-liquidity-gate.md`](../TASK-20270101_clear-cooldown-and-thin-liquidity-gate.md)
 
 ---
@@ -25,7 +25,7 @@ All figures reflect **P&L on historically flagged entries** — not guaranteed c
 - Delete `AresEngine.clear_cooldown()` from `engine.py` and remove all 9 `SL_HIT` call sites (plus the unlock print) in `main.py`.
 - `self.last_signal_time` is set exclusively upon signal emission to the emitted signal's completed candle start timestamp in IST, and checked against `settings.signal_cooldown_minutes` (`10`) on every bar:
   - Example (`2026-12-09`): `#9620` (`12:05`) hitting `SL_HIT` at `12:30:51` does not touch `last_signal_time = 12:25` (`#9111`); `12:32` (`#4046`) and `12:34` stay blocked; cooldown expires at **`12:35:00`**.
-- **Restart recovery:** Add `Storage.fetch_latest_signal_timestamp(session_date)` (1 indexed read on `ares_signals`: `select("timestamp").gte("timestamp", start_of_day_utc).order("timestamp", desc=True).limit(1)`). Call once at startup in `main.py` via `asyncio.to_thread` to seed `engine.last_signal_time` (normalized to IST minute start). If the query fails or returns no same-day row, log a warning (on error) and fail open (`last_signal_time = None`).
+- **Restart recovery:** Add `Storage.fetch_latest_signal_timestamp(session_date)` (1 indexed read on `ares_signals`: `select("timestamp").gte("timestamp", start_utc).lt("timestamp", end_utc).order("timestamp", desc=True).limit(1)`). Call once at startup in `main.py` via `asyncio.to_thread` to seed `engine.last_signal_time` (normalized to IST minute start, ignoring future timestamps `> _session_now()`). If the query fails or returns no same-day row, log a warning (on error) and fail open (`last_signal_time = None`).
 
 ### 3.2 Canonical Timestamp Basis (`candle_features.candle_timestamp`)
 - **Problem:** `main.py` currently writes poll time (`timestamp=now`, typically `M+1:01.5s`) into `ml_collection.timestamp`, and neither `raw_candle` nor `candle_features` stores `candle.timestamp`. Reading `ml_collection.timestamp` alone creates a ~1-minute shift relative to live `candle.timestamp` and cannot guarantee restart parity.
@@ -56,11 +56,11 @@ All figures reflect **P&L on historically flagged entries** — not guaranteed c
 - `self.thin_liquidity_tracker.observe(candle.timestamp, candle.volume)` runs once per `OHLCVCandle` inside `tick()` alongside `iv_option_tracker.observe(...)`.
 - Gate evaluation runs **immediately after** `evaluate_iv_option_gate()` so `latest_iv_gate_result` telemetry stays intact on every candidate.
 - **Applies to ALL setup types** reaching step `6a` (`OI_WALL_REJECTION`, `TREND_CONTINUATION`, `EXHAUSTION_REVERSAL`, `FAILED_BREAKOUT`, `IV_GATED_BREAKOUT`, `TREND_EXPANSION_RECLAIM`, `TREND_EXPANSION_BREAKOUT`). The directive's out-of-scope note applies strictly to leaving the internal strategy logic of `FAILED_BREAKOUT`, `IV_GATED_BREAKOUT`, and `TREND_EXPANSION_*` untouched — **not** exempting them from this common entry gate.
-- On block: records `self._latest_thin_liquidity_result`, acknowledges OI Wall via `"REJECTED_BY_THIN_LIQUIDITY"` (added alongside `"REJECTED_BY_RR"` and `"REJECTED_BY_IV_GATE"` in `detectors/oi_wall_entry.py`), releases terminal wall + detector quota via `_release_suppressed_detector_quota()`, and suppresses emission.
-- On allow: attaches `signal.market_context["thin_liquidity_gate"] = tl_res.to_dict()` (persists automatically in `trade_analytics.market_context` JSONB; zero DB migration) and appends a reason note on `RECENT_VOLUME_RECOVERY`.
+- On block: records `self._latest_thin_liquidity_result` (also persisted via `main.py` into `ml_collection.meta_features["thin_liquidity_gate"]` for blocked-trade auditing), acknowledges OI Wall via `"REJECTED_BY_THIN_LIQUIDITY"` (added alongside `"REJECTED_BY_RR"` and `"REJECTED_BY_IV_GATE"` in `detectors/oi_wall_entry.py`), releases terminal wall + detector quota via `_suppress_signal()`, and suppresses emission.
+- On allow: records `self._latest_thin_liquidity_result` (persisted into `meta_features["thin_liquidity_gate"]`), attaches `signal.market_context["thin_liquidity_gate"] = tl_res.to_dict()` (persists automatically in `trade_analytics.market_context` JSONB; zero DB migration), and appends a reason note on `RECENT_VOLUME_RECOVERY`.
 
 ### 3.5 Startup Baseline Loader (`storage.py` + `main.py`)
-- `Storage.fetch_recent_volume_history(baseline_days=10)` paginates `ml_collection` (`select="timestamp,candle_features"`, `.range()` pages of `1000`, `max_rows=15000`, `execute_with_retry`) over `max(25, baseline_days * 2 + 5)` IST calendar days.
+- `Storage.fetch_recent_volume_history(baseline_days=10)` paginates `ml_collection` (`select("id,timestamp,candle_features").order("timestamp", desc=True).order("id", desc=True)`, `.range()` pages of `1000`, `max_rows=15000`, `execute_with_retry`, stopping early on short final page) over `max(25, baseline_days * 2 + 5)` IST calendar days and reverses to chronological order.
 - Parses `candle_features` whether `dict` or double-encoded JSON string; extracts `(completed_candle_start_ist, volume, used_legacy_fallback)` using Section 3.2 rules.
 - Invoked once at startup via `asyncio.to_thread` in `main.py`, wrapped in `try/except` so DB blips degrade cleanly to fail-open mode.
 
@@ -78,7 +78,7 @@ All figures reflect **P&L on historically flagged entries** — not guaranteed c
 | `thin_liquidity_min_recent_rel_vol` | `0.70` | Minimum `rv30m` ratio required to override a dead `rv10`. |
 
 ## 5. Verification Plan (Targeted Acceptance Tests)
-1. **`2027-01-01` Thin-Liquidity Replay:** Fixture seeded with prior 10 sessions' same-minute positive 1m volume (Dhan replay parity): blocks `7/8` entries (`10:13`, `10:14`, `10:45`, `11:17`, `12:25`, `12:58`, `14:39`), allows `13:37` (`#3335`, `rv30m = 85% >= 70%`), and blocks `14:39` (`#4814`, `rv30m = 48% < 70%`).
+1. **`2027-01-01` Thin-Liquidity Replay:** Real `ml_collection` volume fixture (`tests/fixtures/task20270101_jan01_volumes.json`, `2026-12-17`–`2027-01-01 15:09 IST`, legacy `poll_minute - 1m` candle start): blocks `7/8` entries (`10:13`, `10:14`, `10:45`, `11:17`, `12:25`, `12:58`, `14:39`), allows `13:37` (`#3335`, `rv30m = 84.7% >= 70%`), and blocks `14:39` (`#4814`, `rv30m = 47.8% < 70%`).
 2. **`2026-12-09` Cooldown Incident:** Emit `#9620` at `12:05` and `#9111` at `12:25`; trigger `SL_HIT` for `#9620` at `12:30:51` while `#9111` remains open; assert `12:32` (`#4046`) and `12:34` are blocked and `12:35:00` is allowed.
 3. **Mid-Session Restart Parity:** Restart seeds both `engine.last_signal_time` (from `ares_signals`, preserving remaining cooldown `12:25 → 12:35`) and `engine.thin_liquidity_tracker` (from `ml_collection` using `candle_features.candle_timestamp`, with legacy fallback tests for pre-rollout rows).
 4. **Setup-Scope Coverage:** Verify `FAILED_BREAKOUT`, `IV_GATED_BREAKOUT`, and `TREND_EXPANSION_*` candidates are all blocked at step `6a` when the Thin-Liquidity Gate returns `allowed=False`, without modifying those detectors' modules.
