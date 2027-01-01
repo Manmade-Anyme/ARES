@@ -407,21 +407,6 @@ class TestEngineCommonGateAndDec09Cooldown:
         """
         engine = AresEngine()
         assert not hasattr(engine, "clear_cooldown")
-        engine.last_signal_time = _ist(2026, 12, 9, 12, 25)  # #9111 emitted at 12:25
-
-        # Simulate #9620 (12:05) stopping out at 12:30:51 via tick exit path.
-        pm = MagicMock()
-        pm.active_trades = [{"id": "trade-9620"}, {"id": "trade-9111"}]
-        pm.update_trades = AsyncMock(return_value=[("trade-9620", "SL_HIT")])
-        tick_feed = MagicMock()
-        tick_feed.is_active = True
-        tick_feed.get_latest_price.return_value = 25420.0
-        with patch("main.asyncio.sleep", new=AsyncMock()), patch("main.settings") as mock_settings:
-            mock_settings.tick_exit_check_interval_seconds = 2.0
-            await main._sleep_with_tick_exits(2, tick_feed, pm, engine)
-
-        assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
-
         engine.oi_wall_detector.update = MagicMock(return_value=None)
         engine.oi_wall_filter.update = MagicMock(return_value=_no_wall_decision())
         engine.continuation_detector.update = MagicMock(return_value=None)
@@ -437,6 +422,30 @@ class TestEngineCommonGateAndDec09Cooldown:
             mock_tl.return_value = SimpleNamespace(
                 allowed=True, reason_code="VOLUME_HEALTHY", summary="ok", to_dict=lambda: {"allowed": True},
             )
+            # Emit #9620 at 12:05, then #9111 at 12:25.
+            engine.breakout_detector.update = MagicMock(
+                return_value=_make_signal(SetupType.TREND_CONTINUATION, Direction.BEARISH, ts=_ist(2026, 12, 9, 12, 5))
+            )
+            assert engine.tick(_make_candle(_ist(2026, 12, 9, 12, 5)), [], _make_atm(), 0.0, []) is not None
+            engine.breakout_detector.update = MagicMock(
+                return_value=_make_signal(SetupType.TREND_CONTINUATION, Direction.BEARISH, ts=_ist(2026, 12, 9, 12, 25))
+            )
+            assert engine.tick(_make_candle(_ist(2026, 12, 9, 12, 25)), [], _make_atm(), 0.0, []) is not None
+            assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
+
+            # Simulate #9620 (12:05) stopping out at 12:30:51 via tick exit path.
+            pm = MagicMock()
+            pm.active_trades = [{"id": "trade-9620"}, {"id": "trade-9111"}]
+            pm.update_trades = AsyncMock(return_value=[("trade-9620", "SL_HIT")])
+            tick_feed = MagicMock()
+            tick_feed.is_active = True
+            tick_feed.get_latest_price.return_value = 25420.0
+            with patch("main.asyncio.sleep", new=AsyncMock()), patch("main.settings") as mock_settings:
+                mock_settings.tick_exit_check_interval_seconds = 2.0
+                await main._sleep_with_tick_exits(2, tick_feed, pm, engine)
+
+            assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
+
             # 12:32 (#4046) blocked
             sig_1232 = _make_signal(SetupType.FAILED_BREAKOUT, ts=_ist(2026, 12, 9, 12, 32))
             engine.breakout_detector.update = MagicMock(return_value=sig_1232)
@@ -591,23 +600,33 @@ class TestStorageHelpers:
         assert retry_calls == [1]
         assert rows == []
 
-    @pytest.mark.asyncio
-    async def test_main_shutdown_sets_stop_event_and_prevents_second_page(self, monkeypatch):
+    def test_storage_uses_rlock_and_single_attempt_for_cooldown_lookup(self):
+        st = self._make_storage([SimpleNamespace(data=[{"timestamp": "2026-12-09T06:55:00+00:00"}])])
+        with patch("storage.execute_with_retry") as mock_retry:
+            mock_retry.return_value = SimpleNamespace(data=[{"timestamp": "2026-12-09T06:55:00+00:00"}])
+            st.fetch_latest_signal_timestamp(date(2026, 12, 9), as_of=_ist(2026, 12, 9, 12, 30))
+            assert mock_retry.call_args.kwargs["max_attempts"] == 1
+            assert mock_retry.call_args.kwargs["lock"] is st._client_lock()
+
+            mock_retry.return_value = SimpleNamespace(data=[])
+            st.fetch_recent_volume_history(baseline_days=10, current_date=date(2026, 12, 9))
+            assert mock_retry.call_args.kwargs["lock"] is st._client_lock()
+
+    def _make_held_page_storage(self):
         import threading
 
-        engine = AresEngine()
         page_entered = threading.Event()
         release_page1 = threading.Event()
         page_calls = []
         captured_stop = {}
-
-        st = object.__new__(Storage)
-        st.fetch_latest_signal_timestamp = MagicMock(return_value=None)
-        st.supabase = MagicMock()
         full_page1 = [
             {"id": i, "timestamp": "2027-01-01T05:00:02Z", "candle_features": {"volume": 300000}}
             for i in range(1000)
         ]
+
+        st = object.__new__(Storage)
+        st.fetch_latest_signal_timestamp = MagicMock(return_value=None)
+        st.supabase = MagicMock()
 
         def _exec():
             page_calls.append(1)
@@ -623,61 +642,62 @@ class TestStorageHelpers:
             return orig_fetch(*args, **kwargs)
 
         st.fetch_recent_volume_history = _wrapped_fetch
+        return st, page_entered, release_page1, page_calls, captured_stop
+
+    @pytest.mark.asyncio
+    async def test_main_shutdown_sets_stop_event_drains_trades_before_waiting_and_prevents_second_page(self, monkeypatch):
+        engine = AresEngine()
+        st, page_entered, release_page1, page_calls, captured_stop = self._make_held_page_storage()
+        flushed_while_page_held = False
+
+        async def _flush():
+            nonlocal flushed_while_page_held
+            flushed_while_page_held = (not release_page1.is_set()) and captured_stop["event"].is_set()
+            release_page1.set()
+            return True
+
+        positions = MagicMock(
+            heal_stranded_option_exits=AsyncMock(return_value=[]),
+            flush_pending_trade_updates=AsyncMock(side_effect=_flush),
+        )
         outbox = MagicMock(close=AsyncMock())
 
         async def _init_outbox():
             await asyncio.to_thread(page_entered.wait, 2.0)
             return outbox
 
-        self._patch_main_startup(monkeypatch, st, engine, outbox_coro=_init_outbox)
+        self._patch_main_startup(monkeypatch, st, engine, positions=positions, outbox_coro=_init_outbox)
         await main.run()
         assert captured_stop["event"] is not None
         assert captured_stop["event"].is_set() is True
-        release_page1.set()
-        await asyncio.sleep(0.05)
+        assert flushed_while_page_held is True
         assert page_calls == [1]
         assert engine.thin_liquidity_tracker.baseline_day_count == 0
 
     @pytest.mark.asyncio
     async def test_main_cancel_during_outbox_init_sets_stop_event_and_prevents_second_page(self, monkeypatch):
-        import threading
-
         engine = AresEngine()
-        page_entered = threading.Event()
-        release_page1 = threading.Event()
+        st, page_entered, release_page1, page_calls, captured_stop = self._make_held_page_storage()
         outbox_entered = asyncio.Event()
-        page_calls = []
-        captured_stop = {}
+        flushed_while_page_held = False
 
-        st = object.__new__(Storage)
-        st.fetch_latest_signal_timestamp = MagicMock(return_value=None)
-        st.supabase = MagicMock()
-        full_page1 = [
-            {"id": i, "timestamp": "2027-01-01T05:00:02Z", "candle_features": {"volume": 300000}}
-            for i in range(1000)
-        ]
+        async def _flush():
+            nonlocal flushed_while_page_held
+            flushed_while_page_held = (not release_page1.is_set()) and captured_stop["event"].is_set()
+            release_page1.set()
+            return True
 
-        def _exec():
-            page_calls.append(1)
-            page_entered.set()
-            release_page1.wait(timeout=5.0)
-            return SimpleNamespace(data=full_page1)
-
-        st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.return_value.execute.side_effect = _exec
-        orig_fetch = st.fetch_recent_volume_history
-
-        def _wrapped_fetch(*args, **kwargs):
-            captured_stop["event"] = kwargs.get("stop_event")
-            return orig_fetch(*args, **kwargs)
-
-        st.fetch_recent_volume_history = _wrapped_fetch
+        positions = MagicMock(
+            heal_stranded_option_exits=AsyncMock(return_value=[]),
+            flush_pending_trade_updates=AsyncMock(side_effect=_flush),
+        )
 
         async def _blocking_outbox():
             await asyncio.to_thread(page_entered.wait, 2.0)
             outbox_entered.set()
             await asyncio.Event().wait()
 
-        self._patch_main_startup(monkeypatch, st, engine, outbox_coro=_blocking_outbox)
+        self._patch_main_startup(monkeypatch, st, engine, positions=positions, outbox_coro=_blocking_outbox)
         run_task = asyncio.create_task(main.run())
         await asyncio.wait_for(outbox_entered.wait(), timeout=2.0)
 
@@ -687,8 +707,7 @@ class TestStorageHelpers:
 
         assert captured_stop["event"] is not None
         assert captured_stop["event"].is_set() is True
-        release_page1.set()
-        await asyncio.sleep(0.05)
+        assert flushed_while_page_held is True
         assert page_calls == [1]
         assert engine.thin_liquidity_tracker.baseline_day_count == 0
 
@@ -774,10 +793,11 @@ class TestStorageHelpers:
         self._patch_main_startup(monkeypatch, storage, engine, outbox_coro=_init_outbox)
 
         await main.run()
-        storage.fetch_latest_signal_timestamp.assert_called_once_with(
-            date(2026, 12, 9),
-            as_of=_ist(2026, 12, 9, 12, 30),
-        )
+        call_args = storage.fetch_latest_signal_timestamp.call_args
+        assert call_args.args == (date(2026, 12, 9),)
+        assert call_args.kwargs["as_of"] == _ist(2026, 12, 9, 12, 30)
+        assert call_args.kwargs["max_attempts"] == 1
+        assert call_args.kwargs["stop_event"] is not None
         assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
         assert engine.thin_liquidity_tracker.baseline_day_count == 1
         assert engine.thin_liquidity_tracker.current_bar_count == 1
@@ -863,17 +883,55 @@ class TestStorageHelpers:
         assert exit_checked_while_pending is True
         assert engine.thin_liquidity_tracker.baseline_day_count == 1
         assert engine.thin_liquidity_tracker.current_bar_count == 2
-        assert engine.thin_liquidity_tracker._current_bars[12 * 60 + 30] == 999_000.0
-        assert engine.thin_liquidity_tracker._current_bars[12 * 60 + 25] == 222_000.0
-        assert engine.thin_liquidity_tracker._history[date(2026, 12, 8)][9 * 60 + 15] == 600_000.0
+        probe_cfg = SimpleNamespace(
+            thin_liquidity_baseline_days=10,
+            thin_liquidity_min_baseline_days=1,
+            thin_liquidity_min_session_bars=1,
+            thin_liquidity_recent_window_bars=30,
+            thin_liquidity_min_recent_bars=1,
+            thin_liquidity_min_session_rel_vol=0.60,
+            thin_liquidity_min_recent_rel_vol=0.70,
+        )
+        res = engine.thin_liquidity_tracker.evaluate(_ist(2026, 12, 9, 12, 30), config=probe_cfg)
+        assert res.metrics["session_avg_vol"] == pytest.approx((222_000.0 + 999_000.0) / 2, abs=0.1)
+        assert res.metrics["session_baseline_median"] == 600_000.0
 
     def test_seed_history_after_rollover_preserves_live_session_and_fills_prior_day(self):
         tracker = ThinLiquidityTracker(baseline_days=10)
         tracker.observe(_ist(2026, 12, 10, 9, 15), 750_000.0)
         tracker.seed_history([(_ist(2026, 12, 9, 12, 25), 222_000.0)], current_date=date(2026, 12, 9))
+        probe_cfg = SimpleNamespace(
+            thin_liquidity_baseline_days=10,
+            thin_liquidity_min_baseline_days=1,
+            thin_liquidity_min_session_bars=1,
+            thin_liquidity_recent_window_bars=30,
+            thin_liquidity_min_recent_bars=1,
+            thin_liquidity_min_session_rel_vol=0.60,
+            thin_liquidity_min_recent_rel_vol=0.70,
+        )
+        res = tracker.evaluate(_ist(2026, 12, 10, 12, 25), config=probe_cfg)
         assert tracker.current_bar_count == 1
-        assert tracker._current_bars[9 * 60 + 15] == 750_000.0
-        assert tracker._history[date(2026, 12, 9)][12 * 60 + 25] == 222_000.0
+        assert res.metrics["session_avg_vol"] == 750_000.0
+        assert res.metrics["session_baseline_median"] == 222_000.0
+
+    def test_seed_history_rolls_over_when_current_date_precedes_today(self):
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        tracker.observe(_ist(2026, 12, 8, 9, 15), 600_000.0)
+        tracker.seed_history([(_ist(2026, 12, 9, 9, 15), 250_000.0)], current_date=date(2026, 12, 9))
+        probe_cfg = SimpleNamespace(
+            thin_liquidity_baseline_days=10,
+            thin_liquidity_min_baseline_days=1,
+            thin_liquidity_min_session_bars=1,
+            thin_liquidity_recent_window_bars=30,
+            thin_liquidity_min_recent_bars=1,
+            thin_liquidity_min_session_rel_vol=0.60,
+            thin_liquidity_min_recent_rel_vol=0.70,
+        )
+        res = tracker.evaluate(_ist(2026, 12, 9, 9, 15), config=probe_cfg)
+        assert tracker.baseline_day_count == 1
+        assert tracker.current_bar_count == 1
+        assert res.metrics["session_avg_vol"] == 250_000.0
+        assert res.metrics["session_baseline_median"] == 600_000.0
 
     @pytest.mark.asyncio
     async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch, capsys):

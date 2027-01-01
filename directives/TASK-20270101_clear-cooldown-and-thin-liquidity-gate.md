@@ -61,7 +61,7 @@ Audit of live self-hosted production (`supabase-db`) plus historical archive (`r
      - `rv10 = mean(positive 1m volume from 09:15 IST through current candle start minute) / median_over_prior_10_trading_days(mean(positive 1m volume from 09:15 IST through same IST minute))`
      - `rv30m = mean(last 30 positive 1m candles through current candle start minute) / median_over_prior_10_trading_days(mean(last 30 positive 1m candles through same IST minute))`
    - **Escape hatch:** If `rv10 < 0.60` but `rv30m >= 0.70`, allow the candidate with `reason_code = "RECENT_VOLUME_RECOVERY"`.
-   - **Persistence & legacy rows:** Persist the completed candle's start minute in `candle_features["candle_timestamp"]` inside `ml_signal/collector.py` so startup seeding achieves exact restart parity with live evaluation. Documented fallback for older rows lacking `candle_timestamp` is detailed in the ADR (`floor_to_minute(ml_collection.timestamp_ist) - 1m`, clamped to `>= 09:15 IST`).
+   - **Persistence & legacy rows:** Persist the completed candle's start minute in `candle_features["candle_timestamp"]` inside `ml_signal/collector.py` so startup seeding achieves exact restart parity with live evaluation. Documented fallback for older rows lacking `candle_timestamp` is detailed in the ADR (`floor_to_minute(ml_collection.timestamp_ist) - 1m`, discarded if outside `09:15–15:39 IST`).
    - **Fail-open safety:** Allow with telemetry when `< 15` positive current-session bars (`WARMUP_INSUFFICIENT_BARS`), `< 3` prior baseline days, `< 5` positive bars in the trailing 30m window / insufficient 30m baseline (`BASELINE_UNAVAILABLE`), or startup Supabase load failure. Ignore `volume <= 0` glitch bars.
 
 ---

@@ -157,6 +157,15 @@ class Storage:
             settings.supabase_key,
             options=_supabase_client_options(),
         ))
+        self._supabase_lock = threading.RLock()
+
+    def _client_lock(self) -> threading.RLock:
+        """Return the shared-client lock, lazily creating one for __new__-constructed instances."""
+        lock = getattr(self, "_supabase_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._supabase_lock = lock
+        return lock
 
     async def log_signal(self, signal: AresSignal, spot: float) -> bool:
         """
@@ -201,7 +210,8 @@ class Storage:
             # Require the database to echo the persisted canonical UUID. A
             # successful HTTP response without the expected parent row is not
             # sufficient to let downstream trade writers proceed.
-            response = self.supabase.table("ares_signals").insert(data).execute()
+            with self._client_lock():
+                response = self.supabase.table("ares_signals").insert(data).execute()
             rows = getattr(response, "data", None)
             if not rows or not isinstance(rows[0], dict):
                 raise RuntimeError("Signal insert returned no persisted row")
@@ -228,6 +238,8 @@ class Storage:
         session_date: date,
         *,
         as_of: Optional[datetime] = None,
+        max_attempts: int = 1,
+        stop_event: Optional[threading.Event] = None,
     ) -> Optional[datetime]:
         """Return the latest emitted signal's IST timestamp for ``session_date`` (<= ``as_of``), or None."""
         from oi_watch_context import normalize_ist_timestamp
@@ -254,7 +266,12 @@ class Storage:
             query = query.lte("timestamp", upper_utc) if upper_inclusive else query.lt("timestamp", upper_utc)
             return query.order("timestamp", desc=True).limit(1).execute()
 
-        response = execute_with_retry(_query)
+        response = execute_with_retry(
+            _query,
+            lock=self._client_lock(),
+            max_attempts=max_attempts,
+            stop_event=stop_event,
+        )
         rows = getattr(response, "data", None) or []
         if not rows or not isinstance(rows[0], dict):
             return None
@@ -298,7 +315,7 @@ class Storage:
                 )
 
             try:
-                response = execute_with_retry(_query, stop_event=stop_event)
+                response = execute_with_retry(_query, lock=self._client_lock(), stop_event=stop_event)
             except Exception:
                 if stop_event is not None and stop_event.is_set():
                     break

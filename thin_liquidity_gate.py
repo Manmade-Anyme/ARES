@@ -164,7 +164,7 @@ class ThinLiquidityTracker:
             current_date: Active IST session date. Defaults to ``today`` in IST.
 
         Returns:
-            Count of accepted strictly positive observations.
+            Count of newly merged minutes (skips duplicates and preserves existing live bars).
         """
         today = current_date or datetime.now(IST).date()
         seeded_today: Dict[int, float] = {}
@@ -191,6 +191,12 @@ class ThinLiquidityTracker:
         ]
         if seeded_today:
             if self._current_date is None or self._current_date == today:
+                self._current_date = today
+                pending_merges.append((self._current_bars, seeded_today))
+            elif self._current_date < today:
+                if self._current_bars:
+                    self._history[self._current_date] = self._current_bars
+                self._current_bars = {}
                 self._current_date = today
                 pending_merges.append((self._current_bars, seeded_today))
             elif self._current_date > today:

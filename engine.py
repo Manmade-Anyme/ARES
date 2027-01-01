@@ -576,7 +576,7 @@ class AresEngine:
                 if gate_res.reason_code in ("IV_SUDDEN_REBOUND_OVERRIDE", "OPTION_RESPONSIVE_OVERRIDE"):
                     signal.reasons.append(f"IV Gate confirmed ({gate_res.reason_code}): {gate_res.summary}")
 
-        # 6a-ii. Thin-Liquidity Volume Gate (TASK-20270101).
+        # 6a (after IV gate). Thin-Liquidity Volume Gate (TASK-20270101).
         # Runs for every setup reaching the common entry gate right after IV gate.
         if signal and isinstance(candle, OHLCVCandle) and getattr(settings, "thin_liquidity_gate_enabled", True):
             tl_res = self.thin_liquidity_tracker.evaluate(candle.timestamp, config=settings)

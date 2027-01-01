@@ -20,7 +20,7 @@ from fetchers.tick_feed import TickFeed
 from storage import Storage, PredictionLogger, load_dhan_credentials_from_supabase
 from position_manager import PositionManager
 from config import settings, detector_names, SESSION_DISPLAY
-from oi_watch_context import IST
+from oi_watch_context import IST, normalize_ist_timestamp
 from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
 from detectors.expiry_detector import is_expiry_day_from_api, is_expiry_day_simple, days_to_expiry
 from alerts import _number, send_discord, send_startup_alert, send_error_alert, dispatch_oi_wall_watch_alerts
@@ -1423,48 +1423,65 @@ async def run(shutdown_started=None):
         print(f"{Y}[!] ML Data Collection Logger: table 'ml_collection' not found{RESET}")
         print(f"{Y}    Run ml_signal/schema.sql in Supabase SQL Editor to enable.{RESET}")
 
-    # Seed strict 10m cooldown across mid-session restarts (TASK-20270101).
-    # Pass `as_of=session_now` so a future-dated row cannot hide a valid active cooldown.
-    session_now = _session_now()
-    session_today = session_now.date()
-    try:
-        from datetime import datetime as _dt_cls
-        latest_sig_ts = await asyncio.to_thread(
-            storage.fetch_latest_signal_timestamp,
-            session_today,
-            as_of=session_now,
-        )
-        if isinstance(latest_sig_ts, _dt_cls):
-            from oi_watch_context import normalize_ist_timestamp
-            restored_ts = normalize_ist_timestamp(latest_sig_ts).replace(second=0, microsecond=0)
-            if restored_ts <= normalize_ist_timestamp(session_now):
-                engine.last_signal_time = restored_ts
-                print(f"{G}[+] Cooldown State  : {B}restored{RESET} (last signal {restored_ts.strftime('%H:%M IST')})")
-            else:
-                print(f"{Y}[!] Cooldown State  : ignored future signal timestamp {restored_ts.isoformat()}{RESET}")
-    except Exception as cd_err:
-        print(f"{Y}[!] Cooldown State  : restore unavailable ({cd_err}) — failing open{RESET}")
+    import threading
 
-    # Load thin-liquidity baseline in the background so slow Supabase pagination
-    # never delays WebSocket/REST exit monitoring on a mid-session restart; the
-    # gate fails open until seeding finishes, and seed_history() preserves live bars.
+    # Start WebSocket exit monitoring before optional startup DB reads so open
+    # positions are protected immediately across mid-session restarts.
     volume_seed_task = None
-    volume_seed_stop = None
+    volume_seed_stop = threading.Event()
     watch_outbox = None
     last_watch_candle = None
     session_activity_date = None
     report_sent = {"weekly": False, "monthly": False}
     report_scheduler_task = None
     try:
+        predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
+        if ml_predictor:
+            print(f"{G}[+] ML Predictor     : {B}ACTIVE{RESET} ({predictor_name})")
+        else:
+            print(f"{Y}[!] ML Predictor     : inactive (model not found){RESET}")
+
+        # WebSocket tick feed for exit monitoring (TASK-173, audit item 18).
+        # Best-effort: on failure the loop just falls back to REST-only 60s
+        # exit checks, exactly as before this feature existed.
+        if tick_feed.start():
+            print(f"{G}[+] Tick Feed       : {B}ACTIVE{RESET} (WebSocket exit checks every {settings.tick_exit_check_interval_seconds:.0f}s)")
+        else:
+            print(f"{Y}[!] Tick Feed       : unavailable — falling back to REST-only exit monitoring{RESET}")
+
+        # Seed strict 10m cooldown across mid-session restarts (TASK-20270101).
+        # Pass `as_of=session_now` so a future-dated row cannot hide a valid active cooldown;
+        # keep it single-attempt and interruptible so startup stays responsive.
+        session_now = _session_now()
+        session_today = session_now.date()
+        try:
+            from datetime import datetime as _dt_cls
+            latest_sig_ts = await asyncio.to_thread(
+                storage.fetch_latest_signal_timestamp,
+                session_today,
+                as_of=session_now,
+                max_attempts=1,
+                stop_event=volume_seed_stop,
+            )
+            if isinstance(latest_sig_ts, _dt_cls):
+                restored_ts = normalize_ist_timestamp(latest_sig_ts).replace(second=0, microsecond=0)
+                if restored_ts <= normalize_ist_timestamp(session_now):
+                    engine.last_signal_time = restored_ts
+                    print(f"{G}[+] Cooldown State  : {B}restored{RESET} (last signal {restored_ts.strftime('%H:%M IST')})")
+                else:
+                    print(f"{Y}[!] Cooldown State  : ignored future signal timestamp {restored_ts.isoformat()}{RESET}")
+        except Exception as cd_err:
+            if not volume_seed_stop.is_set():
+                print(f"{Y}[!] Cooldown State  : restore unavailable ({cd_err}) — failing open{RESET}")
+
+        # Load thin-liquidity baseline in the background so slow Supabase pagination
+        # never delays WebSocket/REST exit monitoring on a mid-session restart; the
+        # gate fails open until seeding finishes, and seed_history() preserves live bars.
         if (
             ml_table_ok
             and getattr(settings, "thin_liquidity_gate_enabled", True)
             and hasattr(engine, "thin_liquidity_tracker")
         ):
-            import threading
-
-            volume_seed_stop = threading.Event()
-
             async def _seed_volume_baseline():
                 try:
                     recent_volume_rows = await asyncio.to_thread(
@@ -1490,20 +1507,6 @@ async def run(shutdown_started=None):
                         print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
 
             volume_seed_task = asyncio.create_task(_seed_volume_baseline())
-
-        predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
-        if ml_predictor:
-            print(f"{G}[+] ML Predictor     : {B}ACTIVE{RESET} ({predictor_name})")
-        else:
-            print(f"{Y}[!] ML Predictor     : inactive (model not found){RESET}")
-
-        # WebSocket tick feed for exit monitoring (TASK-173, audit item 18).
-        # Best-effort: on failure the loop just falls back to REST-only 60s
-        # exit checks, exactly as before this feature existed.
-        if tick_feed.start():
-            print(f"{G}[+] Tick Feed       : {B}ACTIVE{RESET} (WebSocket exit checks every {settings.tick_exit_check_interval_seconds:.0f}s)")
-        else:
-            print(f"{Y}[!] Tick Feed       : unavailable — falling back to REST-only exit monitoring{RESET}")
 
         await send_startup_alert(
             pdh, pdl, profile_name,
@@ -2010,12 +2013,6 @@ async def run(shutdown_started=None):
                     await watch_outbox.close()
             finally:
                 try:
-                    if volume_seed_task is not None and not volume_seed_task.done():
-                        volume_seed_task.cancel()
-                        try:
-                            await volume_seed_task
-                        except asyncio.CancelledError:
-                            pass
                     if report_scheduler_task is not None and not report_scheduler_task.done():
                         report_scheduler_task.cancel()
                         try:
@@ -2054,6 +2051,12 @@ async def run(shutdown_started=None):
                     finally:
                         market_outlook.close()
                         tick_feed.stop()
+                        if volume_seed_task is not None and not volume_seed_task.done():
+                            volume_seed_task.cancel()
+                            try:
+                                await volume_seed_task
+                            except asyncio.CancelledError:
+                                pass
 
 
 async def _run_with_sigterm():
