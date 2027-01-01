@@ -527,6 +527,117 @@ class TestStorageHelpers:
         assert rows == [(_ist(2027, 1, 1, 9, 15), 400000.0), (_ist(2027, 1, 1, 10, 29), 300000.0)]
         assert st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.call_count == 2
 
+    def test_fetch_recent_volume_history_stops_between_pages_and_before_retry_on_stop_event(self):
+        import threading
+
+        # 1) Full page 1 returns while stop_event is set -> page 2 must never be fetched.
+        stop_ev = threading.Event()
+        page_entered = threading.Event()
+        release_page1 = threading.Event()
+        calls = []
+        page1 = [
+            {"id": 2, "timestamp": "2027-01-01T05:00:02Z", "candle_features": {"volume": 300000}},
+            {"id": 1, "timestamp": "2027-01-01T04:59:02Z", "candle_features": {"volume": 310000}},
+        ]
+
+        def _exec():
+            calls.append(len(calls) + 1)
+            page_entered.set()
+            release_page1.wait(timeout=5.0)
+            return SimpleNamespace(data=page1)
+
+        st = object.__new__(Storage)
+        st.supabase = MagicMock()
+        st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.return_value.execute.side_effect = _exec
+
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.setdefault(
+                "rows",
+                st.fetch_recent_volume_history(
+                    baseline_days=10,
+                    current_date=date(2027, 1, 1),
+                    page_size=2,
+                    stop_event=stop_ev,
+                ),
+            )
+        )
+        worker.start()
+        assert page_entered.wait(timeout=2.0)
+        stop_ev.set()
+        release_page1.set()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive()
+        assert calls == [1]
+
+        # 2) Transient error after stop_event is set -> execute_with_retry must not retry.
+        retry_calls = []
+
+        def _transient_fail():
+            retry_calls.append(1)
+            stop_ev.set()
+            raise ConnectionError("network reset")
+
+        stop_ev.clear()
+        st2 = object.__new__(Storage)
+        st2.supabase = MagicMock()
+        st2.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.return_value.execute.side_effect = _transient_fail
+        rows = st2.fetch_recent_volume_history(
+            baseline_days=10,
+            current_date=date(2027, 1, 1),
+            page_size=2,
+            stop_event=stop_ev,
+        )
+        assert retry_calls == [1]
+        assert rows == []
+
+    @pytest.mark.asyncio
+    async def test_main_shutdown_sets_stop_event_and_prevents_second_page(self, monkeypatch):
+        import threading
+
+        engine = AresEngine()
+        page_entered = threading.Event()
+        release_page1 = threading.Event()
+        page_calls = []
+        captured_stop = {}
+
+        st = object.__new__(Storage)
+        st.fetch_latest_signal_timestamp = MagicMock(return_value=None)
+        st.supabase = MagicMock()
+        full_page1 = [
+            {"id": i, "timestamp": "2027-01-01T05:00:02Z", "candle_features": {"volume": 300000}}
+            for i in range(1000)
+        ]
+
+        def _exec():
+            page_calls.append(1)
+            page_entered.set()
+            release_page1.wait(timeout=5.0)
+            return SimpleNamespace(data=full_page1)
+
+        st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.return_value.execute.side_effect = _exec
+        orig_fetch = st.fetch_recent_volume_history
+
+        def _wrapped_fetch(*args, **kwargs):
+            captured_stop["event"] = kwargs.get("stop_event")
+            return orig_fetch(*args, **kwargs)
+
+        st.fetch_recent_volume_history = _wrapped_fetch
+        outbox = MagicMock(close=AsyncMock())
+
+        async def _init_outbox():
+            await asyncio.to_thread(page_entered.wait, 2.0)
+            return outbox
+
+        self._patch_main_startup(monkeypatch, st, engine, outbox_coro=_init_outbox)
+        await main.run()
+        assert captured_stop["event"] is not None
+        assert captured_stop["event"].is_set() is True
+        release_page1.set()
+        await asyncio.sleep(0.05)
+        assert page_calls == [1]
+        assert engine.thin_liquidity_tracker.baseline_day_count == 0
+
     def _patch_main_startup(self, monkeypatch, storage, engine, *, positions=None, price=None, clock_times=None, outbox_coro=None):
         now_ts = _ist(2026, 12, 9, 12, 30)
         end_ts = _ist(2026, 12, 9, 15, 45)

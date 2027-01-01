@@ -87,6 +87,7 @@ def execute_with_retry(
     lock: Optional[threading.RLock] = None,
     max_attempts: int = 3,
     base_delay: float = 0.15,
+    stop_event: Optional[threading.Event] = None,
 ):
     """Execute a blocking Supabase call with optional serialization and transient retries."""
     for attempt in range(max_attempts):
@@ -96,14 +97,22 @@ def execute_with_retry(
             with lock:
                 return op()
         except Exception as exc:
-            if not _is_transient_rpc_error(exc) or attempt >= max_attempts - 1:
+            if (
+                not _is_transient_rpc_error(exc)
+                or attempt >= max_attempts - 1
+                or (stop_event is not None and stop_event.is_set())
+            ):
                 raise
             delay = base_delay * (attempt + 1)
             logger.warning(
                 "Transient Supabase RPC error (attempt %d/%d, retrying in %.2fs): %s",
                 attempt + 1, max_attempts, delay, exc,
             )
-            time.sleep(delay)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    raise
+            else:
+                time.sleep(delay)
 
 
 
@@ -258,6 +267,7 @@ class Storage:
         current_date: Optional[date] = None,
         page_size: int = 1000,
         max_rows: int = 15000,
+        stop_event: Optional[threading.Event] = None,
     ) -> List[Tuple[datetime, float]]:
         """Paginate recent ``ml_collection`` volume rows newest-first, keyed by IST candle start."""
         from thin_liquidity_gate import extract_volume_observation
@@ -272,6 +282,8 @@ class Storage:
         log = logging.getLogger(__name__)
 
         while offset < max_rows:
+            if stop_event is not None and stop_event.is_set():
+                break
             end = min(offset + page_size - 1, max_rows - 1)
 
             def _query(start_idx=offset, end_idx=end):
@@ -285,7 +297,12 @@ class Storage:
                     .execute()
                 )
 
-            response = execute_with_retry(_query)
+            try:
+                response = execute_with_retry(_query, stop_event=stop_event)
+            except Exception:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                raise
             batch = getattr(response, "data", None) or []
             if not batch:
                 break

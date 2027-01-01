@@ -1449,18 +1449,26 @@ async def run(shutdown_started=None):
     # never delays WebSocket/REST exit monitoring on a mid-session restart; the
     # gate fails open until seeding finishes, and seed_history() preserves live bars.
     volume_seed_task = None
+    volume_seed_stop = None
     if (
         ml_table_ok
         and getattr(settings, "thin_liquidity_gate_enabled", True)
         and hasattr(engine, "thin_liquidity_tracker")
     ):
+        import threading
+
+        volume_seed_stop = threading.Event()
+
         async def _seed_volume_baseline():
             try:
                 recent_volume_rows = await asyncio.to_thread(
                     storage.fetch_recent_volume_history,
                     settings.thin_liquidity_baseline_days,
                     current_date=session_today,
+                    stop_event=volume_seed_stop,
                 )
+                if volume_seed_stop.is_set():
+                    return
                 if isinstance(recent_volume_rows, list):
                     seeded = engine.thin_liquidity_tracker.seed_history(
                         recent_volume_rows,
@@ -1472,7 +1480,8 @@ async def run(shutdown_started=None):
                         f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
                     )
             except Exception as vol_err:
-                print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
+                if not volume_seed_stop.is_set():
+                    print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
 
         volume_seed_task = asyncio.create_task(_seed_volume_baseline())
 
@@ -1998,6 +2007,8 @@ async def run(shutdown_started=None):
                     await watch_outbox.close()
             finally:
                 try:
+                    if volume_seed_stop is not None:
+                        volume_seed_stop.set()
                     if volume_seed_task is not None and not volume_seed_task.done():
                         volume_seed_task.cancel()
                         try:

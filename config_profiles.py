@@ -214,8 +214,8 @@ class TuningConfig:
 
     # Thin-Liquidity Volume Gate (TASK-20270101).
     # Blocks all setups reaching the common entry gate only when BOTH session
-    # cumulative relative volume (rv10) and trailing 30-positive-candle relative
-    # volume (rv30m) fall below threshold vs. trailing 10-day same-minute median.
+    # mean volume per positive 1m bar (rv10) and trailing 30-positive-candle
+    # mean volume (rv30m) fall below threshold vs. trailing 10-day same-minute median.
     thin_liquidity_gate_enabled: bool = True
     thin_liquidity_baseline_days: int = 10
     thin_liquidity_min_baseline_days: int = 3

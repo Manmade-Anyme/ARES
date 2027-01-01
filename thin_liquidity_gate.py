@@ -1,9 +1,11 @@
 """Thin-liquidity volume gate (TASK-20270101).
 
-Evaluates current-session cumulative 1-minute volume (`rv10`) and trailing
-30-positive-candle volume (`rv30m`) against the trailing 10-trading-day median
-over the same completed-candle IST minute. Fails open when history or warmup
-bars are insufficient so a database blip or missing feed never halts trading.
+Evaluates current-session mean volume per positive 1-minute bar (`rv10`)
+from 09:15 IST through the evaluation minute and trailing 30-positive-candle
+mean volume (`rv30m`), each divided by the median of the prior 10 trading days'
+corresponding means over the same completed-candle IST minute. Fails open when
+history or warmup bars are insufficient so a database blip or missing feed never
+halts trading.
 """
 
 from __future__ import annotations
@@ -183,23 +185,20 @@ class ThinLiquidityTracker:
 
         # Merge without overwriting bars already observed live while a background
         # startup fetch was pending. Newest duplicate within `rows` still wins.
-        accepted = 0
-        for row_date, bars in seeded_hist.items():
-            dest = self._history.setdefault(row_date, {})
-            for tod, vol in bars.items():
-                if tod not in dest:
-                    dest[tod] = vol
-                    accepted += 1
+        pending_merges = [
+            (self._history.setdefault(row_date, {}), bars)
+            for row_date, bars in seeded_hist.items()
+        ]
+        if seeded_today:
+            if self._current_date is None or self._current_date == today:
+                self._current_date = today
+                pending_merges.append((self._current_bars, seeded_today))
+            elif self._current_date > today:
+                pending_merges.append((self._history.setdefault(today, {}), seeded_today))
 
-        if self._current_date is None or self._current_date == today:
-            self._current_date = today
-            for tod, vol in seeded_today.items():
-                if tod not in self._current_bars:
-                    self._current_bars[tod] = vol
-                    accepted += 1
-        elif self._current_date > today and seeded_today:
-            dest = self._history.setdefault(today, {})
-            for tod, vol in seeded_today.items():
+        accepted = 0
+        for dest, bars in pending_merges:
+            for tod, vol in bars.items():
                 if tod not in dest:
                     dest[tod] = vol
                     accepted += 1
