@@ -214,24 +214,36 @@ class Storage:
         except Exception as e:  # pragma: no cover
             raise RuntimeError(f"Failed to persist signal: {e}") from e
 
-    def fetch_latest_signal_timestamp(self, session_date: date) -> Optional[datetime]:
-        """Return the latest emitted signal's IST timestamp for ``session_date``, or None."""
+    def fetch_latest_signal_timestamp(
+        self,
+        session_date: date,
+        *,
+        as_of: Optional[datetime] = None,
+    ) -> Optional[datetime]:
+        """Return the latest emitted signal's IST timestamp for ``session_date`` (<= ``as_of``), or None."""
+        from oi_watch_context import normalize_ist_timestamp
         from thin_liquidity_gate import parse_ist_datetime
 
         start_ist = datetime.combine(session_date, dt_time(0, 0), tzinfo=IST)
+        day_end_ist = start_ist + timedelta(days=1)
         start_utc = to_utc_iso(start_ist)
-        end_utc = to_utc_iso(start_ist + timedelta(days=1))
+        if as_of is not None:
+            as_of_ist = normalize_ist_timestamp(as_of)
+            if as_of_ist < day_end_ist:
+                upper_utc, upper_inclusive = to_utc_iso(as_of_ist), True
+            else:
+                upper_utc, upper_inclusive = to_utc_iso(day_end_ist), False
+        else:
+            upper_utc, upper_inclusive = to_utc_iso(day_end_ist), False
 
         def _query():
-            return (
+            query = (
                 self.supabase.table("ares_signals")
                 .select("timestamp")
                 .gte("timestamp", start_utc)
-                .lt("timestamp", end_utc)
-                .order("timestamp", desc=True)
-                .limit(1)
-                .execute()
             )
+            query = query.lte("timestamp", upper_utc) if upper_inclusive else query.lt("timestamp", upper_utc)
+            return query.order("timestamp", desc=True).limit(1).execute()
 
         response = execute_with_retry(_query)
         rows = getattr(response, "data", None) or []

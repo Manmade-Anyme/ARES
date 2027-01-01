@@ -1423,12 +1423,17 @@ async def run(shutdown_started=None):
         print(f"{Y}[!] ML Data Collection Logger: table 'ml_collection' not found{RESET}")
         print(f"{Y}    Run ml_signal/schema.sql in Supabase SQL Editor to enable.{RESET}")
 
-    # Seed strict 10m cooldown and thin-liquidity baseline across mid-session restarts (TASK-20270101).
+    # Seed strict 10m cooldown across mid-session restarts (TASK-20270101).
+    # Pass `as_of=session_now` so a future-dated row cannot hide a valid active cooldown.
     session_now = _session_now()
     session_today = session_now.date()
     try:
         from datetime import datetime as _dt_cls
-        latest_sig_ts = await asyncio.to_thread(storage.fetch_latest_signal_timestamp, session_today)
+        latest_sig_ts = await asyncio.to_thread(
+            storage.fetch_latest_signal_timestamp,
+            session_today,
+            as_of=session_now,
+        )
         if isinstance(latest_sig_ts, _dt_cls):
             from oi_watch_context import normalize_ist_timestamp
             restored_ts = normalize_ist_timestamp(latest_sig_ts).replace(second=0, microsecond=0)
@@ -1440,29 +1445,36 @@ async def run(shutdown_started=None):
     except Exception as cd_err:
         print(f"{Y}[!] Cooldown State  : restore unavailable ({cd_err}) — failing open{RESET}")
 
+    # Load thin-liquidity baseline in the background so slow Supabase pagination
+    # never delays WebSocket/REST exit monitoring on a mid-session restart; the
+    # gate fails open until seeding finishes, and seed_history() preserves live bars.
+    volume_seed_task = None
     if (
         ml_table_ok
         and getattr(settings, "thin_liquidity_gate_enabled", True)
         and hasattr(engine, "thin_liquidity_tracker")
     ):
-        try:
-            recent_volume_rows = await asyncio.to_thread(
-                storage.fetch_recent_volume_history,
-                settings.thin_liquidity_baseline_days,
-                current_date=session_today,
-            )
-            if isinstance(recent_volume_rows, list):
-                seeded = engine.thin_liquidity_tracker.seed_history(
-                    recent_volume_rows,
+        async def _seed_volume_baseline():
+            try:
+                recent_volume_rows = await asyncio.to_thread(
+                    storage.fetch_recent_volume_history,
+                    settings.thin_liquidity_baseline_days,
                     current_date=session_today,
                 )
-                print(
-                    f"{G}[+] Volume Baseline : {B}{engine.thin_liquidity_tracker.baseline_day_count}d loaded{RESET} "
-                    f"({seeded} bars seeded; rv10<{settings.thin_liquidity_min_session_rel_vol:.2f}x "
-                    f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
-                )
-        except Exception as vol_err:
-            print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
+                if isinstance(recent_volume_rows, list):
+                    seeded = engine.thin_liquidity_tracker.seed_history(
+                        recent_volume_rows,
+                        current_date=session_today,
+                    )
+                    print(
+                        f"{G}[+] Volume Baseline : {B}{engine.thin_liquidity_tracker.baseline_day_count}d loaded{RESET} "
+                        f"({seeded} bars seeded; rv10<{settings.thin_liquidity_min_session_rel_vol:.2f}x "
+                        f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
+                    )
+            except Exception as vol_err:
+                print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
+
+        volume_seed_task = asyncio.create_task(_seed_volume_baseline())
 
     predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
     if ml_predictor:
@@ -1986,6 +1998,12 @@ async def run(shutdown_started=None):
                     await watch_outbox.close()
             finally:
                 try:
+                    if volume_seed_task is not None and not volume_seed_task.done():
+                        volume_seed_task.cancel()
+                        try:
+                            await volume_seed_task
+                        except asyncio.CancelledError:
+                            pass
                     if report_scheduler_task is not None and not report_scheduler_task.done():
                         report_scheduler_task.cancel()
                         try:

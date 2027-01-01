@@ -1,5 +1,6 @@
 """Unit and acceptance tests for Thin-Liquidity Gate & strict 10m cooldown (TASK-20270101)."""
 
+import asyncio
 from datetime import date, datetime, time, timedelta
 import json
 from types import SimpleNamespace
@@ -460,6 +461,8 @@ class TestStorageHelpers:
         gt = st.supabase.table.return_value.select.return_value.gte.return_value
         lt_order = gt.lt.return_value.order.return_value
         lt_order.limit.return_value.execute.side_effect = responses if len(responses) == 1 else None
+        lte_order = gt.lte.return_value.order.return_value
+        lte_order.limit.return_value.execute.side_effect = responses if len(responses) == 1 else None
         gt.order.return_value.order.return_value.range.return_value.execute.side_effect = responses
         return st
 
@@ -469,7 +472,41 @@ class TestStorageHelpers:
         assert st.fetch_latest_signal_timestamp(date(2026, 12, 9)) == datetime(
             2026, 12, 9, 12, 25, 0, 500000, tzinfo=IST
         )
-        st.supabase.table.return_value.select.return_value.gte.return_value.lt.assert_called_once()
+        gt = st.supabase.table.return_value.select.return_value.gte.return_value
+        gt.lt.assert_called_once_with("timestamp", "2026-12-09T18:30:00+00:00")
+
+    def test_fetch_latest_signal_timestamp_applies_as_of_upper_bound_in_query(self):
+        # Mixed rows (12:25 valid, 12:31 future): query applies <= 12:30 IST before ordering/limiting.
+        db_rows = [
+            {"timestamp": "2026-12-09T07:01:00+00:00"},  # 12:31 IST (future)
+            {"timestamp": "2026-12-09T06:55:00+00:00"},  # 12:25 IST (valid active cooldown)
+        ]
+        st = object.__new__(Storage)
+        st.supabase = MagicMock()
+        captured = {}
+
+        def _lte(col, bound):
+            captured["op"] = ("lte", col, bound)
+            filtered = [r for r in db_rows if r[col] <= bound]
+            order_mock = MagicMock()
+            order_mock.limit.return_value.execute.return_value = SimpleNamespace(
+                data=sorted(filtered, key=lambda r: r[col], reverse=True)[:1]
+            )
+            return SimpleNamespace(order=MagicMock(return_value=order_mock))
+
+        gt = st.supabase.table.return_value.select.return_value.gte.return_value
+        gt.lte.side_effect = _lte
+        ts = st.fetch_latest_signal_timestamp(date(2026, 12, 9), as_of=_ist(2026, 12, 9, 12, 30))
+        assert captured["op"] == ("lte", "timestamp", "2026-12-09T07:00:00+00:00")
+        gt.lt.assert_not_called()
+        assert ts == _ist(2026, 12, 9, 12, 25)
+
+        # Past next IST midnight falls back to exclusive end-of-day bound.
+        st2 = self._make_storage([SimpleNamespace(data=[{"timestamp": "2026-12-09T06:55:00+00:00"}])])
+        assert st2.fetch_latest_signal_timestamp(date(2026, 12, 9), as_of=_ist(2026, 12, 10, 0, 5)) == _ist(2026, 12, 9, 12, 25)
+        gt2 = st2.supabase.table.return_value.select.return_value.gte.return_value
+        gt2.lt.assert_called_once_with("timestamp", "2026-12-09T18:30:00+00:00")
+        gt2.lte.assert_not_called()
 
     def test_fetch_recent_volume_history_paginates_newest_first_and_stops_on_short_page(self):
         # First page fills page_size=2 (10:29 + zero-vol row); second page is short (09:15) so loop stops without a 3rd query.
@@ -490,25 +527,26 @@ class TestStorageHelpers:
         assert rows == [(_ist(2027, 1, 1, 9, 15), 400000.0), (_ist(2027, 1, 1, 10, 29), 300000.0)]
         assert st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.call_count == 2
 
-    def _patch_main_startup(self, monkeypatch, storage, engine):
+    def _patch_main_startup(self, monkeypatch, storage, engine, *, positions=None, price=None, clock_times=None, outbox_coro=None):
         now_ts = _ist(2026, 12, 9, 12, 30)
         end_ts = _ist(2026, 12, 9, 15, 45)
-        positions = MagicMock(
+        positions = positions or MagicMock(
             heal_stranded_option_exits=AsyncMock(return_value=[]),
             flush_pending_trade_updates=AsyncMock(return_value=True),
         )
-        price = MagicMock(fetch_previous_day_context=AsyncMock(return_value=(24100.0, 23900.0, 24000.0)))
+        price = price or MagicMock(fetch_previous_day_context=AsyncMock(return_value=(24100.0, 23900.0, 24000.0)))
         collector = MagicMock()
         collector.check_table_exists.return_value = True
         feed = MagicMock()
         feed.start.return_value = False
+        feed.is_active = False
         predictor = MagicMock()
         predictor.load_model.side_effect = ValueError("no model")
         quote_service = MagicMock(flush=AsyncMock())
         quote_service.reconcile_selected_contract.return_value = False
         outbox = MagicMock(close=AsyncMock())
         clock = MagicMock()
-        clock.now.side_effect = [end_ts]
+        clock.now.side_effect = clock_times or [end_ts]
         monkeypatch.setattr("quote_service.get_quote_service", lambda: quote_service)
 
         for name, instance in {
@@ -529,43 +567,170 @@ class TestStorageHelpers:
             "PredictionLogger": MagicMock(),
         }.items():
             monkeypatch.setattr(main, name, MagicMock(return_value=instance))
+        session_times = iter([now_ts, end_ts])
         for name, value in {
             "datetime": clock,
-            "_session_now": MagicMock(side_effect=[now_ts, end_ts]),
+            "_session_now": MagicMock(side_effect=lambda: next(session_times, end_ts)),
             "load_dhan_credentials_from_supabase": MagicMock(),
             "is_expiry_day_from_api": AsyncMock(return_value=False),
             "send_startup_alert": AsyncMock(),
-            "initialize_oi_watch_outbox": AsyncMock(return_value=outbox),
+            "initialize_oi_watch_outbox": outbox_coro or AsyncMock(return_value=outbox),
             "_retry_option_lifecycle_outbox": AsyncMock(),
             "_ensure_performance_reports_sent": AsyncMock(),
             "_run_in_session_report_scheduler": AsyncMock(),
             "print_banner": MagicMock(),
         }.items():
             monkeypatch.setattr(main, name, value)
+        return feed, outbox
 
     @pytest.mark.asyncio
     async def test_main_startup_restores_cooldown_and_seeds_volume_baseline(self, monkeypatch):
         engine = AresEngine()
         storage = MagicMock()
         storage.fetch_latest_signal_timestamp.return_value = _ist(2026, 12, 9, 12, 25, 14)
-        storage.fetch_recent_volume_history.return_value = [
-            (_ist(2026, 12, 8, 9, 15), 600_000.0),
-            (_ist(2026, 12, 9, 9, 15), 500_000.0),
-        ]
-        self._patch_main_startup(monkeypatch, storage, engine)
+        loop = asyncio.get_running_loop()
+        fetched = asyncio.Event()
+
+        def _fetch(*_args, **_kwargs):
+            loop.call_soon_threadsafe(fetched.set)
+            return [
+                (_ist(2026, 12, 8, 9, 15), 600_000.0),
+                (_ist(2026, 12, 9, 9, 15), 500_000.0),
+            ]
+
+        storage.fetch_recent_volume_history.side_effect = _fetch
+        outbox = MagicMock(close=AsyncMock())
+
+        async def _init_outbox():
+            await asyncio.wait_for(fetched.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            return outbox
+
+        self._patch_main_startup(monkeypatch, storage, engine, outbox_coro=_init_outbox)
 
         await main.run()
+        storage.fetch_latest_signal_timestamp.assert_called_once_with(
+            date(2026, 12, 9),
+            as_of=_ist(2026, 12, 9, 12, 30),
+        )
         assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
         assert engine.thin_liquidity_tracker.baseline_day_count == 1
         assert engine.thin_liquidity_tracker.current_bar_count == 1
+
+    @pytest.mark.asyncio
+    async def test_main_startup_monitors_exits_while_volume_history_pending_and_preserves_live_bars(self, monkeypatch):
+        import threading
+
+        engine = AresEngine()
+        loop = asyncio.get_running_loop()
+        fetch_started = asyncio.Event()
+        release_history = threading.Event()
+        exit_checked_while_pending = False
+
+        def _slow_fetch(*_args, **_kwargs):
+            loop.call_soon_threadsafe(fetch_started.set)
+            release_history.wait(timeout=5.0)
+            return [
+                (_ist(2026, 12, 8, 9, 15), 500_000.0),
+                (_ist(2026, 12, 8, 9, 15), 600_000.0),  # newer duplicate within DB batch wins
+                (_ist(2026, 12, 9, 12, 25), 222_000.0),  # missing live minute -> filled
+                (_ist(2026, 12, 9, 12, 30), 111_000.0),  # already observed live -> must NOT overwrite
+            ]
+
+        storage = MagicMock()
+        storage.fetch_latest_signal_timestamp.return_value = _ist(2026, 12, 9, 12, 25)
+        storage.fetch_recent_volume_history.side_effect = _slow_fetch
+
+        live_ts = _ist(2026, 12, 9, 12, 30)
+        end_ts = _ist(2026, 12, 9, 15, 45)
+        positions = MagicMock(
+            active_trades=[{"id": "open-1"}],
+            heal_stranded_option_exits=AsyncMock(return_value=[]),
+            flush_pending_trade_updates=AsyncMock(return_value=True),
+            retry_pending_reference_registrations=AsyncMock(),
+            reconcile_completed_candle_exits=AsyncMock(return_value=[]),
+            update_atr_trailing=AsyncMock(return_value=[]),
+        )
+        price = MagicMock(
+            fetch_previous_day_context=AsyncMock(return_value=(24100.0, 23900.0, 24000.0)),
+            fetch_latest_candle=AsyncMock(return_value=None),
+            fetch_latest_spot=AsyncMock(return_value=25300.0),
+            watch_candles=[],
+        )
+
+        real_sleep = asyncio.sleep
+
+        async def _update_trades(*_args, **_kwargs):
+            nonlocal exit_checked_while_pending
+            await asyncio.wait_for(fetch_started.wait(), timeout=2.0)
+            # Proof: real REST exit monitoring runs while the history read is STILL blocked!
+            exit_checked_while_pending = (not release_history.is_set()) and feed.start.called
+            engine.thin_liquidity_tracker.observe(live_ts, 999_000.0)
+            release_history.set()
+            for _ in range(100):
+                if engine.thin_liquidity_tracker.baseline_day_count == 1:
+                    break
+                await real_sleep(0.01)
+            return [("open-1", "SL_HIT")]
+
+        positions.update_trades = AsyncMock(side_effect=_update_trades)
+        times = iter([live_ts, end_ts])
+        feed, _outbox = self._patch_main_startup(
+            monkeypatch,
+            storage,
+            engine,
+            positions=positions,
+            price=price,
+        )
+        main.datetime.now.side_effect = lambda *_a, **_kw: next(times, end_ts)
+        main.OIFetcher.return_value = MagicMock(
+            get_nearest_expiry=AsyncMock(return_value="2026-12-10"),
+            fetch_chain=AsyncMock(return_value=(None, [])),
+        )
+        main.SignalDispatcher.return_value = MagicMock(
+            on_spot=AsyncMock(),
+            on_snapshot=AsyncMock(),
+            dispatch=AsyncMock(),
+        )
+        monkeypatch.setattr(main.asyncio, "sleep", AsyncMock())
+
+        await main.run()
+        assert exit_checked_while_pending is True
+        assert engine.thin_liquidity_tracker.baseline_day_count == 1
+        assert engine.thin_liquidity_tracker.current_bar_count == 2
+        assert engine.thin_liquidity_tracker._current_bars[12 * 60 + 30] == 999_000.0
+        assert engine.thin_liquidity_tracker._current_bars[12 * 60 + 25] == 222_000.0
+        assert engine.thin_liquidity_tracker._history[date(2026, 12, 8)][9 * 60 + 15] == 600_000.0
+
+    def test_seed_history_after_rollover_preserves_live_session_and_fills_prior_day(self):
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        tracker.observe(_ist(2026, 12, 10, 9, 15), 750_000.0)
+        tracker.seed_history([(_ist(2026, 12, 9, 12, 25), 222_000.0)], current_date=date(2026, 12, 9))
+        assert tracker.current_bar_count == 1
+        assert tracker._current_bars[9 * 60 + 15] == 750_000.0
+        assert tracker._history[date(2026, 12, 9)][12 * 60 + 25] == 222_000.0
 
     @pytest.mark.asyncio
     async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch, capsys):
         engine = AresEngine()
         storage = MagicMock()
         storage.fetch_latest_signal_timestamp.return_value = _ist(2026, 12, 9, 13, 0)
-        storage.fetch_recent_volume_history.side_effect = RuntimeError("db down")
-        self._patch_main_startup(monkeypatch, storage, engine)
+        loop = asyncio.get_running_loop()
+        failed = asyncio.Event()
+
+        def _fail(*_args, **_kwargs):
+            loop.call_soon_threadsafe(failed.set)
+            raise RuntimeError("db down")
+
+        storage.fetch_recent_volume_history.side_effect = _fail
+        outbox = MagicMock(close=AsyncMock())
+
+        async def _init_outbox():
+            await asyncio.wait_for(failed.wait(), timeout=2.0)
+            await asyncio.sleep(0)
+            return outbox
+
+        self._patch_main_startup(monkeypatch, storage, engine, outbox_coro=_init_outbox)
 
         await main.run()
         out = capsys.readouterr().out
