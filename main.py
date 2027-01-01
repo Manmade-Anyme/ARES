@@ -1450,82 +1450,83 @@ async def run(shutdown_started=None):
     # gate fails open until seeding finishes, and seed_history() preserves live bars.
     volume_seed_task = None
     volume_seed_stop = None
-    if (
-        ml_table_ok
-        and getattr(settings, "thin_liquidity_gate_enabled", True)
-        and hasattr(engine, "thin_liquidity_tracker")
-    ):
-        import threading
-
-        volume_seed_stop = threading.Event()
-
-        async def _seed_volume_baseline():
-            try:
-                recent_volume_rows = await asyncio.to_thread(
-                    storage.fetch_recent_volume_history,
-                    settings.thin_liquidity_baseline_days,
-                    current_date=session_today,
-                    stop_event=volume_seed_stop,
-                )
-                if volume_seed_stop.is_set():
-                    return
-                if isinstance(recent_volume_rows, list):
-                    seeded = engine.thin_liquidity_tracker.seed_history(
-                        recent_volume_rows,
-                        current_date=session_today,
-                    )
-                    print(
-                        f"{G}[+] Volume Baseline : {B}{engine.thin_liquidity_tracker.baseline_day_count}d loaded{RESET} "
-                        f"({seeded} bars seeded; rv10<{settings.thin_liquidity_min_session_rel_vol:.2f}x "
-                        f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
-                    )
-            except Exception as vol_err:
-                if not volume_seed_stop.is_set():
-                    print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
-
-        volume_seed_task = asyncio.create_task(_seed_volume_baseline())
-
-    predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
-    if ml_predictor:
-        print(f"{G}[+] ML Predictor     : {B}ACTIVE{RESET} ({predictor_name})")
-    else:
-        print(f"{Y}[!] ML Predictor     : inactive (model not found){RESET}")
-
-    # WebSocket tick feed for exit monitoring (TASK-173, audit item 18).
-    # Best-effort: on failure the loop just falls back to REST-only 60s
-    # exit checks, exactly as before this feature existed.
-    if tick_feed.start():
-        print(f"{G}[+] Tick Feed       : {B}ACTIVE{RESET} (WebSocket exit checks every {settings.tick_exit_check_interval_seconds:.0f}s)")
-    else:
-        print(f"{Y}[!] Tick Feed       : unavailable — falling back to REST-only exit monitoring{RESET}")
-
-    await send_startup_alert(
-        pdh, pdl, profile_name,
-        ml_active=ml_table_ok,
-        predictor_active=ml_predictor is not None,
-        predictor_model_name=predictor_name,
-    )
-
-    watch_outbox = await initialize_oi_watch_outbox()
+    watch_outbox = None
     last_watch_candle = None
     session_activity_date = None
-    prev_iv = None
-    prev_iv_strike = None
-    prev_iv_session_date = None
-    last_vwap_reset_date = None
-    waiting_printed = False
-    buffers_full_printed = False
-    last_error_msg = None
-    last_heartbeat_time = None
-    candle_retry_attempt = 0
     report_sent = {"weekly": False, "monthly": False}
     report_scheduler_task = None
-    if _session_now().time() < time(15, 40):
-        report_scheduler_task = asyncio.create_task(
-            _run_in_session_report_scheduler(storage.supabase, report_sent)
+    try:
+        if (
+            ml_table_ok
+            and getattr(settings, "thin_liquidity_gate_enabled", True)
+            and hasattr(engine, "thin_liquidity_tracker")
+        ):
+            import threading
+
+            volume_seed_stop = threading.Event()
+
+            async def _seed_volume_baseline():
+                try:
+                    recent_volume_rows = await asyncio.to_thread(
+                        storage.fetch_recent_volume_history,
+                        settings.thin_liquidity_baseline_days,
+                        current_date=session_today,
+                        stop_event=volume_seed_stop,
+                    )
+                    if volume_seed_stop.is_set():
+                        return
+                    if isinstance(recent_volume_rows, list):
+                        seeded = engine.thin_liquidity_tracker.seed_history(
+                            recent_volume_rows,
+                            current_date=session_today,
+                        )
+                        print(
+                            f"{G}[+] Volume Baseline : {B}{engine.thin_liquidity_tracker.baseline_day_count}d loaded{RESET} "
+                            f"({seeded} bars seeded; rv10<{settings.thin_liquidity_min_session_rel_vol:.2f}x "
+                            f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
+                        )
+                except Exception as vol_err:
+                    if not volume_seed_stop.is_set():
+                        print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
+
+            volume_seed_task = asyncio.create_task(_seed_volume_baseline())
+
+        predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
+        if ml_predictor:
+            print(f"{G}[+] ML Predictor     : {B}ACTIVE{RESET} ({predictor_name})")
+        else:
+            print(f"{Y}[!] ML Predictor     : inactive (model not found){RESET}")
+
+        # WebSocket tick feed for exit monitoring (TASK-173, audit item 18).
+        # Best-effort: on failure the loop just falls back to REST-only 60s
+        # exit checks, exactly as before this feature existed.
+        if tick_feed.start():
+            print(f"{G}[+] Tick Feed       : {B}ACTIVE{RESET} (WebSocket exit checks every {settings.tick_exit_check_interval_seconds:.0f}s)")
+        else:
+            print(f"{Y}[!] Tick Feed       : unavailable — falling back to REST-only exit monitoring{RESET}")
+
+        await send_startup_alert(
+            pdh, pdl, profile_name,
+            ml_active=ml_table_ok,
+            predictor_active=ml_predictor is not None,
+            predictor_model_name=predictor_name,
         )
 
-    try:
+        watch_outbox = await initialize_oi_watch_outbox()
+        prev_iv = None
+        prev_iv_strike = None
+        prev_iv_session_date = None
+        last_vwap_reset_date = None
+        waiting_printed = False
+        buffers_full_printed = False
+        last_error_msg = None
+        last_heartbeat_time = None
+        candle_retry_attempt = 0
+        if _session_now().time() < time(15, 40):
+            report_scheduler_task = asyncio.create_task(
+                _run_in_session_report_scheduler(storage.supabase, report_sent)
+            )
+
         while True:
             await _retry_option_lifecycle_outbox(position_manager)
             cycle_start_mono = monotonic()
@@ -1995,6 +1996,8 @@ async def run(shutdown_started=None):
     finally:
         if shutdown_started is not None:
             shutdown_started.set()
+        if volume_seed_stop is not None:
+            volume_seed_stop.set()
         try:
             if last_watch_candle is not None:
                 engine.oi_wall_filter.reset_session(last_watch_candle)
@@ -2007,8 +2010,6 @@ async def run(shutdown_started=None):
                     await watch_outbox.close()
             finally:
                 try:
-                    if volume_seed_stop is not None:
-                        volume_seed_stop.set()
                     if volume_seed_task is not None and not volume_seed_task.done():
                         volume_seed_task.cancel()
                         try:

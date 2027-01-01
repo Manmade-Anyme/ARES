@@ -638,6 +638,60 @@ class TestStorageHelpers:
         assert page_calls == [1]
         assert engine.thin_liquidity_tracker.baseline_day_count == 0
 
+    @pytest.mark.asyncio
+    async def test_main_cancel_during_outbox_init_sets_stop_event_and_prevents_second_page(self, monkeypatch):
+        import threading
+
+        engine = AresEngine()
+        page_entered = threading.Event()
+        release_page1 = threading.Event()
+        outbox_entered = asyncio.Event()
+        page_calls = []
+        captured_stop = {}
+
+        st = object.__new__(Storage)
+        st.fetch_latest_signal_timestamp = MagicMock(return_value=None)
+        st.supabase = MagicMock()
+        full_page1 = [
+            {"id": i, "timestamp": "2027-01-01T05:00:02Z", "candle_features": {"volume": 300000}}
+            for i in range(1000)
+        ]
+
+        def _exec():
+            page_calls.append(1)
+            page_entered.set()
+            release_page1.wait(timeout=5.0)
+            return SimpleNamespace(data=full_page1)
+
+        st.supabase.table.return_value.select.return_value.gte.return_value.order.return_value.order.return_value.range.return_value.execute.side_effect = _exec
+        orig_fetch = st.fetch_recent_volume_history
+
+        def _wrapped_fetch(*args, **kwargs):
+            captured_stop["event"] = kwargs.get("stop_event")
+            return orig_fetch(*args, **kwargs)
+
+        st.fetch_recent_volume_history = _wrapped_fetch
+
+        async def _blocking_outbox():
+            await asyncio.to_thread(page_entered.wait, 2.0)
+            outbox_entered.set()
+            await asyncio.Event().wait()
+
+        self._patch_main_startup(monkeypatch, st, engine, outbox_coro=_blocking_outbox)
+        run_task = asyncio.create_task(main.run())
+        await asyncio.wait_for(outbox_entered.wait(), timeout=2.0)
+
+        run_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+
+        assert captured_stop["event"] is not None
+        assert captured_stop["event"].is_set() is True
+        release_page1.set()
+        await asyncio.sleep(0.05)
+        assert page_calls == [1]
+        assert engine.thin_liquidity_tracker.baseline_day_count == 0
+
     def _patch_main_startup(self, monkeypatch, storage, engine, *, positions=None, price=None, clock_times=None, outbox_coro=None):
         now_ts = _ist(2026, 12, 9, 12, 30)
         end_ts = _ist(2026, 12, 9, 15, 45)
