@@ -393,7 +393,8 @@ The [weekly ML workflow](.github/workflows/ml_training.yml) performs audited tra
 | Active market session | **09:15–15:30 IST**, with the bounded final-bar analysis described above. |
 | REST cadence | **60 seconds**; tick monitoring continues between polls. |
 | Candle history | Rolling buffer capacity is **30 fresh completed candles**. Readiness is detector-specific; there is no universal 30-bar entry gate. Startup history rebuilds VWAP but is not replayed into this buffer. |
-| Signal cooldown | **10 minutes** on both expiry and non-expiry profiles, across emitted signals; an initial SL exit clears the cooldown. |
+| Signal cooldown | **10 minutes** strict on both expiry and non-expiry profiles, across emitted signals (restored from `ares_signals` on mid-session restarts; `SL_HIT` does not clear the timer). |
+| Thin-liquidity gate | Runs after the IV gate across all setups at `engine.py` step `6a`; blocks iff session `rv10 < 0.60x` **and** trailing 30-positive-candle `rv30m < 0.70x` vs. trailing 10-day same-minute median (fails open on warmup/missing baseline; zero extra Dhan calls). |
 | ATR runner | Completed **5m** spot bars, Wilder **ATR(5)**, **HHV/LLV(10)**, multiplier **2.5**. |
 | Session carry | Registered trades persist across sessions; ATR inputs reset for a new session while the locked stop remains. |
 | Configuration | Trading thresholds in `config_profiles.py`; credentials in `.env` or backend environment secrets. |

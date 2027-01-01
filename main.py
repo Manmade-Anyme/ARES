@@ -258,9 +258,7 @@ async def _apply_buffered_spot_ticks_in_event_order(ticks, position_manager, eng
             kwargs["market_event_time"] = source_at
         elif not _is_fresh_receipt_tick(tick):
             kwargs.update(include_option_policy=False, allow_t2_milestone=False)
-        events = await position_manager.update_trades(float(tick["price"]), **kwargs)
-        if engine is not None and any(event == "SL_HIT" for _, event in events):
-            engine.clear_cooldown()
+        await position_manager.update_trades(float(tick["price"]), **kwargs)
 
 
 def _completed_spot_candles_through(candles, event_at):
@@ -584,9 +582,7 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                         if tick.get("exchange_at") is not None:
                             kwargs["market_event_time"] = tick["exchange_at"]
                         try:
-                            events = await position_manager.update_trades(float(tick["price"]), **kwargs)
-                            if engine is not None and any(event == "SL_HIT" for _, event in events):
-                                engine.clear_cooldown()
+                            await position_manager.update_trades(float(tick["price"]), **kwargs)
                         except Exception as exc:
                             print(f"[-] Buffered option tick fallback deferred: {exc}")
             if isinstance(tick_batch, list):
@@ -634,10 +630,8 @@ async def _sleep_with_tick_exits(total_seconds, tick_feed, position_manager, eng
                     pass
             if price is not None and _has_open_trades(position_manager):
                 try:
-                    events = await position_manager.update_trades(price, **tick_kwargs)
+                    await position_manager.update_trades(price, **tick_kwargs)
                     _schedule_reference_recovery(position_manager, price_fetcher)
-                    if any(ev_type == "SL_HIT" for _, ev_type in events):
-                        engine.clear_cooldown()
                 except Exception as e:
                     print(f"[-] Tick-driven exit check failed: {e}")
             await _resolve_reference_ambiguities(position_manager, tick_feed)
@@ -904,10 +898,8 @@ async def _monitor_rest_without_candle(
         pass
     # Risk checks must survive an independent option-chain outage.
     try:
-        events = await position_manager.update_trades(spot)
+        await position_manager.update_trades(spot)
         _schedule_reference_recovery(position_manager, price_fetcher)
-        if engine is not None and any(event == "SL_HIT" for _, event in events):
-            engine.clear_cooldown()
     except Exception as exc:
         logger.warning("REST exit check failed: %s", exc)
     await dispatcher.on_spot(spot)
@@ -1126,8 +1118,6 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                     option_quotes=pm_option_quotes, quote_freshness_at=quote_freshness_at or replayed_at)
                 option_stop_events.extend(events)
                 option_ticks_replayed = index_ticks is not None
-                if engine is not None and any(event == "SL_HIT" for _, event in events):
-                    engine.clear_cooldown()
             except Exception as exc:
                 logger.warning("Option lifecycle monitoring failed: %s", exc)
     if dispatcher is not None:
@@ -1202,11 +1192,9 @@ async def _monitor_completed_atr(candles, position_manager, dispatcher, *, price
                 logger.exception("Pinned option quote execution observation failed; pending exits retained")
     try:
         if index_ticks is None:
-            events = await position_manager.update_atr_trailing(candles)
+            await position_manager.update_atr_trailing(candles)
         else:
-            events = await _replay_spot_atr_with_ticks(candles, position_manager, index_ticks)
-        if engine is not None and any(event == "SL_HIT" for _, event in events):
-            engine.clear_cooldown()
+            await _replay_spot_atr_with_ticks(candles, position_manager, index_ticks)
     except Exception as exc:
         logger.warning("Completed ATR monitoring failed: %s", exc)
     if dispatcher is not None:
@@ -1265,10 +1253,8 @@ async def _fetch_candle_with_protection(price_fetcher, position_manager, dispatc
                         kwargs = {"event_time": tick["received_at"], "only_option_policy": True}
                         if tick.get("exchange_at") is not None:
                             kwargs["market_event_time"] = tick["exchange_at"]
-                        events = await position_manager.update_trades(
+                        await position_manager.update_trades(
                             float(tick["price"]), **kwargs)
-                        if engine is not None and any(event == "SL_HIT" for _, event in events):
-                            engine.clear_cooldown()
                     except Exception as exc:
                         logger.warning("Option tick replay deferred: %s", exc)
             if buffered_ticks and dispatcher is not None:
@@ -1437,6 +1423,46 @@ async def run(shutdown_started=None):
         print(f"{Y}[!] ML Data Collection Logger: table 'ml_collection' not found{RESET}")
         print(f"{Y}    Run ml_signal/schema.sql in Supabase SQL Editor to enable.{RESET}")
 
+    # Seed strict 10m cooldown and thin-liquidity baseline across mid-session restarts (TASK-20270101).
+    session_now = _session_now()
+    session_today = session_now.date()
+    try:
+        latest_sig_ts = await asyncio.to_thread(storage.fetch_latest_signal_timestamp, session_today)
+        if isinstance(latest_sig_ts, datetime):
+            from oi_watch_context import normalize_ist_timestamp
+            restored_ts = normalize_ist_timestamp(latest_sig_ts).replace(second=0, microsecond=0)
+            if restored_ts <= normalize_ist_timestamp(session_now):
+                engine.last_signal_time = restored_ts
+                print(f"{G}[+] Cooldown State  : {B}restored{RESET} (last signal {restored_ts.strftime('%H:%M IST')})")
+            else:
+                print(f"{Y}[!] Cooldown State  : ignored future signal timestamp {restored_ts.isoformat()}{RESET}")
+    except Exception as cd_err:
+        print(f"{Y}[!] Cooldown State  : restore unavailable ({cd_err}) — failing open{RESET}")
+
+    if (
+        ml_table_ok
+        and getattr(settings, "thin_liquidity_gate_enabled", True)
+        and hasattr(engine, "thin_liquidity_tracker")
+    ):
+        try:
+            recent_volume_rows = await asyncio.to_thread(
+                storage.fetch_recent_volume_history,
+                settings.thin_liquidity_baseline_days,
+                current_date=session_today,
+            )
+            if isinstance(recent_volume_rows, list):
+                seeded = engine.thin_liquidity_tracker.seed_history(
+                    recent_volume_rows,
+                    current_date=session_today,
+                )
+                print(
+                    f"{G}[+] Volume Baseline : {B}{engine.thin_liquidity_tracker.baseline_day_count}d loaded{RESET} "
+                    f"({seeded} bars seeded; rv10<{settings.thin_liquidity_min_session_rel_vol:.2f}x "
+                    f"AND rv30m<{settings.thin_liquidity_min_recent_rel_vol:.2f}x)"
+                )
+        except Exception as vol_err:
+            print(f"{Y}[!] Volume Baseline : unavailable ({vol_err}) — thin-liquidity gate failing open{RESET}")
+
     predictor_name = ml_predictor.model_filename if ml_predictor else "v1.joblib"
     if ml_predictor:
         print(f"{G}[+] ML Predictor     : {B}ACTIVE{RESET} ({predictor_name})")
@@ -1551,12 +1577,10 @@ async def run(shutdown_started=None):
                     candle_fetched = True
                     final_exit_checked = True
                     try:
-                        events = await position_manager.update_trades(
+                        await position_manager.update_trades(
                             candle.close, candle_high=candle.high, candle_low=candle.low,
                             candle_timestamp=candle.timestamp,
                         )
-                        if any(event == "SL_HIT" for _, event in events):
-                            engine.clear_cooldown()
                     except Exception as exc:
                         logger.warning("Final candle exit check failed: %s", exc)
                 else:
@@ -1866,14 +1890,9 @@ async def run(shutdown_started=None):
                 # intrabar SL/target detection (TASK-172, audit item 11).
                 if not final_exit_checked:
                     try:
-                        trade_events = await position_manager.update_trades(
+                        await position_manager.update_trades(
                             spot, candle_high=candle.high, candle_low=candle.low, candle_timestamp=candle.timestamp,
                         )
-                        # A stop-out frees the engine cooldown so the next setup can be
-                        # taken immediately instead of waiting out the timer.
-                        if any(ev_type == "SL_HIT" for _, ev_type in trade_events):
-                            engine.clear_cooldown()
-                            print(f"{Y}[{now.strftime('%H:%M:%S')}] 🔓 Cooldown cleared after stop-out — re-entry unlocked.{RESET}")
                         _schedule_option_reference_capture(position_manager, price_fetcher)
                     except Exception as pm_update_err:
                         print(f"{R}[{now.strftime('%H:%M:%S')}] ⚠️ Position manager update_trades failed: {pm_update_err}{RESET}")

@@ -2,6 +2,14 @@
 
 A chronological log of session updates, technical decisions, and validation steps for the ARES Nifty 50 options trading system.
 
+## 2027-01-01 · Strict 10m Cooldown & Thin-Liquidity Volume Gate (`TASK-20270101`)
+
+Audited live self-hosted `supabase-db` (`153` closed trades, `35` days, `2026-11-12`–`2027-01-01`) and archive (`reports/backups/2026-11-12/`, `105` days, `552` trades) after New Year's Day dead-liquidity session (`2027-01-01`: `3W / 5L`, `−31.00` spot / `−18.20` opt / `−24.80` opt_ref).
+- **Strict 10m Cooldown:** Removed `AresEngine.clear_cooldown()` and all 9 `SL_HIT` call sites in `main.py` (fixing the cross-trade cooldown wipe bug seen on `2026-12-09`: `#9620` `12:05` hit `SL_HIT` at `12:30:51` while `#9111` `12:25` stayed open, unlocking `#4046` at `12:32`). Added `Storage.fetch_latest_signal_timestamp()` to restore `engine.last_signal_time` across mid-session restarts.
+- **Thin-Liquidity Gate (`thin_liquidity_gate.py`):** Runs right after `iv_option_gate` at `engine.py` step `6a` for every setup type (leaving non-core detector logic untouched). Blocks iff `rv10 < 0.60x` AND `rv30m < 0.70x` (using last 30 strictly positive 1m candles vs trailing 10-day same-minute median); allows `RECENT_VOLUME_RECOVERY` when `rv30m >= 0.70x`; fails open on warmup, missing baseline, or DB error. Persists `candle_features["candle_timestamp"]` in `ml_signal/collector.py` with documented legacy `poll_minute - 1m` fallback in `extract_volume_observation()`. Added paginated `Storage.fetch_recent_volume_history()` and `"REJECTED_BY_THIN_LIQUIDITY"` in `detectors/oi_wall_entry.py`.
+- **P&L on historically flagged entries (not counterfactual net P&L):** Dhan 1m replay vs. `153` prod trades flagged `14` entries across `5` sessions (`−82.20` opt / `−85.00` opt_ref). Original `ml_collection` audit flagged `15` live prod entries (`−133.69` spot / `−86.45` opt / `−91.70` opt_ref). Strict 10m cooldown flagged `9` live prod `< 10m` entries (`2W / 7L`, `−79.52` spot / `−39.41` opt / `−102.20` opt_ref).
+- **Docs & PR:** `directives/TASK-20270101_clear-cooldown-and-thin-liquidity-gate.md`, `directives/adr/TASK-20270101_thin-liquidity-gate-and-strict-cooldown.md`, and implementation/tests on PR #281 (`feature/TASK-20270101-cooldown-and-thin-liquidity-gate` → `staging`).
+
 ## 2026-12-30 · Fix OI Wall Excursion Anchor, Structural Room Floor & Premium Telemetry (`TASK-20261230`)
 
 Investigated two live `2026-12-30` `OI_WALL_REJECTION` defects in self-hosted `supabase-db` (`ml_collection` `#41447`–`#41454` and `#41505`–`#41518`). Implemented the 3 pure bug fixes only in `detectors/oi_wall_entry.py` (no new gates, no new logic, no new config fields; `config_profiles.py` untouched; proposed `oi_wall_min_retest_body_pts` body gate, single-bar reversal impulse fallback, and `1m` option lookback dropped per user direction).

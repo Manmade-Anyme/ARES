@@ -163,6 +163,15 @@ class MLCollector:
             ts = datetime.fromisoformat(ts)
 
         candle_feats = compute_candle_features(candle_dict)
+        # Persist the completed candle's IST start minute so thin-liquidity
+        # startup seeding matches live evaluation (dataset._numeric_only ignores strings).
+        from thin_liquidity_gate import format_candle_start_ist
+        candle_ts_raw = (
+            candle.get("timestamp") if isinstance(candle, dict) else getattr(candle, "timestamp", None)
+        )
+        candle_ts_iso = format_candle_start_ist(candle_ts_raw)
+        if candle_ts_iso is not None:
+            candle_feats["candle_timestamp"] = candle_ts_iso
 
         vol_feats = compute_volume_features(
             candle_dict["volume"], list(self.volume_history)

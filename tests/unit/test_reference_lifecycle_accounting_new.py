@@ -511,7 +511,7 @@ async def test_protection_poll_drains_spot_ticks_before_option_history_replay(mo
     monkeypatch.setattr(main_module, "_monitor_completed_atr", replay_with_drained_ticks)
     fetcher = SimpleNamespace(fetch_latest_candle=AsyncMock(return_value=None), watch_candles=[])
     dispatcher = SimpleNamespace(on_spot=AsyncMock())
-    engine = SimpleNamespace(clear_cooldown=MagicMock())
+    engine = SimpleNamespace()
 
     await main_module._fetch_candle_with_protection(
         fetcher, pm, dispatcher, engine=engine, tick_feed=feed)
@@ -613,7 +613,7 @@ async def test_tick_loop_sends_buffered_option_ticks_to_chronological_replay(mon
     monkeypatch.setattr(main_module, "_resolve_reference_ambiguities", AsyncMock())
 
     await main_module._sleep_with_tick_exits(
-        0.01, feed, pm, SimpleNamespace(clear_cooldown=lambda: None),
+        0.01, feed, pm, SimpleNamespace(),
         price_fetcher=fetcher,
         respect_close=False)
 
@@ -661,7 +661,7 @@ async def test_tick_loop_applies_receipt_only_tick_in_mixed_batch(monkeypatch):
     monkeypatch.setattr(main_module, "_resolve_reference_ambiguities", AsyncMock())
 
     await main_module._sleep_with_tick_exits(
-        0.01, feed, pm, SimpleNamespace(clear_cooldown=MagicMock()),
+        0.01, feed, pm, SimpleNamespace(),
         price_fetcher=fetcher, respect_close=False)
 
     assert replay_args["index_ticks"] == [second_arrival, first_arrival, receipt_tick]
@@ -709,7 +709,7 @@ async def test_fetch_candle_protection_applies_receipt_only_tick_to_option_trade
     trade["state"] = "OPEN"
     # BEARISH trade: entry ~22552.1, SL = 22577.1
     pm.active_trades = [trade]
-    engine = SimpleNamespace(clear_cooldown=MagicMock())
+    engine = SimpleNamespace()
 
     receipt_at = datetime.now(timezone.utc)
     receipt_tick = {
@@ -729,7 +729,6 @@ async def test_fetch_candle_protection_applies_receipt_only_tick_to_option_trade
     await main_module._fetch_candle_with_protection(fetcher, pm, None, engine=engine, tick_feed=feed)
 
     assert trade["state"] == "CLOSED"
-    engine.clear_cooldown.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -753,7 +752,7 @@ async def test_empty_tick_batch_keeps_exchange_time_for_latest_fallback(monkeypa
             "LTP": trade["entry_price"] + 1,
             "LTT": delayed_exchange_at.strftime("%H:%M:%S"),
         })
-        engine = SimpleNamespace(clear_cooldown=lambda: None)
+        engine = SimpleNamespace()
         monkeypatch.setattr(main_module.asyncio, "sleep", AsyncMock())
         monkeypatch.setattr(main_module.settings, "tick_exit_check_interval_seconds", 1)
         monkeypatch.setattr(main_module, "_schedule_reference_recovery", lambda *_: None)

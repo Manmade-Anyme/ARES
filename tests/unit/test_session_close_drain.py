@@ -352,7 +352,7 @@ async def test_no_new_bar_gets_fresh_rest_exit_and_option_quote_without_detector
 
 
 @pytest.mark.asyncio
-async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
+async def test_rest_exit_survives_chain_failure_and_keeps_cooldown(loop):
     ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)])
     ctx.price.fetch_latest_spot.return_value = 23989.0
     ctx.positions.update_trades.return_value = [("trade", "SL_HIT")]
@@ -362,7 +362,7 @@ async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
     ctx.oi.fetch_chain.side_effect = unavailable
     await main.run()
     ctx.positions.update_trades.assert_awaited_once_with(23989.0)
-    ctx.engine.clear_cooldown.assert_called_once()
+    ctx.engine.clear_cooldown.assert_not_called()
     ctx.dispatcher.on_spot.assert_awaited_once_with(23989.0)
     ctx.dispatcher.on_snapshot.assert_not_awaited()
     ctx.engine.tick.assert_not_called()
@@ -922,7 +922,7 @@ async def test_close_aware_tick_sleep_finishes_protective_callbacks_without_anot
                                      ctx.dispatcher, respect_close=True)
     assert sleeps == [1]
     assert protected == [24000]
-    ctx.engine.clear_cooldown.assert_called_once()
+    ctx.engine.clear_cooldown.assert_not_called()
 
 
 @pytest.mark.parametrize("active", [False, True])

@@ -22,14 +22,14 @@ CREATE TABLE ares_signals (
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, time as dt_time, timezone, timedelta
 import httpx
 import logging
 import math
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from postgrest.exceptions import APIError
 from supabase import ClientOptions, create_client, Client
@@ -213,6 +213,94 @@ class Storage:
             return await loop.run_in_executor(None, _insert)
         except Exception as e:  # pragma: no cover
             raise RuntimeError(f"Failed to persist signal: {e}") from e
+
+    def fetch_latest_signal_timestamp(self, session_date: date) -> Optional[datetime]:
+        """Return the latest emitted signal's IST timestamp for ``session_date``, or None."""
+        from thin_liquidity_gate import parse_ist_datetime
+
+        start_ist = datetime.combine(session_date, dt_time(0, 0), tzinfo=IST)
+        start_utc = to_utc_iso(start_ist)
+        end_utc = to_utc_iso(start_ist + timedelta(days=1))
+
+        def _query():
+            return (
+                self.supabase.table("ares_signals")
+                .select("timestamp")
+                .gte("timestamp", start_utc)
+                .lt("timestamp", end_utc)
+                .order("timestamp", desc=True)
+                .limit(1)
+                .execute()
+            )
+
+        response = execute_with_retry(_query)
+        rows = getattr(response, "data", None) or []
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        return parse_ist_datetime(rows[0].get("timestamp"))
+
+    def fetch_recent_volume_history(
+        self,
+        baseline_days: int = 10,
+        *,
+        current_date: Optional[date] = None,
+        page_size: int = 1000,
+        max_rows: int = 15000,
+    ) -> List[Tuple[datetime, float]]:
+        """Paginate recent ``ml_collection`` volume rows newest-first, keyed by IST candle start."""
+        from thin_liquidity_gate import extract_volume_observation
+
+        today = current_date or datetime.now(IST).date()
+        calendar_days = max(25, int(baseline_days) * 2 + 5)
+        cutoff_utc = to_utc_iso(datetime.combine(today - timedelta(days=calendar_days), dt_time(0, 0), tzinfo=IST))
+        observations: List[Tuple[datetime, float]] = []
+        legacy_count = 0
+        offset = 0
+        truncated = False
+        log = logging.getLogger(__name__)
+
+        while offset < max_rows:
+            end = min(offset + page_size - 1, max_rows - 1)
+
+            def _query(start_idx=offset, end_idx=end):
+                return (
+                    self.supabase.table("ml_collection")
+                    .select("id,timestamp,candle_features")
+                    .gte("timestamp", cutoff_utc)
+                    .order("timestamp", desc=True)
+                    .order("id", desc=True)
+                    .range(start_idx, end_idx)
+                    .execute()
+                )
+
+            response = execute_with_retry(_query)
+            batch = getattr(response, "data", None) or []
+            if not batch:
+                break
+            for row in batch:
+                obs = extract_volume_observation(row)
+                if obs is None:
+                    continue
+                candle_ts, vol, used_legacy = obs
+                if used_legacy:
+                    legacy_count += 1
+                observations.append((candle_ts, vol))
+            offset += len(batch)
+            if offset >= max_rows:
+                truncated = True
+
+        observations.reverse()
+        if truncated:
+            log.warning(
+                "Thin-liquidity baseline hit max_rows=%d; oldest sessions may be truncated.",
+                max_rows,
+            )
+        if legacy_count:
+            log.info(
+                "Thin-liquidity baseline loaded %d legacy ml_collection row(s) via poll-time minus 1m fallback.",
+                legacy_count,
+            )
+        return observations
 
 
 class AnalyticsLogger:

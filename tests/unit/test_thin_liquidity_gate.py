@@ -1,0 +1,575 @@
+"""Unit and acceptance tests for Thin-Liquidity Gate & strict 10m cooldown (TASK-20270101)."""
+
+from datetime import date, datetime, time, timedelta
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from config_profiles import EXPIRY_CONFIG, NON_EXPIRY_CONFIG
+from detectors.oi_wall_entry import OIWallEntryFilter
+from engine import AresEngine
+import main
+from ml_signal.dataset import _numeric_only
+from models import (
+    ATMStrikes,
+    AresSignal,
+    Direction,
+    OHLCVCandle,
+    OIWallBias,
+    OIWallEntryDecision,
+    OIWallTelemetry,
+    OptionRow,
+    SetupType,
+)
+from oi_watch_context import IST
+from storage import Storage
+from thin_liquidity_gate import (
+    ThinLiquidityTracker,
+    extract_volume_observation,
+    format_candle_start_ist,
+)
+
+
+def _ist(y, mo, d, h, mi, s=0):
+    return datetime(y, mo, d, h, mi, s, tzinfo=IST)
+
+
+def _make_candle(ts, volume=500_000, close=25300.0):
+    return OHLCVCandle(
+        timestamp=ts,
+        open=close,
+        high=close + 5.0,
+        low=close - 5.0,
+        close=close,
+        volume=volume,
+        vwap=close,
+    )
+
+
+def _make_atm(spot=25300.0):
+    ce = OptionRow(strike=25300, option_type="CE", ltp=100.0, oi=5_000_000, oi_change_pct=2.0, iv=12.0, delta=0.5)
+    pe = OptionRow(strike=25300, option_type="PE", ltp=100.0, oi=5_000_000, oi_change_pct=2.0, iv=12.0, delta=-0.5)
+    return ATMStrikes(spot_price=spot, ce=ce, pe=pe)
+
+
+def _no_wall_decision():
+    telemetry = OIWallTelemetry(
+        bias=None,
+        entry_status="NO_WALL",
+        filter_state="NO_WALL",
+        rejection_reason=None,
+        initial_interaction_timestamp=None,
+        initial_interaction_price=None,
+        favourable_excursion_pts=None,
+        retest_timestamp=None,
+        reference_price=None,
+        vwap=None,
+        opening_range=None,
+    )
+    return OIWallEntryDecision(
+        status="NO_WALL",
+        wall_key=None,
+        decision_id=None,
+        bias=None,
+        telemetry=telemetry,
+        trigger_price=None,
+        retest_timestamp=None,
+        rejection_reason=None,
+        reference_price=None,
+    )
+
+
+def _make_signal(setup_type, direction=Direction.BULLISH, ts=None):
+    stop_loss = 25284.0 if direction == Direction.BULLISH else 25316.0
+    target_1 = 25325.0 if direction == Direction.BULLISH else 25275.0
+    target_2 = 25355.0 if direction == Direction.BULLISH else 25245.0
+    return AresSignal(
+        setup_type=setup_type,
+        direction=direction,
+        trigger_price=25300.0,
+        stop_loss=stop_loss,
+        target_1=target_1,
+        target_2=target_2,
+        confidence="MEDIUM",
+        reasons=["test"],
+        timestamp=ts or _ist(2027, 1, 1, 10, 15),
+        strike_to_trade=25300,
+        option_type="CE" if direction == Direction.BULLISH else "PE",
+    )
+
+
+def _seed_baseline_days(tracker, *, start_date=date(2026, 12, 18), days=10, vol=600_000.0):
+    rows = []
+    d = start_date
+    seeded_days = 0
+    while seeded_days < days:
+        if d.weekday() < 5:
+            cur = datetime.combine(d, time(9, 15), tzinfo=IST)
+            end = datetime.combine(d, time(15, 30), tzinfo=IST)
+            while cur <= end:
+                rows.append((cur, vol))
+                cur += timedelta(minutes=1)
+            seeded_days += 1
+        d += timedelta(days=1)
+    tracker.seed_history(rows, current_date=date(2027, 1, 1))
+
+
+class TestTimestampAndLegacyFallback:
+    def test_format_candle_start_ist_handles_utc_z_and_short_offset(self):
+        assert format_candle_start_ist("2027-01-01T06:28:45Z") == "2027-01-01T11:58:00+05:30"
+        assert format_candle_start_ist("2027-01-01T06:28:45+00") == "2027-01-01T11:58:00+05:30"
+        assert format_candle_start_ist("2027-01-01T06:28:45.5+00:00") == "2027-01-01T11:58:00+05:30"
+        assert format_candle_start_ist("2027-01-01T06:28:45.12345z") == "2027-01-01T11:58:00+05:30"
+        assert format_candle_start_ist("not-a-timestamp") is None
+
+    def test_extract_prefers_candle_timestamp_and_supports_double_encoded_json(self):
+        row = {
+            "timestamp": "2027-01-01T06:29:02Z",
+            "candle_features": json.dumps(json.dumps({
+                "volume": 250000,
+                "candle_timestamp": "2027-01-01T11:58:00+05:30",
+            })),
+        }
+        ts, vol, used_legacy = extract_volume_observation(row)
+        assert ts == _ist(2027, 1, 1, 11, 58)
+        assert vol == 250000.0
+        assert used_legacy is False
+
+    def test_extract_legacy_fallback_subtracts_one_minute_and_filters_session_bounds(self):
+        valid = {
+            "timestamp": "2027-01-01T03:46:02Z",  # 09:16 IST poll -> 09:15 IST bar
+            "candle_features": {"volume": 500000},
+        }
+        ts, vol, used_legacy = extract_volume_observation(valid)
+        assert ts == _ist(2027, 1, 1, 9, 15)
+        assert vol == 500000.0
+        assert used_legacy is True
+
+        before_open = {
+            "timestamp": "2027-01-01T03:45:02Z",  # 09:15 IST poll -> 09:14 IST (< 09:15)
+            "candle_features": {"volume": 500000},
+        }
+        assert extract_volume_observation(before_open) is None
+
+        zero_vol = {
+            "timestamp": "2027-01-01T05:00:02Z",
+            "candle_features": {"volume": 0},
+        }
+        assert extract_volume_observation(zero_vol) is None
+
+    def test_candle_timestamp_string_is_ignored_by_ml_numeric_only(self):
+        cleaned = _numeric_only({"volume": 250000, "body_pct": 0.1, "candle_timestamp": "2027-01-01T11:58:00+05:30"})
+        assert "candle_timestamp" not in cleaned
+        assert cleaned["volume"] == 250000.0
+
+
+class TestThinLiquidityGateRules:
+    def test_jan_01_acceptance_blocks_7_of_8_allows_1337_and_blocks_1439(self):
+        """Acceptance test mirroring TASK-20270101 Dhan 1m replay semantics:
+        blocks 7/8 entries, allows 13:37 (#3335) on 85% recent-volume recovery,
+        and blocks 14:39 (#4814) when recent 30-positive-candle volume falls to 48%.
+        """
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        _seed_baseline_days(tracker, start_date=date(2026, 12, 18), days=10, vol=600_000.0)
+
+        cur = _ist(2027, 1, 1, 9, 15)
+        end = _ist(2027, 1, 1, 14, 40)
+        while cur <= end:
+            if _ist(2027, 1, 1, 13, 8) <= cur <= _ist(2027, 1, 1, 13, 37):
+                vol = 510_000.0  # 85% of 600k baseline
+            elif _ist(2027, 1, 1, 14, 10) <= cur <= _ist(2027, 1, 1, 14, 39):
+                vol = 288_000.0  # 48% of 600k baseline
+            else:
+                vol = 280_000.0  # ~47% dead holiday tape
+            tracker.observe(cur, vol)
+            cur += timedelta(minutes=1)
+
+        entry_times = ["10:13", "10:14", "10:45", "11:17", "12:25", "12:58", "13:37", "14:39"]
+        results = {}
+        for hm in entry_times:
+            hh, mm = map(int, hm.split(":"))
+            results[hm] = tracker.evaluate(_ist(2027, 1, 1, hh, mm), config=NON_EXPIRY_CONFIG)
+
+        blocked = [hm for hm, res in results.items() if not res.allowed]
+        allowed = [hm for hm, res in results.items() if res.allowed]
+        assert blocked == ["10:13", "10:14", "10:45", "11:17", "12:25", "12:58", "14:39"]
+        assert allowed == ["13:37"]
+        assert results["13:37"].reason_code == "RECENT_VOLUME_RECOVERY"
+        assert results["13:37"].metrics["rv30m"] == pytest.approx(0.85, abs=0.001)
+        assert results["14:39"].reason_code == "THIN_LIQUIDITY_BLOCKED"
+        assert results["14:39"].metrics["rv30m"] == pytest.approx(0.48, abs=0.001)
+
+    def test_rv30m_uses_last_30_strictly_positive_candles_ignoring_zero_glitches(self):
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        _seed_baseline_days(tracker, start_date=date(2026, 12, 18), days=10, vol=600_000.0)
+
+        # Feed 40 low bars, then 30 high bars (75%), then 15 zero-volume glitch bars.
+        cur = _ist(2027, 1, 1, 9, 15)
+        for _ in range(40):
+            tracker.observe(cur, 200_000.0)
+            cur += timedelta(minutes=1)
+        for _ in range(30):
+            tracker.observe(cur, 450_000.0)  # 75% of 600k
+            cur += timedelta(minutes=1)
+        for _ in range(15):
+            tracker.observe(cur, 0.0)  # glitch bars must be ignored
+            cur += timedelta(minutes=1)
+
+        res = tracker.evaluate(cur - timedelta(minutes=1), config=NON_EXPIRY_CONFIG)
+        assert res.allowed is True
+        assert res.reason_code == "RECENT_VOLUME_RECOVERY"
+        assert res.metrics["session_bars"] == 70
+        assert res.metrics["rv30m"] == pytest.approx(0.75, abs=0.001)
+
+    def test_fail_open_conditions(self):
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        # Warmup (< 15 bars)
+        for i in range(10):
+            tracker.observe(_ist(2027, 1, 1, 9, 15 + i), 100_000.0)
+        assert tracker.evaluate(_ist(2027, 1, 1, 9, 24), config=NON_EXPIRY_CONFIG).reason_code == "WARMUP_INSUFFICIENT_BARS"
+
+        # Enough session bars, but < 3 prior days
+        for i in range(10, 20):
+            tracker.observe(_ist(2027, 1, 1, 9, 15 + i), 100_000.0)
+        assert tracker.evaluate(_ist(2027, 1, 1, 9, 34), config=NON_EXPIRY_CONFIG).reason_code == "BASELINE_UNAVAILABLE"
+
+        # Invalid timestamp
+        assert tracker.evaluate("bad", config=NON_EXPIRY_CONFIG).reason_code == "BASELINE_UNAVAILABLE"
+
+        # Pre-market and post-close bars must be ignored by observe() and seed_history()
+        t2 = ThinLiquidityTracker(baseline_days=10)
+        assert t2.seed_history([(_ist(2027, 1, 1, 9, 14), 500_000.0), (_ist(2027, 1, 1, 15, 40), 500_000.0)], current_date=date(2027, 1, 1)) == 0
+        t2.observe(_ist(2027, 1, 1, 9, 14), 500_000.0)
+        t2.observe(_ist(2027, 1, 1, 15, 40), 500_000.0)
+        assert t2.current_bar_count == 0
+
+        # Low rv10 with < 5 trailing positive baseline bars fails open as BASELINE_UNAVAILABLE
+        t3 = ThinLiquidityTracker(baseline_days=10)
+        prior = []
+        for day_offset in (1, 2, 3):
+            d = date(2026, 12, 28) + timedelta(days=day_offset)
+            for i in range(4):
+                prior.append((_ist(d.year, d.month, d.day, 9, 15 + i), 600_000.0))
+        t3.seed_history(prior, current_date=date(2027, 1, 1))
+        for i in range(20):
+            t3.observe(_ist(2027, 1, 1, 9, 15 + i), 200_000.0)
+        assert t3.evaluate(_ist(2027, 1, 1, 9, 34), config=NON_EXPIRY_CONFIG).reason_code == "BASELINE_UNAVAILABLE"
+
+    def test_mid_session_restart_seeding_matches_live_and_rolls_over(self):
+        tracker = ThinLiquidityTracker(baseline_days=10)
+        _seed_baseline_days(tracker, start_date=date(2026, 12, 18), days=10, vol=600_000.0)
+        today_rows = [(_ist(2027, 1, 1, 9, 15) + timedelta(minutes=i), 250_000.0) for i in range(45)]
+        tracker.seed_history(today_rows, current_date=date(2027, 1, 1))
+        # Re-observing duplicate minute overwrites idempotently without growing count.
+        tracker.observe(_ist(2027, 1, 1, 9, 59), 250_000.0)
+        assert tracker.current_bar_count == 45
+        res = tracker.evaluate(_ist(2027, 1, 1, 9, 59), config=NON_EXPIRY_CONFIG)
+        assert res.allowed is False
+        assert res.reason_code == "THIN_LIQUIDITY_BLOCKED"
+
+        # Next trading day rolls completed session into history (capped at 10 days).
+        tracker.observe(_ist(2027, 1, 4, 9, 15), 600_000.0)
+        assert tracker.baseline_day_count == 10
+        assert tracker.current_bar_count == 1
+
+    def test_profiles_share_default_gate_thresholds(self):
+        assert NON_EXPIRY_CONFIG.thin_liquidity_gate_enabled is True
+        assert EXPIRY_CONFIG.thin_liquidity_gate_enabled is True
+        assert NON_EXPIRY_CONFIG.thin_liquidity_min_session_rel_vol == 0.60
+        assert EXPIRY_CONFIG.thin_liquidity_min_recent_rel_vol == 0.70
+
+
+class TestEngineCommonGateAndDec09Cooldown:
+    def _build_thin_engine(self):
+        engine = AresEngine()
+        engine.iv_option_tracker.observe = MagicMock()
+        _seed_baseline_days(engine.thin_liquidity_tracker, start_date=date(2026, 12, 18), days=10, vol=600_000.0)
+        for i in range(40):
+            engine.thin_liquidity_tracker.observe(_ist(2027, 1, 1, 9, 15 + i), 250_000.0)
+        return engine
+
+    @pytest.mark.parametrize("setup_type,detector_attr", [
+        (SetupType.FAILED_BREAKOUT, "breakout_detector"),
+        (SetupType.IV_GATED_BREAKOUT, "iv_breakout_detector"),
+        (SetupType.TREND_EXPANSION_BREAKOUT, "trend_expansion_detector"),
+        (SetupType.TREND_EXPANSION_RECLAIM, "trend_expansion_detector"),
+        (SetupType.TREND_CONTINUATION, "continuation_detector"),
+        (SetupType.EXHAUSTION_REVERSAL, "exhaustion_detector"),
+    ])
+    def test_gate_blocks_every_setup_reaching_step_6a(self, setup_type, detector_attr):
+        engine = self._build_thin_engine()
+        ts = _ist(2027, 1, 1, 10, 0)
+        candle = _make_candle(ts, volume=250_000.0)
+        sig = _make_signal(setup_type, ts=ts)
+        engine.oi_wall_detector.update = MagicMock(return_value=None)
+        engine.oi_wall_filter.update = MagicMock(return_value=_no_wall_decision())
+        engine.breakout_detector.update = MagicMock(return_value=None)
+        engine.continuation_detector.update = MagicMock(return_value=None)
+        engine.trend_expansion_detector.update = MagicMock(return_value=None)
+        engine.iv_breakout_detector.update = MagicMock(return_value=None)
+        engine.exhaustion_detector.update = MagicMock(return_value=None)
+        getattr(engine, detector_attr).update = MagicMock(return_value=sig)
+
+        with patch("engine.evaluate_iv_option_gate") as mock_iv, \
+             patch.object(engine, "_release_suppressed_detector_quota") as mock_release:
+            mock_iv.return_value = SimpleNamespace(
+                allowed=True, reason_code="IV_HEALTHY", summary="ok", to_dict=lambda: {"allowed": True},
+            )
+            result = engine.tick(candle, [], _make_atm(), 0.0, [])
+
+        assert result is None
+        assert engine.latest_thin_liquidity_result["reason_code"] == "THIN_LIQUIDITY_BLOCKED"
+        mock_release.assert_called_once_with(sig)
+
+    def test_oi_wall_rejection_acknowledges_thin_liquidity_and_releases_wall(self):
+        engine = self._build_thin_engine()
+        ts = _ist(2027, 1, 1, 10, 0)
+        candle = _make_candle(ts, volume=250_000.0)
+        bias = OIWallBias(
+            wall_key="PE:25300",
+            wall_strike=25300.0,
+            wall_option_type="PE",
+            direction=Direction.BULLISH,
+            trade_option_type="CE",
+            wall_oi=8_000_000,
+            wall_oi_change_pct=6.0,
+            relative_percentile=95.0,
+            first_seen=ts - timedelta(minutes=10),
+            last_seen=ts,
+            persistence_snapshots=10,
+            persistence_duration_seconds=600.0,
+            state="RETEST_READY",
+            initial_interaction_timestamp=ts - timedelta(minutes=5),
+            initial_interaction_price=25305.0,
+            favourable_excursion_pts=25.0,
+            reasons=("wall",),
+        )
+        qualified = OIWallEntryDecision(
+            status="QUALIFIED",
+            wall_key="PE:25300",
+            decision_id="d1",
+            bias=bias,
+            telemetry=OIWallTelemetry(
+                bias=bias,
+                entry_status="QUALIFIED",
+                filter_state="RETEST_READY",
+                rejection_reason=None,
+                initial_interaction_timestamp=ts - timedelta(minutes=5),
+                initial_interaction_price=25305.0,
+                favourable_excursion_pts=25.0,
+                retest_timestamp=ts,
+                reference_price=25300.0,
+                vwap=25295.0,
+                opening_range=None,
+            ),
+            trigger_price=25300.0,
+            retest_timestamp=ts,
+            rejection_reason=None,
+            reference_price=25300.0,
+        )
+        entry_filter = OIWallEntryFilter()
+        ack = entry_filter.acknowledge(qualified, "REJECTED_BY_THIN_LIQUIDITY")
+        assert ack.status == "EXPIRED"
+        assert ack.rejection_reason == "Rejected by thin-liquidity gate"
+
+        engine.oi_wall_detector.update = MagicMock(return_value=bias)
+        engine.oi_wall_filter.update = MagicMock(return_value=qualified)
+        engine.oi_wall_filter.acknowledge = MagicMock(return_value=ack)
+        engine.breakout_detector.update = MagicMock(return_value=None)
+        engine.continuation_detector.update = MagicMock(return_value=None)
+        engine.trend_expansion_detector.update = MagicMock(return_value=None)
+        engine.iv_breakout_detector.update = MagicMock(return_value=None)
+        engine.exhaustion_detector.update = MagicMock(return_value=None)
+
+        with patch("engine.evaluate_iv_option_gate") as mock_iv:
+            mock_iv.return_value = SimpleNamespace(
+                allowed=True, reason_code="IV_HEALTHY", summary="ok", to_dict=lambda: {"allowed": True},
+            )
+            result = engine.tick(candle, [], _make_atm(), 0.0, [])
+
+        assert result is None
+        engine.oi_wall_filter.acknowledge.assert_called_once_with(qualified, "REJECTED_BY_THIN_LIQUIDITY")
+
+    @pytest.mark.asyncio
+    async def test_dec_09_incident_1205_sl_does_not_clear_1225_cooldown(self):
+        """#9620 (12:05) hits SL at 12:30:51 while #9111 (12:25) is open.
+        12:32 (#4046) and 12:34 stay blocked; cooldown expires at 12:35:00.
+        """
+        engine = AresEngine()
+        assert not hasattr(engine, "clear_cooldown")
+        engine.last_signal_time = _ist(2026, 12, 9, 12, 25)  # #9111 emitted at 12:25
+
+        # Simulate #9620 (12:05) stopping out at 12:30:51 via tick exit path.
+        pm = MagicMock()
+        pm.active_trades = [{"id": "trade-9620"}, {"id": "trade-9111"}]
+        pm.update_trades = AsyncMock(return_value=[("trade-9620", "SL_HIT")])
+        tick_feed = MagicMock()
+        tick_feed.is_active = True
+        tick_feed.get_latest_price.return_value = 25420.0
+        with patch("main.asyncio.sleep", new=AsyncMock()), patch("main.settings") as mock_settings:
+            mock_settings.tick_exit_check_interval_seconds = 2.0
+            await main._sleep_with_tick_exits(2, tick_feed, pm, engine)
+
+        assert engine.last_signal_time == _ist(2026, 12, 9, 12, 25)
+
+        engine.oi_wall_detector.update = MagicMock(return_value=None)
+        engine.oi_wall_filter.update = MagicMock(return_value=_no_wall_decision())
+        engine.continuation_detector.update = MagicMock(return_value=None)
+        engine.trend_expansion_detector.update = MagicMock(return_value=None)
+        engine.iv_breakout_detector.update = MagicMock(return_value=None)
+        engine.exhaustion_detector.update = MagicMock(return_value=None)
+
+        with patch("engine.evaluate_iv_option_gate") as mock_iv, \
+             patch.object(engine.thin_liquidity_tracker, "evaluate") as mock_tl:
+            mock_iv.return_value = SimpleNamespace(
+                allowed=True, reason_code="IV_HEALTHY", summary="ok", to_dict=lambda: {"allowed": True},
+            )
+            mock_tl.return_value = SimpleNamespace(
+                allowed=True, reason_code="VOLUME_HEALTHY", summary="ok", to_dict=lambda: {"allowed": True},
+            )
+            # 12:32 (#4046) blocked
+            sig_1232 = _make_signal(SetupType.FAILED_BREAKOUT, ts=_ist(2026, 12, 9, 12, 32))
+            engine.breakout_detector.update = MagicMock(return_value=sig_1232)
+            assert engine.tick(_make_candle(_ist(2026, 12, 9, 12, 32)), [], _make_atm(), 0.0, []) is None
+
+            # 12:34 blocked
+            sig_1234 = _make_signal(SetupType.FAILED_BREAKOUT, ts=_ist(2026, 12, 9, 12, 34))
+            engine.breakout_detector.update = MagicMock(return_value=sig_1234)
+            assert engine.tick(_make_candle(_ist(2026, 12, 9, 12, 34)), [], _make_atm(), 0.0, []) is None
+
+            # 12:35:00 allowed
+            sig_1235 = _make_signal(SetupType.FAILED_BREAKOUT, ts=_ist(2026, 12, 9, 12, 35))
+            engine.breakout_detector.update = MagicMock(return_value=sig_1235)
+            allowed = engine.tick(_make_candle(_ist(2026, 12, 9, 12, 35)), [], _make_atm(), 0.0, [])
+            assert allowed is not None
+
+
+class TestStorageHelpers:
+    def _make_storage(self, responses):
+        st = object.__new__(Storage)
+        st.supabase = MagicMock()
+        gt = st.supabase.table.return_value.select.return_value.gte.return_value
+        lt_order = gt.lt.return_value.order.return_value
+        lt_order.limit.return_value.execute.side_effect = responses if len(responses) == 1 else None
+        gt.order.return_value.order.return_value.range.return_value.execute.side_effect = responses
+        return st
+
+    def test_fetch_latest_signal_timestamp_parses_variable_fractional_and_bounds_day(self):
+        resp = SimpleNamespace(data=[{"timestamp": "2026-12-09T06:55:00.5+00:00"}])
+        st = self._make_storage([resp])
+        assert st.fetch_latest_signal_timestamp(date(2026, 12, 9)) == datetime(
+            2026, 12, 9, 12, 25, 0, 500000, tzinfo=IST
+        )
+        st.supabase.table.return_value.select.return_value.gte.return_value.lt.assert_called_once()
+
+    def test_fetch_recent_volume_history_paginates_newest_first_and_reverses(self):
+        # First page (newest) returns 10:29; second page (older) returns 09:15; third is empty.
+        page1 = [
+            {
+                "id": 2,
+                "timestamp": "2027-01-01T05:00:02.12345Z",
+                "candle_features": json.dumps({"volume": 300000, "candle_timestamp": "2027-01-01T10:29:00+05:30"}),
+            },
+            {"id": 1, "timestamp": "2027-01-01T05:01:02Z", "candle_features": {"volume": 0}},
+        ]
+        page2 = [{"id": 0, "timestamp": "2027-01-01T03:46:02.5+00", "candle_features": {"volume": 400000}}]
+        st = self._make_storage([
+            SimpleNamespace(data=page1),
+            SimpleNamespace(data=page2),
+            SimpleNamespace(data=[]),
+        ])
+        rows = st.fetch_recent_volume_history(baseline_days=10, current_date=date(2027, 1, 1), page_size=1000)
+        assert rows == [(_ist(2027, 1, 1, 9, 15), 400000.0), (_ist(2027, 1, 1, 10, 29), 300000.0)]
+
+    @pytest.mark.asyncio
+    async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch):
+        future_ts = _ist(2026, 12, 9, 13, 0)
+        now_ts = _ist(2026, 12, 9, 12, 30)
+        end_ts = _ist(2026, 12, 9, 15, 45)
+        engine = AresEngine()
+        assert engine.last_signal_time is None
+
+        storage = MagicMock()
+        storage.fetch_latest_signal_timestamp.return_value = future_ts
+        storage.fetch_recent_volume_history.side_effect = RuntimeError("db down")
+        positions = MagicMock(
+            heal_stranded_option_exits=AsyncMock(return_value=[]),
+            flush_pending_trade_updates=AsyncMock(return_value=True),
+        )
+        price = MagicMock(fetch_previous_day_context=AsyncMock(return_value=(24100.0, 23900.0, 24000.0)))
+        collector = MagicMock()
+        collector.check_table_exists.return_value = True
+        feed = MagicMock()
+        feed.start.return_value = False
+        predictor = MagicMock()
+        predictor.load_model.side_effect = ValueError("no model")
+        quote_service = MagicMock(flush=AsyncMock())
+        quote_service.reconcile_selected_contract.return_value = False
+        outbox = MagicMock(close=AsyncMock())
+        clock = MagicMock()
+        clock.now.side_effect = [end_ts]
+        monkeypatch.setattr("quote_service.get_quote_service", lambda: quote_service)
+
+        for name, instance in {
+            "AresEngine": engine,
+            "Storage": storage,
+            "PositionManager": positions,
+            "PriceFetcher": price,
+            "OIFetcher": MagicMock(),
+            "LevelFetcher": MagicMock(),
+            "ExpansionPublisher": MagicMock(),
+            "MarketContextPublisher": MagicMock(),
+            "MarketOutlookPublisher": MagicMock(),
+            "SignalDispatcher": MagicMock(),
+            "OrderManager": MagicMock(),
+            "MLCollector": collector,
+            "TickFeed": feed,
+            "SignalPredictor": predictor,
+            "PredictionLogger": MagicMock(),
+        }.items():
+            monkeypatch.setattr(main, name, MagicMock(return_value=instance))
+        for name, value in {
+            "datetime": clock,
+            "_session_now": MagicMock(side_effect=[now_ts, end_ts]),
+            "load_dhan_credentials_from_supabase": MagicMock(),
+            "is_expiry_day_from_api": AsyncMock(return_value=False),
+            "send_startup_alert": AsyncMock(),
+            "initialize_oi_watch_outbox": AsyncMock(return_value=outbox),
+            "_retry_option_lifecycle_outbox": AsyncMock(),
+            "_ensure_performance_reports_sent": AsyncMock(),
+            "_run_in_session_report_scheduler": AsyncMock(),
+            "print_banner": MagicMock(),
+        }.items():
+            monkeypatch.setattr(main, name, value)
+
+        await main.run()
+        assert engine.last_signal_time is None
+
+    @pytest.mark.asyncio
+    async def test_ml_collector_persists_completed_candle_timestamp_in_candle_features(self):
+        from ml_signal.collector import MLCollector
+
+        collector = object.__new__(MLCollector)
+        collector.volume_history = []
+        collector.iv_history = []
+        collector._total_snapshots = 0
+        collector._signals_recorded = 0
+        collector.config = SimpleNamespace()
+        captured = {}
+        collector._insert = lambda rec: captured.update(rec)
+
+        candle = _make_candle(_ist(2027, 1, 1, 11, 58, 12), volume=236773)
+        atm = _make_atm(25286.7)
+        await collector.snapshot(
+            candle=candle,
+            atm=atm,
+            full_chain=[],
+            levels=[],
+            spot=25286.7,
+            timestamp=_ist(2027, 1, 1, 11, 59, 1),  # poll time differs from candle start
+            wait_for_completion=True,
+        )
+        feats = json.loads(captured["candle_features"])
+        assert feats["candle_timestamp"] == "2027-01-01T11:58:00+05:30"

@@ -212,6 +212,19 @@ class TuningConfig:
     iv_gate_session_high_anchor_ist: str = "09:30"
     iv_gate_pullback_excess_bleed_pts: float = -2.0
 
+    # Thin-Liquidity Volume Gate (TASK-20270101).
+    # Blocks all setups reaching the common entry gate only when BOTH session
+    # cumulative relative volume (rv10) and trailing 30-positive-candle relative
+    # volume (rv30m) fall below threshold vs. trailing 10-day same-minute median.
+    thin_liquidity_gate_enabled: bool = True
+    thin_liquidity_baseline_days: int = 10
+    thin_liquidity_min_baseline_days: int = 3
+    thin_liquidity_min_session_bars: int = 15
+    thin_liquidity_recent_window_bars: int = 30
+    thin_liquidity_min_recent_bars: int = 5
+    thin_liquidity_min_session_rel_vol: float = 0.60
+    thin_liquidity_min_recent_rel_vol: float = 0.70
+
     # Cadence for tick-driven exit checks against the WebSocket feed between
     # the 60s REST poll cycles (TASK-173 audit item 18).
     tick_exit_check_interval_seconds: float = 2.0

@@ -1153,7 +1153,7 @@ async def test_stale_tick_still_checks_initial_stop(atr_position_manager, monkey
     await _flush_trade_writes(pm)
     assert trade["state"] == "CLOSED"
     alert.assert_called_once_with(trade, trade["stop_loss"], "SL_HIT")
-    engine.clear_cooldown.assert_called_once()
+    engine.clear_cooldown.assert_not_called()
 
 
 @pytest.mark.asyncio
