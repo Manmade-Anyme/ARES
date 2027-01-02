@@ -726,11 +726,7 @@ async def _run_in_session_report_scheduler(
     *,
     client_lock=None,
 ) -> None:
-    """
-    Dedicated in-session background task for weekly & monthly performance reports.
-    Runs concurrently while the Fly machine is activated by the 09:07–15:40 cron job.
-    Guarantees trigger at 15:38:00 IST without being blocked by candle fetching or poll sleeps.
-    """
+    """Deliver in-session digests independently of the trading loop and retry once on failure."""
     try:
         now = _session_now()
         target = now.replace(hour=15, minute=38, second=0, microsecond=0)
@@ -739,7 +735,7 @@ async def _run_in_session_report_scheduler(
             await asyncio.sleep(delay)
 
         active_now = _session_now()
-        if time(15, 38) <= active_now.time() < time(15, 40):
+        if is_performance_report_window(active_now):
             await _ensure_performance_reports_sent(supabase, active_now, report_sent, client_lock=client_lock)
             # If report failed due to transient error, retry once after 5s before session close
             needs_weekly = active_now.weekday() == 4 and not report_sent.get("weekly", False)
@@ -747,7 +743,7 @@ async def _run_in_session_report_scheduler(
             if needs_weekly or needs_monthly:
                 await asyncio.sleep(5.0)
                 retry_now = _session_now()
-                if time(15, 38) <= retry_now.time() < time(15, 40):
+                if is_performance_report_window(retry_now):
                     await _ensure_performance_reports_sent(
                         supabase,
                         retry_now,
@@ -1570,23 +1566,6 @@ async def run(shutdown_started=None):
                 candle_retry_attempt = 0
                 print(f"{C}[{now.strftime('%H:%M:%S')}] 🔄 VWAP reset for the new session.{RESET}")
             
-            # Session gate: only run between 09:15 and 15:40
-            # Post the digest once during the final two live minutes (15:38 inclusive, 15:40 exclusive).
-            # The upper bound keeps an after-hours cold start out of this window. The
-            # close fallback also requires evidence that this process observed today's
-            # session. The *_sent flags are in-memory and reset on reboot; failed
-            # deliveries remain eligible for retry on the next poll in the window.
-            # ponytail: trades closing after delivery are excluded; the extra minute
-            # gives the 60s poll another chance, though a longer delayed cycle can still miss.
-            # Persist a per-period marker if missed deliveries or in-window restarts matter.
-            if is_performance_report_window(now):
-                await _ensure_performance_reports_sent(
-                    storage.supabase,
-                    now,
-                    report_sent,
-                    client_lock=storage._client_lock() if hasattr(storage, "_client_lock") else None,
-                )
-
             if current_time >= time(15, 40):
                 # One bounded drain belongs only to an already-running session.
                 # Cold starts and stale provider rows must never replay old bars.
