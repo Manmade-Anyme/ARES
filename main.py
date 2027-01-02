@@ -748,7 +748,12 @@ async def _run_in_session_report_scheduler(
                 await asyncio.sleep(5.0)
                 retry_now = _session_now()
                 if time(15, 38) <= retry_now.time() < time(15, 40):
-                    await _ensure_performance_reports_sent(supabase, retry_now, report_sent)
+                    await _ensure_performance_reports_sent(
+                        supabase,
+                        retry_now,
+                        report_sent,
+                        client_lock=client_lock,
+                    )
     except asyncio.CancelledError:
         pass
     except Exception as exc:
