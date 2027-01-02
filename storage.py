@@ -21,6 +21,7 @@ CREATE TABLE ares_signals (
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timezone, timedelta
 import httpx
@@ -92,9 +93,9 @@ def execute_with_retry(
     """Execute a blocking Supabase call with optional serialization and transient retries."""
     for attempt in range(max_attempts):
         try:
-            if lock is None:
-                return op()
-            with lock:
+            with (lock if lock is not None else nullcontext()):
+                if stop_event is not None and stop_event.is_set():
+                    raise InterruptedError("Supabase request stopped before execution")
                 return op()
         except Exception as exc:
             if (

@@ -935,7 +935,15 @@ class TestStorageHelpers:
     def test_seed_history_rolls_over_when_current_date_precedes_today(self):
         tracker = ThinLiquidityTracker(baseline_days=10)
         tracker.observe(_ist(2026, 12, 8, 9, 15), 600_000.0)
-        tracker.seed_history([(_ist(2026, 12, 9, 9, 15), 250_000.0)], current_date=date(2026, 12, 9))
+        merged = tracker.seed_history(
+            [
+                (_ist(2026, 12, 8, 9, 15), 100_000.0),  # Live observation takes precedence.
+                (_ist(2026, 12, 8, 9, 16), 400_000.0),
+                (_ist(2026, 12, 9, 9, 15), 250_000.0),
+            ],
+            current_date=date(2026, 12, 9),
+        )
+        assert merged == 2
         probe_cfg = SimpleNamespace(
             thin_liquidity_baseline_days=10,
             thin_liquidity_min_baseline_days=1,
@@ -945,11 +953,11 @@ class TestStorageHelpers:
             thin_liquidity_min_session_rel_vol=0.60,
             thin_liquidity_min_recent_rel_vol=0.70,
         )
-        res = tracker.evaluate(_ist(2026, 12, 9, 9, 15), config=probe_cfg)
+        res = tracker.evaluate(_ist(2026, 12, 9, 9, 16), config=probe_cfg)
         assert tracker.baseline_day_count == 1
         assert tracker.current_bar_count == 1
         assert res.metrics["session_avg_vol"] == 250_000.0
-        assert res.metrics["session_baseline_median"] == 600_000.0
+        assert res.metrics["session_baseline_median"] == 500_000.0
 
     @pytest.mark.asyncio
     async def test_main_startup_ignores_future_signal_timestamp_and_fails_open(self, monkeypatch, capsys):

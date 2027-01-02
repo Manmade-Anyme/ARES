@@ -12,6 +12,39 @@ from reports import (
 
 
 @pytest.mark.asyncio
+async def test_report_read_waiting_for_client_lock_keeps_event_loop_responsive(monkeypatch):
+    import asyncio
+    import threading
+    from unittest.mock import AsyncMock, MagicMock
+
+    lock = threading.Lock()
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    acquired = []
+
+    def read_trades(*args, client_lock):
+        loop.call_soon_threadsafe(started.set)
+        acquired.append(client_lock.acquire(timeout=2))
+        if acquired[-1]:
+            client_lock.release()
+        return []
+
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.post = AsyncMock(return_value=MagicMock())
+    monkeypatch.setattr(reports, "fetch_closed_trades", read_trades)
+    monkeypatch.setattr(reports.httpx, "AsyncClient", lambda: client)
+    monkeypatch.setattr(reports.settings, "discord_webhook_url", "https://example.test/report")
+    with lock:
+        task = asyncio.create_task(
+            reports.send_performance_report(None, datetime(2026, 11, 6), "weekly", client_lock=lock)
+        )
+        await asyncio.wait_for(started.wait(), timeout=3)
+    assert await task
+    assert acquired == [True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure_stage", ["build", "post"])
 async def test_report_failure_notifies_health(monkeypatch, failure_stage):
     from unittest.mock import AsyncMock, MagicMock

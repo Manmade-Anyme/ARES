@@ -11,6 +11,7 @@ Triggered in-process during the final live window, with a shutdown fallback:
   - "monthly" on the last trading day of the month
 """
 
+import asyncio
 import httpx
 import math
 from datetime import datetime, timezone, timedelta, date, time
@@ -432,10 +433,9 @@ async def send_performance_report(
     period_label = "WEEKLY" if period == "weekly" else "MONTHLY"
     try:
         start_utc, end_utc, date_range = _window_bounds(now_ist, period)
-        if client_lock is not None:
-            trades = fetch_closed_trades(supabase, start_utc, end_utc, client_lock=client_lock)
-        else:
-            trades = fetch_closed_trades(supabase, start_utc, end_utc)
+        trades = await asyncio.to_thread(
+            fetch_closed_trades, supabase, start_utc, end_utc, client_lock=client_lock,
+        )
         metrics = compute_metrics(trades)
         payload = {"embeds": [build_report_embed(period_label, date_range, metrics)]}
 

@@ -167,8 +167,7 @@ class ThinLiquidityTracker:
             Count of newly merged minutes (skips duplicates and preserves existing live bars).
         """
         today = current_date or datetime.now(IST).date()
-        seeded_today: Dict[int, float] = {}
-        seeded_hist: Dict[date, Dict[int, float]] = {}
+        sessions: Dict[date, Dict[int, float]] = {}
         for raw_ts, raw_vol in rows:
             ts = _floor_to_minute_ist(raw_ts)
             vol = _safe_pos_float(raw_vol)
@@ -178,32 +177,18 @@ class ThinLiquidityTracker:
             tod = ts.hour * 60 + ts.minute
             if row_date > today:
                 continue
-            if row_date == today:
-                seeded_today[tod] = vol
-            else:
-                seeded_hist.setdefault(row_date, {})[tod] = vol
+            sessions.setdefault(row_date, {})[tod] = vol
 
-        # Merge without overwriting bars already observed live while a background
-        # startup fetch was pending. Newest duplicate within `rows` still wins.
-        pending_merges = [
-            (self._history.setdefault(row_date, {}), bars)
-            for row_date, bars in seeded_hist.items()
-        ]
-        if seeded_today:
-            if self._current_date is None or self._current_date == today:
-                self._current_date = today
-                pending_merges.append((self._current_bars, seeded_today))
-            elif self._current_date < today:
-                if self._current_bars:
-                    self._history[self._current_date] = self._current_bars
-                self._current_bars = {}
-                self._current_date = today
-                pending_merges.append((self._current_bars, seeded_today))
-            elif self._current_date > today:
-                pending_merges.append((self._history.setdefault(today, {}), seeded_today))
+        if today in sessions and (self._current_date is None or self._current_date < today):
+            if self._current_date is not None and self._current_bars:
+                self._history[self._current_date] = self._current_bars
+            self._current_bars = {}
+            self._current_date = today
 
+        # Resolve destinations after rollover so live and seeded minutes share one map.
         accepted = 0
-        for dest, bars in pending_merges:
+        for row_date, bars in sessions.items():
+            dest = self._current_bars if row_date == self._current_date else self._history.setdefault(row_date, {})
             for tod, vol in bars.items():
                 if tod not in dest:
                     dest[tod] = vol
