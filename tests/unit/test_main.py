@@ -189,7 +189,7 @@ class TestSleepWithTickExits(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(position_manager.update_trades.await_count, 3)
         position_manager.update_trades.assert_awaited_with(24000.0, allow_t2_milestone=False)
 
-    async def test_sl_hit_clears_engine_cooldown(self):
+    async def test_sl_hit_preserves_engine_cooldown(self):
         tick_feed = MagicMock()
         tick_feed.is_active = True
         tick_feed.get_latest_price.return_value = 23900.0
@@ -203,7 +203,8 @@ class TestSleepWithTickExits(unittest.IsolatedAsyncioTestCase):
             mock_settings.tick_exit_check_interval_seconds = 2.0
             await main._sleep_with_tick_exits(2, tick_feed, position_manager, engine)
 
-        engine.clear_cooldown.assert_called_once()
+        position_manager.update_trades.assert_awaited_once()
+        engine.clear_cooldown.assert_not_called()
 
     async def test_skips_update_when_no_active_trades(self):
         tick_feed = MagicMock()

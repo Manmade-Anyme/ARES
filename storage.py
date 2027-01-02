@@ -21,15 +21,16 @@ CREATE TABLE ares_signals (
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, time as dt_time, timezone, timedelta
 import httpx
 import logging
 import math
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from postgrest.exceptions import APIError
 from supabase import ClientOptions, create_client, Client
@@ -87,23 +88,32 @@ def execute_with_retry(
     lock: Optional[threading.RLock] = None,
     max_attempts: int = 3,
     base_delay: float = 0.15,
+    stop_event: Optional[threading.Event] = None,
 ):
     """Execute a blocking Supabase call with optional serialization and transient retries."""
     for attempt in range(max_attempts):
         try:
-            if lock is None:
-                return op()
-            with lock:
+            with (lock if lock is not None else nullcontext()):
+                if stop_event is not None and stop_event.is_set():
+                    raise InterruptedError("Supabase request stopped before execution")
                 return op()
         except Exception as exc:
-            if not _is_transient_rpc_error(exc) or attempt >= max_attempts - 1:
+            if (
+                not _is_transient_rpc_error(exc)
+                or attempt >= max_attempts - 1
+                or (stop_event is not None and stop_event.is_set())
+            ):
                 raise
             delay = base_delay * (attempt + 1)
             logger.warning(
                 "Transient Supabase RPC error (attempt %d/%d, retrying in %.2fs): %s",
                 attempt + 1, max_attempts, delay, exc,
             )
-            time.sleep(delay)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    raise
+            else:
+                time.sleep(delay)
 
 
 
@@ -148,6 +158,15 @@ class Storage:
             settings.supabase_key,
             options=_supabase_client_options(),
         ))
+        self._supabase_lock = threading.RLock()
+
+    def _client_lock(self) -> threading.RLock:
+        """Return the shared-client lock, lazily creating one for __new__-constructed instances."""
+        lock = getattr(self, "_supabase_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._supabase_lock = lock
+        return lock
 
     async def log_signal(self, signal: AresSignal, spot: float) -> bool:
         """
@@ -192,7 +211,8 @@ class Storage:
             # Require the database to echo the persisted canonical UUID. A
             # successful HTTP response without the expected parent row is not
             # sufficient to let downstream trade writers proceed.
-            response = self.supabase.table("ares_signals").insert(data).execute()
+            with self._client_lock():
+                response = self.supabase.table("ares_signals").insert(data).execute()
             rows = getattr(response, "data", None)
             if not rows or not isinstance(rows[0], dict):
                 raise RuntimeError("Signal insert returned no persisted row")
@@ -213,6 +233,123 @@ class Storage:
             return await loop.run_in_executor(None, _insert)
         except Exception as e:  # pragma: no cover
             raise RuntimeError(f"Failed to persist signal: {e}") from e
+
+    def fetch_latest_signal_timestamp(
+        self,
+        session_date: date,
+        *,
+        as_of: Optional[datetime] = None,
+        max_attempts: int = 1,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Optional[datetime]:
+        """Return the latest emitted signal's IST timestamp for ``session_date`` (<= ``as_of``), or None."""
+        from oi_watch_context import normalize_ist_timestamp
+        from thin_liquidity_gate import parse_ist_datetime
+
+        start_ist = datetime.combine(session_date, dt_time(0, 0), tzinfo=IST)
+        day_end_ist = start_ist + timedelta(days=1)
+        start_utc = to_utc_iso(start_ist)
+        if as_of is not None:
+            as_of_ist = normalize_ist_timestamp(as_of)
+            if as_of_ist < day_end_ist:
+                upper_utc, upper_inclusive = to_utc_iso(as_of_ist), True
+            else:
+                upper_utc, upper_inclusive = to_utc_iso(day_end_ist), False
+        else:
+            upper_utc, upper_inclusive = to_utc_iso(day_end_ist), False
+
+        def _query():
+            query = (
+                self.supabase.table("ares_signals")
+                .select("timestamp")
+                .gte("timestamp", start_utc)
+            )
+            query = query.lte("timestamp", upper_utc) if upper_inclusive else query.lt("timestamp", upper_utc)
+            return query.order("timestamp", desc=True).limit(1).execute()
+
+        response = execute_with_retry(
+            _query,
+            lock=self._client_lock(),
+            max_attempts=max_attempts,
+            stop_event=stop_event,
+        )
+        rows = getattr(response, "data", None) or []
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        return parse_ist_datetime(rows[0].get("timestamp"))
+
+    def fetch_recent_volume_history(
+        self,
+        baseline_days: int = 10,
+        *,
+        current_date: Optional[date] = None,
+        page_size: int = 1000,
+        max_rows: int = 15000,
+        stop_event: Optional[threading.Event] = None,
+    ) -> List[Tuple[datetime, float]]:
+        """Paginate recent ``ml_collection`` volume rows newest-first, keyed by IST candle start."""
+        from thin_liquidity_gate import extract_volume_observation
+
+        today = current_date or datetime.now(IST).date()
+        calendar_days = max(25, int(baseline_days) * 2 + 5)
+        cutoff_utc = to_utc_iso(datetime.combine(today - timedelta(days=calendar_days), dt_time(0, 0), tzinfo=IST))
+        observations: List[Tuple[datetime, float]] = []
+        legacy_count = 0
+        offset = 0
+        truncated = False
+        log = logging.getLogger(__name__)
+
+        while offset < max_rows:
+            if stop_event is not None and stop_event.is_set():
+                break
+            end = min(offset + page_size - 1, max_rows - 1)
+
+            def _query(start_idx=offset, end_idx=end):
+                return (
+                    self.supabase.table("ml_collection")
+                    .select("id,timestamp,candle_features")
+                    .gte("timestamp", cutoff_utc)
+                    .order("timestamp", desc=True)
+                    .order("id", desc=True)
+                    .range(start_idx, end_idx)
+                    .execute()
+                )
+
+            try:
+                response = execute_with_retry(_query, lock=self._client_lock(), stop_event=stop_event)
+            except Exception:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                raise
+            batch = getattr(response, "data", None) or []
+            if not batch:
+                break
+            for row in batch:
+                obs = extract_volume_observation(row)
+                if obs is None:
+                    continue
+                candle_ts, vol, used_legacy = obs
+                if used_legacy:
+                    legacy_count += 1
+                observations.append((candle_ts, vol))
+            if len(batch) < (end - offset + 1):
+                break
+            offset += len(batch)
+            if offset >= max_rows:
+                truncated = True
+
+        observations.reverse()
+        if truncated:
+            log.warning(
+                "Thin-liquidity baseline hit max_rows=%d; oldest sessions may be truncated.",
+                max_rows,
+            )
+        if legacy_count:
+            log.info(
+                "Thin-liquidity baseline loaded %d legacy ml_collection row(s) via poll-time minus 1m fallback.",
+                legacy_count,
+            )
+        return observations
 
 
 class AnalyticsLogger:

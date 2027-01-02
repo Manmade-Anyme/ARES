@@ -1,4 +1,7 @@
 import unittest
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 import asyncio
 import sys
@@ -122,6 +125,26 @@ class TestStorage(unittest.IsolatedAsyncioTestCase):
 
         self.storage = Storage()
         self.analytics = AnalyticsLogger()
+
+    def test_shutdown_while_volume_page_waits_for_client_lock(self):
+        stop_event = threading.Event()
+        waiting = threading.Event()
+        client_lock = threading.RLock()
+
+        @contextmanager
+        def observed_lock():
+            waiting.set()
+            with client_lock:
+                yield
+
+        with patch.object(self.storage, "_client_lock", observed_lock), ThreadPoolExecutor(max_workers=1) as pool:
+            with client_lock:
+                fetch = pool.submit(self.storage.fetch_recent_volume_history, stop_event=stop_event)
+                self.assertTrue(waiting.wait(timeout=2))
+                stop_event.set()
+            self.assertEqual(fetch.result(timeout=2), [])
+
+        self.mock_client.select_mock.assert_not_called()
 
     @patch('config.settings')
     async def test_log_signal_success(self, mock_settings):

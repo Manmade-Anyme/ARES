@@ -180,7 +180,7 @@ class TestEngineOIWallEntry(unittest.TestCase):
         self.assertIs(sig_enabled.market_context["execution_eligible"], True)
 
         # Toggling failed_breakout_execution_eligible=False disables execution cleanly
-        self.engine.clear_cooldown()
+        self.engine.last_signal_time = None
         with patch.object(settings, "failed_breakout_execution_eligible", False):
             sig_disabled = self.engine.tick(candle, [], atm, 0.0, [])
         self.assertIsNotNone(sig_disabled)

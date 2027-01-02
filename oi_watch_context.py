@@ -43,10 +43,14 @@ def _number(value):
 
 def _timestamp(value):
     if isinstance(value, str):
-        # PostgreSQL emits variable fractional precision; Python 3.10 accepts
-        # exactly three or six fractional digits in fromisoformat.
+        # PostgreSQL emits variable fractional precision and short offsets
+        # (e.g. '.5+00'); Python 3.10 accepts only 3 or 6 digits and '+HH:MM'.
         import re
-        value = re.sub(r"\.(\d+)(?=[+-]|$)", lambda m: "." + m[1][:6].ljust(6, "0"), value.replace("Z", "+00:00"))
+        text = value.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        text = re.sub(r"([+-]\d{2})$", r"\1:00", text)
+        value = re.sub(r"\.(\d+)(?=[+-]|$)", lambda m: "." + m[1][:6].ljust(6, "0"), text)
         value = datetime.fromisoformat(value)
     if not isinstance(value, datetime):
         raise ValueError("watch observation requires a datetime")

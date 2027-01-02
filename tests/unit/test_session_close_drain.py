@@ -243,10 +243,10 @@ async def test_close_fallback_sends_reports_after_observing_todays_session(loop,
 
     await main.run()
 
-    assert [call.args[1] for call in ensure_reports.await_args_list] == [
-        datetime(2026, 11, 6, 15, 39),
-        datetime(2026, 11, 6, 15, 40),
-    ]
+    ensure_reports.assert_awaited_once_with(
+        ctx.storage.supabase, datetime(2026, 11, 6, 15, 40),
+        {"weekly": False, "monthly": False}, client_lock=ctx.storage._client_lock(),
+    )
 
 
 @pytest.mark.asyncio
@@ -267,6 +267,7 @@ async def test_report_fallback_runs_even_when_shutdown_drain_fails(loop, monkeyp
     ensure_reports.assert_awaited_with(
         ctx.storage.supabase, datetime(2026, 11, 6, 15, 40),
         {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
     )
     ctx.feed.stop.assert_called()
 
@@ -279,17 +280,19 @@ async def test_close_report_waits_for_drain_and_uses_fresh_cutoff(loop, monkeypa
     ctx = loop([None], [start, closed])
     monkeypatch.setattr(main, "_session_now", lambda: drained_at)
 
-    async def send(supabase, now, report_sent):
+    async def send(supabase, now, report_sent, *, client_lock=None):
         ctx.positions.flush_pending_trade_updates.assert_awaited_once()
         ctx.feed.stop.assert_not_called()
         assert now == drained_at
         assert report_sent == {"weekly": False, "monthly": False}
+        assert client_lock is ctx.storage._client_lock()
 
     reports = AsyncMock(side_effect=send)
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", reports)
     await main.run()
     reports.assert_awaited_once_with(
         ctx.storage.supabase, drained_at, {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
     )
     ctx.feed.stop.assert_called_once()
 
@@ -311,31 +314,56 @@ async def test_cancelled_session_drains_before_early_report(loop, monkeypatch):
     ctx = loop([None], [now])
     monkeypatch.setattr(main, "_sleep_with_tick_exits", AsyncMock(side_effect=asyncio.CancelledError))
 
-    async def report(supabase, report_time, report_sent):
+    async def report(supabase, report_time, report_sent, *, client_lock=None):
         ctx.positions.flush_pending_trade_updates.assert_awaited_once()
         ctx.feed.stop.assert_not_called()
         assert report_sent == {"weekly": False, "monthly": False}
+        assert client_lock is ctx.storage._client_lock()
 
     reports = AsyncMock(side_effect=report)
     monkeypatch.setattr(main, "_ensure_performance_reports_sent", reports)
     with pytest.raises(asyncio.CancelledError):
         await main.run()
-    reports.assert_awaited_once_with(ctx.storage.supabase, now, {"weekly": False, "monthly": False})
+    reports.assert_awaited_once_with(
+        ctx.storage.supabase, now, {"weekly": False, "monthly": False},
+        client_lock=ctx.storage._client_lock(),
+    )
     ctx.feed.stop.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_cancelled_monthly_report_keeps_weekly_success_for_shutdown_fallback(loop, monkeypatch):
+async def test_rest_exit_runs_while_monthly_report_pending_and_shutdown_retries_only_monthly(loop, monkeypatch):
     now = datetime(2026, 10, 30, 15, 39)
-    ctx = loop([None], [now])
+    ctx = loop([None], [now, now.replace(minute=41)])
     monkeypatch.setattr(main, "is_last_trading_day_of_month", lambda _: True)
-    monkeypatch.setattr(main, "_session_now", lambda: now)
-    send = AsyncMock(side_effect=[True, asyncio.CancelledError(), False])
+    monthly_started = asyncio.Event()
+    monthly_cancelled = asyncio.Event()
+    exit_checked_during_report = asyncio.Event()
+
+    async def send_report(_db, _time, period, **kwargs):
+        if period == "monthly" and not monthly_started.is_set():
+            monthly_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                monthly_cancelled.set()
+        return True
+
+    async def check_exit(spot):
+        await monthly_started.wait()
+        if not monthly_cancelled.is_set():
+            exit_checked_during_report.set()
+        return [("trade", "SL_HIT")]
+
+    send = AsyncMock(side_effect=send_report)
+    ctx.positions.update_trades.side_effect = check_exit
     monkeypatch.setattr(main, "send_performance_report", send)
 
-    with pytest.raises(asyncio.CancelledError):
-        await main.run()
+    await asyncio.wait_for(main.run(), timeout=3)
 
+    ctx.positions.update_trades.assert_awaited_once_with(24000.0)
+    assert exit_checked_during_report.is_set()
+    assert monthly_cancelled.is_set()
     assert [entry.args[2] for entry in send.await_args_list] == ["weekly", "monthly", "monthly"]
     ctx.feed.stop.assert_called_once()
 
@@ -352,7 +380,7 @@ async def test_no_new_bar_gets_fresh_rest_exit_and_option_quote_without_detector
 
 
 @pytest.mark.asyncio
-async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
+async def test_rest_exit_survives_chain_failure_and_keeps_cooldown(loop):
     ctx = loop([None], [datetime(2026, 10, 19, 10), datetime(2026, 10, 19, 15, 40)])
     ctx.price.fetch_latest_spot.return_value = 23989.0
     ctx.positions.update_trades.return_value = [("trade", "SL_HIT")]
@@ -362,7 +390,7 @@ async def test_rest_exit_survives_chain_failure_and_clears_cooldown(loop):
     ctx.oi.fetch_chain.side_effect = unavailable
     await main.run()
     ctx.positions.update_trades.assert_awaited_once_with(23989.0)
-    ctx.engine.clear_cooldown.assert_called_once()
+    ctx.engine.clear_cooldown.assert_not_called()
     ctx.dispatcher.on_spot.assert_awaited_once_with(23989.0)
     ctx.dispatcher.on_snapshot.assert_not_awaited()
     ctx.engine.tick.assert_not_called()
@@ -922,7 +950,7 @@ async def test_close_aware_tick_sleep_finishes_protective_callbacks_without_anot
                                      ctx.dispatcher, respect_close=True)
     assert sleeps == [1]
     assert protected == [24000]
-    ctx.engine.clear_cooldown.assert_called_once()
+    ctx.engine.clear_cooldown.assert_not_called()
 
 
 @pytest.mark.parametrize("active", [False, True])

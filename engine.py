@@ -21,6 +21,7 @@ from detectors.continuation import TrendContinuationDetector
 from detectors.iv_breakout import IVBreakoutDetector
 from detectors.trend_expansion import TrendExpansionDetector
 from iv_option_gate import ContractHistoryTracker, evaluate_iv_option_gate
+from thin_liquidity_gate import ThinLiquidityTracker
 from options_math import _calculate_entry_limit, _chain_spot_stale, _select_contract
 from ml_signal.calibration_policy import DEFAULT_DETECTOR_CALIBRATION_POLICY
 
@@ -110,11 +111,20 @@ class AresEngine:
         self._oi_wall_session_date = None
         self.iv_option_tracker = ContractHistoryTracker()
         self._latest_iv_gate_result: Optional[Dict[str, Any]] = None
+        self.thin_liquidity_tracker = ThinLiquidityTracker(
+            baseline_days=getattr(settings, "thin_liquidity_baseline_days", 10)
+        )
+        self._latest_thin_liquidity_result: Optional[Dict[str, Any]] = None
 
     @property
     def latest_iv_gate_result(self) -> Optional[Dict[str, Any]]:
         """Latest serialized IV & option responsiveness gate outcome for ML audit."""
         return self._latest_iv_gate_result
+
+    @property
+    def latest_thin_liquidity_result(self) -> Optional[Dict[str, Any]]:
+        """Latest serialized thin-liquidity volume gate outcome for audit."""
+        return self._latest_thin_liquidity_result
 
     @property
     def latest_oi_wall_context(self) -> Optional[Dict[str, Any]]:
@@ -142,6 +152,24 @@ class AresEngine:
         """Keep detector priority aligned with terminal filter decisions."""
         if decision.status in ("CONSUMED", "EXPIRED"):
             self.oi_wall_detector.release_terminal_wall(decision.wall_key)
+
+    def _suppress_signal(
+        self,
+        signal: AresSignal,
+        oi_wall_decision: Any,
+        oi_wall_outcome: str,
+        reason_msg: str,
+    ) -> None:
+        """Log suppression, release OI-wall/detector quota, and consume the candidate."""
+        print(
+            f"[-] AresEngine: Suppressing {signal.setup_type.value} "
+            f"({signal.direction.value}) signal. Reason: {reason_msg}"
+        )
+        if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
+            ack = self.oi_wall_filter.acknowledge(oi_wall_decision, oi_wall_outcome)
+            self._release_terminal_oi_wall(ack)
+            self._latest_oi_wall_context = ack.telemetry.to_dict()
+        self._release_suppressed_detector_quota(signal)
 
     def _release_suppressed_detector_quota(self, signal: AresSignal) -> None:
         """Release detector daily quotas when an engine gate vetoes emission."""
@@ -202,6 +230,7 @@ class AresEngine:
             An AresSignal if a detector triggers and cooldown is clear, otherwise None.
         """
         self._latest_iv_gate_result = None
+        self._latest_thin_liquidity_result = None
         candle_date = candle.timestamp.date()
         if self._oi_wall_session_date is None:
             self._oi_wall_session_date = candle_date
@@ -229,13 +258,14 @@ class AresEngine:
                 full_chain=full_chain,
                 atm=atm,
             )
+            self.thin_liquidity_tracker.observe(candle.timestamp, candle.volume)
 
         # 2. Cooldown state measured against candle time so historical replays
         # and slow polls obey bar timing. Evaluated here, applied at step 5a.
         candle_ts = (
-            normalize_ist_timestamp(candle.timestamp)
+            normalize_ist_timestamp(candle.timestamp).replace(second=0, microsecond=0)
             if isinstance(getattr(candle, "timestamp", None), datetime)
-            else datetime.now(IST)
+            else datetime.now(IST).replace(second=0, microsecond=0)
         )
         in_cooldown = (
             isinstance(self.last_signal_time, datetime)
@@ -515,12 +545,12 @@ class AresEngine:
             # Degenerate SL placement (zero/negative risk) is always rejected
             if risk <= 0 or (reward / risk) < settings.min_rr_ratio:
                 rr = (reward / risk) if risk > 0 else 0.0
-                print(f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) signal. Reason: R:R {rr:.2f} below minimum {settings.min_rr_ratio:.2f} (risk {risk:.1f} pts vs reward {reward:.1f} pts).")
-                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
-                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_RR")
-                    self._release_terminal_oi_wall(ack)
-                    self._latest_oi_wall_context = ack.telemetry.to_dict()
-                self._release_suppressed_detector_quota(signal)
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_RR",
+                    f"R:R {rr:.2f} below minimum {settings.min_rr_ratio:.2f} (risk {risk:.1f} pts vs reward {reward:.1f} pts).",
+                )
                 signal = None
 
         # 6a. Last-Point Real-Time IV & Option Responsiveness Gate (TASK-20261215b).
@@ -534,20 +564,35 @@ class AresEngine:
             )
             self._latest_iv_gate_result = gate_res.to_dict()
             if not gate_res.allowed:
-                print(
-                    f"[-] AresEngine: Suppressing {signal.setup_type.value} ({signal.direction.value}) "
-                    f"signal. Reason: [IV_GATE:{gate_res.reason_code}] {gate_res.summary}"
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_IV_GATE",
+                    f"[IV_GATE:{gate_res.reason_code}] {gate_res.summary}",
                 )
-                if signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
-                    ack = self.oi_wall_filter.acknowledge(oi_wall_decision, "REJECTED_BY_IV_GATE")
-                    self._release_terminal_oi_wall(ack)
-                    self._latest_oi_wall_context = ack.telemetry.to_dict()
-                self._release_suppressed_detector_quota(signal)
                 signal = None
             else:
                 signal.market_context["iv_option_gate"] = gate_res.to_dict()
                 if gate_res.reason_code in ("IV_SUDDEN_REBOUND_OVERRIDE", "OPTION_RESPONSIVE_OVERRIDE"):
                     signal.reasons.append(f"IV Gate confirmed ({gate_res.reason_code}): {gate_res.summary}")
+
+        # 6a (after IV gate). Thin-Liquidity Volume Gate (TASK-20270101).
+        # Runs for every setup reaching the common entry gate right after IV gate.
+        if signal and isinstance(candle, OHLCVCandle) and getattr(settings, "thin_liquidity_gate_enabled", True):
+            tl_res = self.thin_liquidity_tracker.evaluate(candle.timestamp, config=settings)
+            self._latest_thin_liquidity_result = tl_res.to_dict()
+            if not tl_res.allowed:
+                self._suppress_signal(
+                    signal,
+                    oi_wall_decision,
+                    "REJECTED_BY_THIN_LIQUIDITY",
+                    f"[THIN_LIQUIDITY_GATE:{tl_res.reason_code}] {tl_res.summary}",
+                )
+                signal = None
+            else:
+                signal.market_context["thin_liquidity_gate"] = tl_res.to_dict()
+                if tl_res.reason_code == "RECENT_VOLUME_RECOVERY":
+                    signal.reasons.append(f"Thin-liquidity override ({tl_res.reason_code}): {tl_res.summary}")
 
         # Acknowledge emission for OI wall setup
         if signal and signal.setup_type == SetupType.OI_WALL_REJECTION and oi_wall_decision.status == "QUALIFIED":
@@ -678,10 +723,3 @@ class AresEngine:
                 pdl=pdl,
             )
         self.exhaustion_detector.observe(candle)
-
-    def clear_cooldown(self) -> None:
-        """
-        Reset the signal cooldown. Called after a trade stops out so a fresh
-        setup can be taken immediately instead of waiting out the timer.
-        """
-        self.last_signal_time = None

@@ -558,7 +558,7 @@ async def test_tick_and_rest_catch_up_option_closes_before_current_index_observa
                               fetch_latest_spot=AsyncMock(return_value=22470))
     dispatcher = SimpleNamespace(on_candles=AsyncMock(), on_spot=AsyncMock(), on_snapshot=AsyncMock())
     feed = SimpleNamespace(is_active=True, get_latest_price=lambda:22470)
-    engine = SimpleNamespace(clear_cooldown=lambda: None)
+    engine = SimpleNamespace()
     monkeypatch.setattr(main.settings, "tick_exit_check_interval_seconds", 1)
     monkeypatch.setattr(main.asyncio, "sleep", AsyncMock())
     await main._sleep_with_tick_exits(1, feed, positions, engine, dispatcher, price_fetcher=fetcher)

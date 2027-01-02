@@ -4,7 +4,7 @@ Tests for TASK-171 audit P0 efficiency gates in AresEngine (post-TASK-182):
   This is the only remaining protective filter.
 - Every fired signal (including exhaustion) is a live trade — the
   observation-only gate was removed in TASK-182.
-- clear_cooldown(): allows immediate re-entry after a stop-out.
+- Signal cooldown: strict 10-minute cooldown (clear_cooldown removed in TASK-20270101).
 """
 import unittest
 import dataclasses
@@ -152,18 +152,29 @@ class TestEngineEfficiencyGates(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertFalse(hasattr(result, "alert_only"))
 
-    # ── Cooldown reset after stop-out ───────────────────────────────────────
+    # ── Strict 10m cooldown (clear_cooldown removed in TASK-20270101) ───────
 
-    def test_clear_cooldown_allows_immediate_next_signal(self):
-        # Simulate a signal fired 1 minute ago (cooldown active)
-        self.engine.last_signal_time = datetime.now(IST) - timedelta(minutes=1)
-        signal = self._make_signal(stop_loss=23975.0, target_1=24035.0)
-        result = self._tick_with(signal)
-        self.assertIsNone(result)  # blocked by cooldown
+    def test_engine_has_no_clear_cooldown_and_enforces_strict_window(self):
+        self.assertFalse(hasattr(self.engine, "clear_cooldown"))
+        base = datetime(2026, 12, 9, 12, 25, tzinfo=IST)
+        self.engine.last_signal_time = base
+        signal_1232 = self._make_signal(stop_loss=23975.0, target_1=24035.0)
+        signal_1232.timestamp = base + timedelta(minutes=7)
+        candle_1232 = self._make_candle(24000.0)
+        candle_1232.timestamp = base + timedelta(minutes=7)
+        self.engine.breakout_detector.update = MagicMock(return_value=signal_1232)
+        self.assertIsNone(self.engine.tick(candle_1232, [], self._make_atm(), 0.0, []))
 
-        self.engine.clear_cooldown()
-        result = self._tick_with(signal)
-        self.assertIsNotNone(result)  # cooldown cleared → passes
+        candle_1234 = self._make_candle(24000.0)
+        candle_1234.timestamp = base + timedelta(minutes=9)
+        self.assertIsNone(self.engine.tick(candle_1234, [], self._make_atm(), 0.0, []))
+
+        candle_1235 = self._make_candle(24000.0)
+        candle_1235.timestamp = base + timedelta(minutes=10)
+        signal_1235 = self._make_signal(stop_loss=23975.0, target_1=24035.0)
+        signal_1235.timestamp = candle_1235.timestamp
+        self.engine.breakout_detector.update = MagicMock(return_value=signal_1235)
+        self.assertIsNotNone(self.engine.tick(candle_1235, [], self._make_atm(), 0.0, []))
 
 
 if __name__ == "__main__":

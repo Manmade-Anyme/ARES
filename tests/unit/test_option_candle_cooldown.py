@@ -1,4 +1,4 @@
-"""Completed option-policy index stops retain the engine's re-entry behavior."""
+"""Completed option-policy index stops preserve the strict 10m cooldown (TASK-20270101)."""
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,7 +12,7 @@ from tests.unit.test_option_lifecycle_commit_boundary import IST, make_pm
 
 @pytest.mark.parametrize('path', ['tick', 'rest', 'fetch', 'final_fetch'])
 @pytest.mark.asyncio
-async def test_completed_option_initial_stop_releases_cooldown(monkeypatch, path):
+async def test_completed_option_initial_stop_preserves_cooldown(monkeypatch, path):
     pm, trade, _ = make_pm(monkeypatch)
     candle = SimpleNamespace(timestamp=datetime(2026, 10, 23, 10, 9, tzinfo=IST),
                              open=22550, high=22580, low=22545, close=22560)
@@ -22,7 +22,8 @@ async def test_completed_option_initial_stop_releases_cooldown(monkeypatch, path
         fetch_latest_spot=AsyncMock(return_value=22560))
     dispatcher = SimpleNamespace(on_candles=AsyncMock(), on_spot=AsyncMock(), on_snapshot=AsyncMock())
     engine = AresEngine.__new__(AresEngine)
-    engine.last_signal_time = datetime.now()
+    initial_signal_time = datetime.now()
+    engine.last_signal_time = initial_signal_time
     monkeypatch.setattr(main.settings, 'tick_exit_check_interval_seconds', 1)
     monkeypatch.setattr(main.asyncio, 'sleep', AsyncMock())
     monkeypatch.setattr(main, '_session_now', lambda: datetime(2026, 10, 23, 10, 10))
@@ -42,9 +43,9 @@ async def test_completed_option_initial_stop_releases_cooldown(monkeypatch, path
     await monitor()
     assert trade['state'] == 'CLOSED'
     assert pm.analytics.rows[-1]['exit_reason'] == 'SL_HIT'
-    assert engine.last_signal_time is None
+    assert engine.last_signal_time == initial_signal_time
 
-    # Replaying the same history must not erase a subsequent signal's cooldown.
+    # Replaying the same history must also preserve a subsequent signal's cooldown.
     new_signal_time = datetime.now()
     engine.last_signal_time = new_signal_time
     await monitor()
